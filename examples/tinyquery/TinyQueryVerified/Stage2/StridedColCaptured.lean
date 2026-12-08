@@ -61,13 +61,14 @@ def sum_strided_col (col : Strided_Col_I64) : Result I64 := do
       let mut v : I64 := __tup_7.1
       let mut ok : OdinBool := __tup_7.2
       if ok then do
-        let __asgn_8 : I64 := (total + v)
-        total := __asgn_8
+        let __asgn_8 : I64 := v
+        let __upd_9 : I64 := (total + __asgn_8)
+        total := __upd_9
       return LoopStep.cont total
     ) with
-  | .ret __lret_9 => return __lret_9
-  | .done __ldone_10 => do
-    total := __ldone_10
+  | .ret __lret_10 => return __lret_10
+  | .done __ldone_11 => do
+    total := __ldone_11
   return total
 
 end TinyQueryVerified.Stage2.StridedColCaptured

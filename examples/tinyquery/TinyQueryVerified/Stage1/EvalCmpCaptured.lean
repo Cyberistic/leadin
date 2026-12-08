@@ -9,12 +9,6 @@ namespace TinyQueryVerified.Stage1.EvalCmpCaptured
 
 def sourceSha256 : String := "3e7f7747c56b3d4dc3d183dce42324a9e09e43899f19bc3a0b101c3403b2008a"
 
-inductive Tri where
-  | FALSE
-  | UNKNOWN
-  | TRUE
-  deriving DecidableEq, Repr, Inhabited
-
 inductive Kind where
   | NULL
   | INT
@@ -62,6 +56,12 @@ inductive uop_Expr_Kind where
   | NOT_ILIKE
   | RAW
   | TRY_CAST
+  deriving DecidableEq, Repr, Inhabited
+
+inductive Tri where
+  | FALSE
+  | UNKNOWN
+  | TRUE
   deriving DecidableEq, Repr, Inhabited
 
 structure Cell where

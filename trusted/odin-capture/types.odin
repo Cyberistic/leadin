@@ -31,6 +31,7 @@ Type_Kind :: enum {
 	INVALID,
 	BOOL,
 	U8,
+	U16,
 	I32,
 	U32,
 	I64,
@@ -41,6 +42,7 @@ Type_Kind :: enum {
 	STRUCT,
 	ARRAY,
 	SLICE,
+	PTR,
 	TUPLE,
 }
 
@@ -105,9 +107,10 @@ Proc_Info :: struct {
 	file_path:        string,
 	params:           []Proc_Param,
 	ret_type:         Odin_Type,
-	named_ret_names:  []string,
-	named_ret_types:  []Odin_Type,
-	needs_fuel:       bool,
+	named_ret_names:    []string,
+	named_ret_types:    []Odin_Type,
+	void_mut_ptr_param: string,
+	needs_fuel:         bool,
 	lit:              ^ast.Proc_Lit,
 	body_lean:        string,
 }

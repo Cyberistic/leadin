@@ -71,115 +71,88 @@ def like_match (fuel : Nat) (pattern : OdinString) (s : OdinString) : Result Odi
               let mut s_star : I64 := __bst_11_s_star
               let mut si : I64 := __bst_11_si
               let mut slen : I64 := __bst_11_slen
-              let __asgn_12 : I64 := (pi + (1 : I64))
-              pi := __asgn_12
+              let __asgn_12 : I64 := (1 : I64)
+              let __upd_13 : I64 := (pi + __asgn_12)
+              pi := __upd_13
               return LoopStep.cont (p_star, pc, pi, plen, s_star, si, slen)
             ) (p_star, pc, pi, plen, s_star, si, slen) with
-          | .ret __lret_13 => return LoopStep.ret __lret_13
-          | .done __ldone_14 => do
-            let (__ldone_14_p_star, __ldone_14_pc, __ldone_14_pi, __ldone_14_plen, __ldone_14_s_star, __ldone_14_si, __ldone_14_slen) := __ldone_14
-            p_star := __ldone_14_p_star
-            pc := __ldone_14_pc
-            pi := __ldone_14_pi
-            plen := __ldone_14_plen
-            s_star := __ldone_14_s_star
-            si := __ldone_14_si
-            slen := __ldone_14_slen
+          | .ret __lret_14 => return LoopStep.ret __lret_14
+          | .done __ldone_15 => do
+            let (__ldone_15_p_star, __ldone_15_pc, __ldone_15_pi, __ldone_15_plen, __ldone_15_s_star, __ldone_15_si, __ldone_15_slen) := __ldone_15
+            p_star := __ldone_15_p_star
+            pc := __ldone_15_pc
+            pi := __ldone_15_pi
+            plen := __ldone_15_plen
+            s_star := __ldone_15_s_star
+            si := __ldone_15_si
+            slen := __ldone_15_slen
           if (pi == plen) then do
             return LoopStep.ret (true)
-          let __asgn_15 : I64 := pi
-          p_star := __asgn_15
-          let __asgn_16 : I64 := si
-          s_star := __asgn_16
+          let __asgn_16 : I64 := pi
+          p_star := __asgn_16
+          let __asgn_17 : I64 := si
+          s_star := __asgn_17
           return LoopStep.cont (p_star, pi, plen, s_star, si, slen)
         if (← (if (pc == (95 : U8)) then pure true else (do pure (((← ascii_fold (pc)) == (← ascii_fold ((← sliceGet (s) (si))))))))) then do
-          let __asgn_17 : I64 := (pi + (1 : I64))
-          pi := __asgn_17
-          let __asgn_18 : I64 := (si + (1 : I64))
-          si := __asgn_18
+          let __asgn_18 : I64 := (1 : I64)
+          let __upd_19 : I64 := (pi + __asgn_18)
+          pi := __upd_19
+          let __asgn_20 : I64 := (1 : I64)
+          let __upd_21 : I64 := (si + __asgn_20)
+          si := __upd_21
           return LoopStep.cont (p_star, pi, plen, s_star, si, slen)
       if (p_star < (0 : I64)) then do
         return LoopStep.ret (false)
-      let __asgn_19 : I64 := (s_star + (1 : I64))
-      s_star := __asgn_19
-      let __init_20 : U8 := (← sliceGet (pattern) (p_star))
-      let mut fc : U8 := __init_20
+      let __asgn_22 : I64 := (1 : I64)
+      let __upd_23 : I64 := (s_star + __asgn_22)
+      s_star := __upd_23
+      let __init_24 : U8 := (← sliceGet (pattern) (p_star))
+      let mut fc : U8 := __init_24
       if (fc != (95 : U8)) then do
-        let __init_21 : U8 := (← ascii_fold (fc))
-        let mut ff : U8 := __init_21
+        let __init_25 : U8 := (← ascii_fold (fc))
+        let mut ff : U8 := __init_25
         match ← whileLoop fuel
-          (fun (__cst_22 : (U8 × U8 × I64 × I64 × I64 × I64 × I64 × I64)) => do
-            let (__cst_22_fc, __cst_22_ff, __cst_22_p_star, __cst_22_pi, __cst_22_plen, __cst_22_s_star, __cst_22_si, __cst_22_slen) := __cst_22
-            let fc : U8 := __cst_22_fc
-            let ff : U8 := __cst_22_ff
-            let p_star : I64 := __cst_22_p_star
-            let pi : I64 := __cst_22_pi
-            let plen : I64 := __cst_22_plen
-            let s_star : I64 := __cst_22_s_star
-            let si : I64 := __cst_22_si
-            let slen : I64 := __cst_22_slen
+          (fun (__cst_26 : (U8 × U8 × I64 × I64 × I64 × I64 × I64 × I64)) => do
+            let (__cst_26_fc, __cst_26_ff, __cst_26_p_star, __cst_26_pi, __cst_26_plen, __cst_26_s_star, __cst_26_si, __cst_26_slen) := __cst_26
+            let fc : U8 := __cst_26_fc
+            let ff : U8 := __cst_26_ff
+            let p_star : I64 := __cst_26_p_star
+            let pi : I64 := __cst_26_pi
+            let plen : I64 := __cst_26_plen
+            let s_star : I64 := __cst_26_s_star
+            let si : I64 := __cst_26_si
+            let slen : I64 := __cst_26_slen
             pure ((← (if (s_star < slen) then (do pure (((← ascii_fold ((← sliceGet (s) (s_star)))) != ff))) else pure false)))
           )
-          (fun (__bst_23 : (U8 × U8 × I64 × I64 × I64 × I64 × I64 × I64)) => do
-            let (__bst_23_fc, __bst_23_ff, __bst_23_p_star, __bst_23_pi, __bst_23_plen, __bst_23_s_star, __bst_23_si, __bst_23_slen) := __bst_23
-            let mut fc : U8 := __bst_23_fc
-            let mut ff : U8 := __bst_23_ff
-            let mut p_star : I64 := __bst_23_p_star
-            let mut pi : I64 := __bst_23_pi
-            let mut plen : I64 := __bst_23_plen
-            let mut s_star : I64 := __bst_23_s_star
-            let mut si : I64 := __bst_23_si
-            let mut slen : I64 := __bst_23_slen
-            let __asgn_24 : I64 := (s_star + (1 : I64))
-            s_star := __asgn_24
+          (fun (__bst_27 : (U8 × U8 × I64 × I64 × I64 × I64 × I64 × I64)) => do
+            let (__bst_27_fc, __bst_27_ff, __bst_27_p_star, __bst_27_pi, __bst_27_plen, __bst_27_s_star, __bst_27_si, __bst_27_slen) := __bst_27
+            let mut fc : U8 := __bst_27_fc
+            let mut ff : U8 := __bst_27_ff
+            let mut p_star : I64 := __bst_27_p_star
+            let mut pi : I64 := __bst_27_pi
+            let mut plen : I64 := __bst_27_plen
+            let mut s_star : I64 := __bst_27_s_star
+            let mut si : I64 := __bst_27_si
+            let mut slen : I64 := __bst_27_slen
+            let __asgn_28 : I64 := (1 : I64)
+            let __upd_29 : I64 := (s_star + __asgn_28)
+            s_star := __upd_29
             return LoopStep.cont (fc, ff, p_star, pi, plen, s_star, si, slen)
           ) (fc, ff, p_star, pi, plen, s_star, si, slen) with
-        | .ret __lret_25 => return LoopStep.ret __lret_25
-        | .done __ldone_26 => do
-          let (__ldone_26_fc, __ldone_26_ff, __ldone_26_p_star, __ldone_26_pi, __ldone_26_plen, __ldone_26_s_star, __ldone_26_si, __ldone_26_slen) := __ldone_26
-          fc := __ldone_26_fc
-          ff := __ldone_26_ff
-          p_star := __ldone_26_p_star
-          pi := __ldone_26_pi
-          plen := __ldone_26_plen
-          s_star := __ldone_26_s_star
-          si := __ldone_26_si
-          slen := __ldone_26_slen
-      let __asgn_27 : I64 := s_star
-      si := __asgn_27
-      let __asgn_28 : I64 := p_star
-      pi := __asgn_28
-      return LoopStep.cont (p_star, pi, plen, s_star, si, slen)
-    ) (p_star, pi, plen, s_star, si, slen) with
-  | .ret __lret_29 => return __lret_29
-  | .done __ldone_30 => do
-    let (__ldone_30_p_star, __ldone_30_pi, __ldone_30_plen, __ldone_30_s_star, __ldone_30_si, __ldone_30_slen) := __ldone_30
-    p_star := __ldone_30_p_star
-    pi := __ldone_30_pi
-    plen := __ldone_30_plen
-    s_star := __ldone_30_s_star
-    si := __ldone_30_si
-    slen := __ldone_30_slen
-  match ← whileLoop fuel
-    (fun (__cst_31 : (I64 × I64 × I64 × I64 × I64 × I64)) => do
-      let (__cst_31_p_star, __cst_31_pi, __cst_31_plen, __cst_31_s_star, __cst_31_si, __cst_31_slen) := __cst_31
-      let p_star : I64 := __cst_31_p_star
-      let pi : I64 := __cst_31_pi
-      let plen : I64 := __cst_31_plen
-      let s_star : I64 := __cst_31_s_star
-      let si : I64 := __cst_31_si
-      let slen : I64 := __cst_31_slen
-      pure ((← (if (pi < plen) then (do pure (((← sliceGet (pattern) (pi)) == (37 : U8)))) else pure false)))
-    )
-    (fun (__bst_32 : (I64 × I64 × I64 × I64 × I64 × I64)) => do
-      let (__bst_32_p_star, __bst_32_pi, __bst_32_plen, __bst_32_s_star, __bst_32_si, __bst_32_slen) := __bst_32
-      let mut p_star : I64 := __bst_32_p_star
-      let mut pi : I64 := __bst_32_pi
-      let mut plen : I64 := __bst_32_plen
-      let mut s_star : I64 := __bst_32_s_star
-      let mut si : I64 := __bst_32_si
-      let mut slen : I64 := __bst_32_slen
-      let __asgn_33 : I64 := (pi + (1 : I64))
+        | .ret __lret_30 => return LoopStep.ret __lret_30
+        | .done __ldone_31 => do
+          let (__ldone_31_fc, __ldone_31_ff, __ldone_31_p_star, __ldone_31_pi, __ldone_31_plen, __ldone_31_s_star, __ldone_31_si, __ldone_31_slen) := __ldone_31
+          fc := __ldone_31_fc
+          ff := __ldone_31_ff
+          p_star := __ldone_31_p_star
+          pi := __ldone_31_pi
+          plen := __ldone_31_plen
+          s_star := __ldone_31_s_star
+          si := __ldone_31_si
+          slen := __ldone_31_slen
+      let __asgn_32 : I64 := s_star
+      si := __asgn_32
+      let __asgn_33 : I64 := p_star
       pi := __asgn_33
       return LoopStep.cont (p_star, pi, plen, s_star, si, slen)
     ) (p_star, pi, plen, s_star, si, slen) with
@@ -192,6 +165,39 @@ def like_match (fuel : Nat) (pattern : OdinString) (s : OdinString) : Result Odi
     s_star := __ldone_35_s_star
     si := __ldone_35_si
     slen := __ldone_35_slen
+  match ← whileLoop fuel
+    (fun (__cst_36 : (I64 × I64 × I64 × I64 × I64 × I64)) => do
+      let (__cst_36_p_star, __cst_36_pi, __cst_36_plen, __cst_36_s_star, __cst_36_si, __cst_36_slen) := __cst_36
+      let p_star : I64 := __cst_36_p_star
+      let pi : I64 := __cst_36_pi
+      let plen : I64 := __cst_36_plen
+      let s_star : I64 := __cst_36_s_star
+      let si : I64 := __cst_36_si
+      let slen : I64 := __cst_36_slen
+      pure ((← (if (pi < plen) then (do pure (((← sliceGet (pattern) (pi)) == (37 : U8)))) else pure false)))
+    )
+    (fun (__bst_37 : (I64 × I64 × I64 × I64 × I64 × I64)) => do
+      let (__bst_37_p_star, __bst_37_pi, __bst_37_plen, __bst_37_s_star, __bst_37_si, __bst_37_slen) := __bst_37
+      let mut p_star : I64 := __bst_37_p_star
+      let mut pi : I64 := __bst_37_pi
+      let mut plen : I64 := __bst_37_plen
+      let mut s_star : I64 := __bst_37_s_star
+      let mut si : I64 := __bst_37_si
+      let mut slen : I64 := __bst_37_slen
+      let __asgn_38 : I64 := (1 : I64)
+      let __upd_39 : I64 := (pi + __asgn_38)
+      pi := __upd_39
+      return LoopStep.cont (p_star, pi, plen, s_star, si, slen)
+    ) (p_star, pi, plen, s_star, si, slen) with
+  | .ret __lret_40 => return __lret_40
+  | .done __ldone_41 => do
+    let (__ldone_41_p_star, __ldone_41_pi, __ldone_41_plen, __ldone_41_s_star, __ldone_41_si, __ldone_41_slen) := __ldone_41
+    p_star := __ldone_41_p_star
+    pi := __ldone_41_pi
+    plen := __ldone_41_plen
+    s_star := __ldone_41_s_star
+    si := __ldone_41_si
+    slen := __ldone_41_slen
   return (pi == plen)
 
 end TinyQueryVerified.Stage2.LikeMatchCaptured

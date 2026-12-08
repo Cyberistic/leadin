@@ -1,0 +1,471 @@
+package main
+
+import chash "core:crypto/hash"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+@(private)
+FORBIDDEN_EXACT_TOKENS := [?]string{
+	"axiom",
+	"unsafe",
+	"implemented_by",
+	"extern",
+	"macro",
+	"macro_rules",
+	"syntax",
+	"elab",
+	"elab_rules",
+	"initialize",
+	"builtin_initialize",
+	"run_meta",
+	"run_cmd",
+	"#eval",
+	"native_decide",
+	"sorry",
+	"sorryAx",
+	"admit",
+	"debug.skipKernelTC",
+}
+
+@(private)
+FORBIDDEN_PREFIX_TOKENS := [?]string{
+	"Lean.Elab",
+	"Lean.Meta",
+	"IO.FS",
+	"IO.Process",
+}
+
+@(private)
+TCB_FORBIDDEN_TOKENS := [?]string{
+	"axiom",
+	"unsafe",
+	"implemented_by",
+	"extern",
+	"macro",
+	"macro_rules",
+	"syntax",
+	"elab",
+	"elab_rules",
+	"initialize",
+	"builtin_initialize",
+	"run_meta",
+	"run_cmd",
+	"#eval",
+	"native_decide",
+	"sorry",
+	"sorryAx",
+	"admit",
+	"debug.skipKernelTC",
+}
+
+@(private)
+is_lean_tok_char :: proc(b: byte) -> bool {
+	if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	return b == '_' || b == '.' || b == '\'' || b == '#'
+}
+
+@(private)
+check_token_forbidden :: proc(tok: string, exact_list, prefix_list: []string) -> bool {
+	for ex in exact_list {
+		if tok == ex {
+			return true
+		}
+	}
+	for pfx in prefix_list {
+		if strings.has_prefix(tok, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
+scan_lean_file_tokens :: proc(path: string, exact_list, prefix_list: []string) -> string {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		return fmt.tprintf("cannot read Lean source '%s': %v", path, err)
+	}
+	src := string(data)
+	n := len(src)
+	i := 0
+	line := 1
+	block_depth := 0
+	in_line_comment := false
+	in_string := false
+
+	for i < n {
+		c := src[i]
+		if c == '\n' {
+			in_line_comment = false
+			line += 1
+			i += 1
+			continue
+		}
+		if in_line_comment {
+			i += 1
+			continue
+		}
+		if in_string {
+			if c == '\\' && i+1 < n {
+				if src[i+1] == '\n' {
+					line += 1
+				}
+				i += 2
+				continue
+			}
+			if c == '"' {
+				in_string = false
+			}
+			i += 1
+			continue
+		}
+		if block_depth > 0 {
+			if c == '/' && i+1 < n && src[i+1] == '-' {
+				block_depth += 1
+				i += 2
+				continue
+			}
+			if c == '-' && i+1 < n && src[i+1] == '/' {
+				block_depth -= 1
+				i += 2
+				continue
+			}
+			i += 1
+			continue
+		}
+
+		// Outside comments and strings:
+		if c == '-' && i+1 < n && src[i+1] == '-' {
+			in_line_comment = true
+			i += 2
+			continue
+		}
+		if c == '/' && i+1 < n && src[i+1] == '-' {
+			block_depth = 1
+			i += 2
+			continue
+		}
+		if c == '"' {
+			in_string = true
+			i += 1
+			continue
+		}
+
+		if is_lean_tok_char(c) {
+			start := i
+			for i < n && is_lean_tok_char(src[i]) {
+				i += 1
+			}
+			tok := strings.trim_right(src[start:i], ".")
+			if tok != "" && check_token_forbidden(tok, exact_list, prefix_list) {
+				return fmt.tprintf("%s:%d: forbidden token '%s'", path, line, tok)
+			}
+			continue
+		}
+		i += 1
+	}
+	return ""
+}
+
+preflight_lean_file :: proc(path: string) -> string {
+	return scan_lean_file_tokens(path, FORBIDDEN_EXACT_TOKENS[:], FORBIDDEN_PREFIX_TOKENS[:])
+}
+
+module_to_lean_path :: proc(mod_name: string) -> (string, bool) {
+	src_dir := ""
+	if mod_name == "TinyQueryVerified" || strings.has_prefix(mod_name, "TinyQueryVerified.") {
+		src_dir = "examples/tinyquery"
+	} else if mod_name == "LeadinTheory" || strings.has_prefix(mod_name, "LeadinTheory.") {
+		src_dir = "theory"
+	} else if mod_name == "LeadinNeg" || strings.has_prefix(mod_name, "LeadinNeg.") {
+		src_dir = "tests/negative"
+	} else if mod_name == "LeadinTrusted" || strings.has_prefix(mod_name, "LeadinTrusted.") {
+		src_dir = "trusted/lean"
+	} else {
+		return "", false
+	}
+	rel, _ := strings.replace_all(mod_name, ".", "/")
+	return fmt.tprintf("%s/%s.lean", src_dir, rel), true
+}
+
+@(private)
+collect_lean_files :: proc(dir: string, out: ^[dynamic]string) -> string {
+	if !os.exists(dir) {
+		return ""
+	}
+	infos, err := os.read_all_directory_by_path(dir, context.allocator)
+	if err != nil {
+		return fmt.tprintf("cannot read directory '%s': %v", dir, err)
+	}
+	names := make([]os.File_Info, len(infos))
+	copy(names, infos)
+	slice.sort_by(names, proc(a, b: os.File_Info) -> bool {
+		return a.name < b.name
+	})
+	for fi in names {
+		full := fmt.tprintf("%s/%s", dir, fi.name)
+		if fi.type == .Directory {
+			if cerr := collect_lean_files(full, out); cerr != "" {
+				return cerr
+			}
+		} else if fi.type == .Regular && strings.has_suffix(fi.name, ".lean") {
+			append(out, full)
+		}
+	}
+	return ""
+}
+
+preflight_for_verify :: proc(proof_mod: string, spec_mods: []string) -> string {
+	paths: [dynamic]string
+
+	proof_path, pok := module_to_lean_path(proof_mod)
+	if !pok {
+		return fmt.tprintf("cannot map proof module '%s' to a workspace Lean file", proof_mod)
+	}
+	if !os.exists(proof_path) {
+		return fmt.tprintf("proof module file not found: %s", proof_path)
+	}
+	append(&paths, proof_path)
+
+	for sm in spec_mods {
+		sp_path, sok := module_to_lean_path(sm)
+		if !sok {
+			return fmt.tprintf("cannot map spec module '%s' to a workspace Lean file", sm)
+		}
+		if !os.exists(sp_path) {
+			return fmt.tprintf("spec module file not found: %s", sp_path)
+		}
+		append(&paths, sp_path)
+	}
+
+	if cerr := collect_lean_files("theory", &paths); cerr != "" {
+		return cerr
+	}
+
+	for p in paths {
+		if perr := preflight_lean_file(p); perr != "" {
+			return perr
+		}
+	}
+	return ""
+}
+
+audit_tcb_boundaries :: proc() -> string {
+	tcb_lean_files: [dynamic]string
+	if cerr := collect_lean_files("trusted/lean", &tcb_lean_files); cerr != "" {
+		return cerr
+	}
+	if len(tcb_lean_files) == 0 {
+		return "no Lean files found under trusted/lean"
+	}
+
+	for p in tcb_lean_files {
+		if terr := scan_lean_file_tokens(p, TCB_FORBIDDEN_TOKENS[:], {}); terr != "" {
+			return terr
+		}
+		data, rerr := os.read_entire_file(p, context.allocator)
+		if rerr != nil {
+			return fmt.tprintf("cannot read '%s': %v", p, rerr)
+		}
+		lines := strings.split(string(data), "\n")
+		for line_text, idx in lines {
+			trimmed := strings.trim_space(line_text)
+			if strings.has_prefix(trimmed, "import ") {
+				imp := strings.trim_space(trimmed[len("import "):])
+				if strings.contains(imp, "LeadinTheory") ||
+				   strings.contains(imp, "TinyQueryVerified") ||
+				   strings.contains(imp, "LeadinNeg") {
+					return fmt.tprintf("%s:%d: disallowed TCB import '%s'", p, idx+1, trimmed)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+@(private)
+sha256_file :: proc(path: string) -> (string, string) {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		return "", fmt.tprintf("cannot read '%s': %v", path, err)
+	}
+	digest: [32]u8
+	chash.hash_bytes_to_buffer(.SHA256, data, digest[:])
+	return string(hex.encode(digest[:])), ""
+}
+
+@(private)
+verify_receipt_file :: proc(path, live_tcb_sha: string) -> (int, string) {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		return 0, fmt.tprintf("cannot read receipt '%s': %v", path, err)
+	}
+	val, perr := json.parse(data)
+	if perr != .None {
+		return 0, fmt.tprintf("invalid JSON in receipt '%s': %v", path, perr)
+	}
+	root, rok := val.(json.Object)
+	if !rok {
+		return 0, fmt.tprintf("receipt '%s': top-level JSON must be object", path)
+	}
+
+	status, sok := root["status"].(json.String)
+	if !sok || status != "verified" {
+		return 0, fmt.tprintf("receipt '%s': expected status='verified'", path)
+	}
+	preflight_st, pfok := root["preflight"].(json.String)
+	if !pfok || preflight_st != "passed" {
+		return 0, fmt.tprintf("receipt '%s': expected preflight='passed'", path)
+	}
+	tcb_sha, tok := root["tcb_sha256"].(json.String)
+	if !tok || tcb_sha != live_tcb_sha {
+		return 0, fmt.tprintf("receipt '%s': stale tcb_sha256 (%s != live %s)", path, tcb_sha, live_tcb_sha)
+	}
+
+	cap_file, cfok := root["captured_file"].(json.String)
+	cap_sha, csok := root["captured_sha256"].(json.String)
+	if !cfok || !csok {
+		return 0, fmt.tprintf("receipt '%s': missing captured_file or captured_sha256", path)
+	}
+	live_cap_sha, lcerr := sha256_file(cap_file)
+	if lcerr != "" {
+		return 0, fmt.tprintf("receipt '%s': %s", path, lcerr)
+	}
+	if live_cap_sha != cap_sha {
+		return 0, fmt.tprintf("receipt '%s': captured_file '%s' hash mismatch (%s != live %s)", path, cap_file, cap_sha, live_cap_sha)
+	}
+
+	sources, srcs_ok := root["sources"].(json.Array)
+	if !srcs_ok || len(sources) == 0 {
+		return 0, fmt.tprintf("receipt '%s': missing sources array", path)
+	}
+	for s_val in sources {
+		s_obj, so_ok := s_val.(json.Object)
+		if !so_ok {
+			return 0, fmt.tprintf("receipt '%s': invalid source entry", path)
+		}
+		sp, spok := s_obj["path"].(json.String)
+		ssha, ssha_ok := s_obj["sha256"].(json.String)
+		if !spok || !ssha_ok {
+			return 0, fmt.tprintf("receipt '%s': source entry missing path or sha256", path)
+		}
+		live_src_sha, lserr := sha256_file(sp)
+		if lserr != "" {
+			return 0, fmt.tprintf("receipt '%s': %s", path, lserr)
+		}
+		if live_src_sha != ssha {
+			return 0, fmt.tprintf("receipt '%s': source '%s' hash mismatch (%s != live %s)", path, sp, ssha, live_src_sha)
+		}
+	}
+
+	audit_obj, aok := root["audit"].(json.Object)
+	if !aok {
+		return 0, fmt.tprintf("receipt '%s': missing audit object", path)
+	}
+	audit_st, ast_ok := audit_obj["status"].(json.String)
+	if !ast_ok || audit_st != "ok" {
+		return 0, fmt.tprintf("receipt '%s': expected audit.status='ok'", path)
+	}
+	thms, thm_ok := audit_obj["theorems"].(json.Array)
+	if !thm_ok || len(thms) == 0 {
+		return 0, fmt.tprintf("receipt '%s': missing audit.theorems array", path)
+	}
+	for t_val in thms {
+		t_obj, to_ok := t_val.(json.Object)
+		if !to_ok {
+			return 0, fmt.tprintf("receipt '%s': invalid theorem entry", path)
+		}
+		t_name, _ := t_obj["name"].(json.String)
+		axs, ax_ok := t_obj["axioms"].(json.Array)
+		if !ax_ok {
+			return 0, fmt.tprintf("receipt '%s': theorem '%s' missing axioms", path, t_name)
+		}
+		for a_val in axs {
+			ax_name, an_ok := a_val.(json.String)
+			if !an_ok {
+				return 0, fmt.tprintf("receipt '%s': theorem '%s' invalid axiom entry", path, t_name)
+			}
+			if ax_name != "propext" && ax_name != "Classical.choice" && ax_name != "Quot.sound" {
+				return 0, fmt.tprintf("receipt '%s': theorem '%s' uses disallowed axiom '%s'", path, t_name, ax_name)
+			}
+		}
+	}
+	return len(thms), ""
+}
+
+run_audit :: proc(args: []string) -> int {
+	receipts: [dynamic]string
+	for arg in args {
+		if strings.has_prefix(arg, "--receipts=") {
+			for p in split_csv(arg[len("--receipts="):]) {
+				append(&receipts, p)
+			}
+		} else {
+			fmt.eprintfln("error: unknown audit argument: %s", arg)
+			return 1
+		}
+	}
+
+	if len(receipts) == 0 {
+		infos, err := os.read_all_directory_by_path("examples/tinyquery", context.allocator)
+		if err != nil {
+			fmt.eprintfln("AUDIT FAILED: cannot read examples/tinyquery: %v", err)
+			return 1
+		}
+		for fi in infos {
+			if fi.type == .Regular && strings.has_suffix(fi.name, "receipt.json") {
+				append(&receipts, fmt.tprintf("examples/tinyquery/%s", fi.name))
+			}
+		}
+		slice.sort(receipts[:])
+	}
+	if len(receipts) == 0 {
+		fmt.eprintln("AUDIT FAILED: no receipt files found")
+		return 1
+	}
+
+	if berr := audit_tcb_boundaries(); berr != "" {
+		fmt.eprintfln("AUDIT FAILED (TCB boundary): %s", berr)
+		return 1
+	}
+
+	scan_paths: [dynamic]string
+	if cerr := collect_lean_files("theory", &scan_paths); cerr != "" {
+		fmt.eprintfln("AUDIT FAILED (scan): %s", cerr)
+		return 1
+	}
+	if cerr := collect_lean_files("examples/tinyquery/TinyQueryVerified", &scan_paths); cerr != "" {
+		fmt.eprintfln("AUDIT FAILED (scan): %s", cerr)
+		return 1
+	}
+	if os.exists("examples/tinyquery/TinyQueryVerified.lean") {
+		append(&scan_paths, "examples/tinyquery/TinyQueryVerified.lean")
+	}
+	for p in scan_paths {
+		if perr := preflight_lean_file(p); perr != "" {
+			fmt.eprintfln("AUDIT FAILED (preflight): %s", perr)
+			return 1
+		}
+	}
+
+	live_tcb_sha, _ := hash_tcb_files()
+	total_thms := 0
+	for rp in receipts {
+		n, rerr := verify_receipt_file(rp, live_tcb_sha)
+		if rerr != "" {
+			fmt.eprintfln("AUDIT FAILED (receipt): %s", rerr)
+			return 1
+		}
+		total_thms += n
+	}
+
+	fmt.printfln("AUDIT OK: %d file(s) preflighted, %d receipt(s) verified (%d theorems, tcb_sha256=%s)",
+		len(scan_paths), len(receipts), total_thms, live_tcb_sha[:12])
+	return 0
+}

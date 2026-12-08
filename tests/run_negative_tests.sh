@@ -28,7 +28,7 @@ expect_reject() {
   echo "PASS [$name]: rejected as expected ($pattern)"
 }
 
-expect_reject "neg_sorry" "sorryAx" \
+expect_reject "neg_sorry" "VERIFY FAILED (preflight)" \
   "$LEADIN" verify \
     --source=tests/negative/neg_valid.odin \
     --procs=id_i64 \
@@ -37,13 +37,54 @@ expect_reject "neg_sorry" "sorryAx" \
     --proof-mod=LeadinNeg.SorryProof \
     --theorems=LeadinNeg.SorryProof.id_sorry
 
-expect_reject "neg_axiom" "fake_axiom" \
+expect_reject "neg_axiom" "VERIFY FAILED (preflight)" \
   "$LEADIN" verify \
     --source=tests/negative/neg_valid.odin \
     --procs=id_i64 \
     --captured-out=tests/negative/LeadinNeg/Captured.lean \
     --captured-mod=LeadinNeg.Captured \
     --proof-mod=LeadinNeg.AxiomProof \
+    --theorems=LeadinNeg.AxiomProof.id_via_fake_axiom
+
+expect_reject "neg_preflight_elab" "VERIFY FAILED (preflight)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_valid.odin \
+    --procs=id_i64 \
+    --captured-out=tests/negative/LeadinNeg/Captured.lean \
+    --captured-mod=LeadinNeg.Captured \
+    --proof-mod=LeadinNeg.ElabSmuggleProof \
+    --theorems=LeadinNeg.ElabSmuggleProof.id_elab
+
+expect_reject "neg_preflight_native_decide" "VERIFY FAILED (preflight)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_valid.odin \
+    --procs=id_i64 \
+    --captured-out=tests/negative/LeadinNeg/Captured.lean \
+    --captured-mod=LeadinNeg.Captured \
+    --proof-mod=LeadinNeg.NativeDecideProof \
+    --theorems=LeadinNeg.NativeDecideProof.id_native
+
+expect_reject "neg_preflight_implemented_by" "VERIFY FAILED (preflight)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_valid.odin \
+    --procs=id_i64 \
+    --captured-out=tests/negative/LeadinNeg/Captured.lean \
+    --captured-mod=LeadinNeg.Captured \
+    --proof-mod=LeadinNeg.ImplementedByProof \
+    --theorems=LeadinNeg.ImplementedByProof.id_impl
+
+lake build LeadinNeg.SorryProof LeadinNeg.AxiomProof >/dev/null 2>&1
+
+expect_reject "neg_audit_sorry_defense" "sorryAx" \
+  lake env .lake/build/bin/leadin-audit \
+    --proof-mod=LeadinNeg.SorryProof \
+    --captured-mod=LeadinNeg.Captured \
+    --theorems=LeadinNeg.SorryProof.id_sorry
+
+expect_reject "neg_audit_axiom_defense" "fake_axiom" \
+  lake env .lake/build/bin/leadin-audit \
+    --proof-mod=LeadinNeg.AxiomProof \
+    --captured-mod=LeadinNeg.Captured \
     --theorems=LeadinNeg.AxiomProof.id_via_fake_axiom
 
 expect_reject "neg_theory_tamper" "disallowed module 'LeadinTheory" \
@@ -100,5 +141,23 @@ expect_reject "neg_rawptr_at" "unsupported" \
     --captured-mod=LeadinNeg.AtCaptured \
     --proof-mod=LeadinNeg.AtProof \
     --theorems=LeadinNeg.AtProof.bad
+
+expect_reject "neg_nil_deref" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_ptr.odin \
+    --procs=bad_nil \
+    --captured-out=tests/negative/LeadinNeg/NilPtrCaptured.lean \
+    --captured-mod=LeadinNeg.NilPtrCaptured \
+    --proof-mod=LeadinNeg.NilDerefProof \
+    --theorems=LeadinNeg.NilDerefProof.bad_nil_no_ub
+
+expect_reject "neg_multi_mut_ptr" "aliasing" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_ptr.odin \
+    --procs=bad_alias \
+    --captured-out=tests/negative/LeadinNeg/AliasCaptured.lean \
+    --captured-mod=LeadinNeg.AliasCaptured \
+    --proof-mod=LeadinNeg.AliasProof \
+    --theorems=LeadinNeg.AliasProof.bad
 
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

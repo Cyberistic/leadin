@@ -19,6 +19,8 @@ main :: proc() {
 		os.exit(run_capture(os.args[2:]))
 	case "verify":
 		os.exit(run_verify(os.args[2:]))
+	case "audit":
+		os.exit(run_audit(os.args[2:]))
 	case:
 		fmt.eprintfln("unknown subcommand: %s", cmd)
 		print_usage()
@@ -30,6 +32,7 @@ print_usage :: proc() {
 	fmt.eprintln("usage:")
 	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] --module=<Mod> --out=<file.lean>")
 	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
+	fmt.eprintln("  leadin audit [--receipts=r1.json,r2.json]")
 }
 
 parse_extra :: proc(val: string) -> (capture.Extra_Source, bool) {
@@ -183,6 +186,12 @@ run_verify :: proc(args: []string) -> int {
 	})
 	if cerr != "" {
 		fmt.eprintfln("VERIFY FAILED (capture): %s", cerr)
+		return 1
+	}
+
+	// Pre-elaboration syntactic preflight BEFORE invoking `lake build` (fail-closed, non-bypassable).
+	if pferr := preflight_for_verify(proof_mod, spec_mods[:]); pferr != "" {
+		fmt.eprintfln("VERIFY FAILED (preflight): %s", pferr)
 		return 1
 	}
 
@@ -380,6 +389,7 @@ build_receipt_json :: proc(
 	sb := strings.builder_make()
 	strings.write_string(&sb, "{\n")
 	strings.write_string(&sb, "  \"status\": \"verified\",\n")
+	strings.write_string(&sb, "  \"preflight\": \"passed\",\n")
 	fmt.sbprintf(&sb, "  \"source\": \"%s\",\n", json_escape(source_path))
 
 	strings.write_string(&sb, "  \"sources\": [")

@@ -15,13 +15,14 @@ def bad_oob (s : (OdinSlice I64)) : Result I64 := do
   match ← rangeLoopIncl ((0 : I64)) ((← sliceLen (s))) acc
     (fun (i : I64) (__bst_3 : I64) => do
       let mut acc : I64 := __bst_3
-      let __asgn_4 : I64 := (acc + (← sliceGet (s) (i)))
-      acc := __asgn_4
+      let __asgn_4 : I64 := (← sliceGet (s) (i))
+      let __upd_5 : I64 := (acc + __asgn_4)
+      acc := __upd_5
       return LoopStep.cont acc
     ) with
-  | .ret __lret_5 => return __lret_5
-  | .done __ldone_6 => do
-    acc := __ldone_6
+  | .ret __lret_6 => return __lret_6
+  | .done __ldone_7 => do
+    acc := __ldone_7
   return acc
 
 end LeadinNeg.OobCaptured

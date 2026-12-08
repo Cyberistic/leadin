@@ -9,6 +9,7 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .INVALID: return "Unit"
 	case .BOOL:    return "OdinBool"
 	case .U8:      return "U8"
+	case .U16:     return "U16"
 	case .I32:     return "I32"
 	case .U32:     return "U32"
 	case .I64:     return "I64"
@@ -25,6 +26,11 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .SLICE:
 		if t.elem != nil {
 			return fmt.tprintf("(OdinSlice %s)", lean_type_name(t.elem^))
+		}
+		return "Unit"
+	case .PTR:
+		if t.elem != nil {
+			return fmt.tprintf("(Option %s)", lean_type_name(t.elem^))
 		}
 		return "Unit"
 	case .TUPLE:
@@ -44,6 +50,7 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 	case .INVALID: return "()"
 	case .BOOL:    return "false"
 	case .U8:      return "(0 : U8)"
+	case .U16:     return "(0 : U16)"
 	case .I32:     return "(0 : I32)"
 	case .U32:     return "(0 : U32)"
 	case .I64:     return "(0 : I64)"
@@ -59,6 +66,8 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		return "()"
 	case .SLICE:
 		return fmt.tprintf("(#[] : %s)", lean_type_name(t))
+	case .PTR:
+		return fmt.tprintf("(none : %s)", lean_type_name(t))
 	case .TUPLE:
 		parts := make([]string, len(t.elems))
 		for e, i in t.elems {

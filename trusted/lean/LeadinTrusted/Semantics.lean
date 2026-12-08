@@ -60,6 +60,12 @@ def u8Div (a b : UInt8) : Result UInt8 :=
 def u8Rem (a b : UInt8) : Result UInt8 :=
   if b == 0 then .ub "remainder by zero (u8)" else .ok (a % b)
 
+def u16Div (a b : UInt16) : Result UInt16 :=
+  if b == 0 then .ub "division by zero (u16)" else .ok (a / b)
+
+def u16Rem (a b : UInt16) : Result UInt16 :=
+  if b == 0 then .ub "remainder by zero (u16)" else .ok (a % b)
+
 def i32Div (a b : Int32) : Result Int32 :=
   if b == 0 then .ub "division by zero (i32)"
   else if a.toInt == -(2 ^ 31) && b.toInt == -1 then .ub "signed division overflow (i32)"
@@ -95,6 +101,12 @@ def u8Shl (a b : UInt8) : Result UInt8 :=
 
 def u8Shr (a b : UInt8) : Result UInt8 :=
   if b.toNat >= 8 then .ub "shift right >= 8 (u8)" else .ok (a >>> b)
+
+def u16Shl (a b : UInt16) : Result UInt16 :=
+  if b.toNat >= 16 then .ub "shift left >= 16 (u16)" else .ok (a <<< b)
+
+def u16Shr (a b : UInt16) : Result UInt16 :=
+  if b.toNat >= 16 then .ub "shift right >= 16 (u16)" else .ok (a >>> b)
 
 def u32Shl (a b : UInt32) : Result UInt32 :=
   if b.toNat >= 32 then .ub "shift left >= 32 (u32)" else .ok (a <<< b)
@@ -137,6 +149,14 @@ def i64ToU32 (x : Int64) : UInt32 := x.toUInt64.toUInt32
 def u32ToI64 (x : UInt32) : Int64 := Int64.ofNat x.toNat
 def u32ToU64 (x : UInt32) : UInt64 := x.toUInt64
 def u64ToU32 (x : UInt64) : UInt32 := x.toUInt32
+def u16ToU32 (x : UInt16) : UInt32 := x.toUInt32
+def u16ToU64 (x : UInt16) : UInt64 := x.toUInt64
+def u16ToI64 (x : UInt16) : Int64 := Int64.ofNat x.toNat
+def u16ToU8 (x : UInt16) : UInt8 := x.toUInt8
+def i64ToU16 (x : Int64) : UInt16 := x.toUInt64.toUInt16
+def u32ToU16 (x : UInt32) : UInt16 := x.toUInt16
+def u64ToU16 (x : UInt64) : UInt16 := x.toUInt16
+def u8ToU16 (x : UInt8) : UInt16 := x.toUInt16
 def boolToI64 (b : Bool) : Int64 := if b then 1 else 0
 
 def odinStringCompareAux (a b : Array UInt8) (i : Nat) : Int64 :=
@@ -186,6 +206,22 @@ def fixedGetI64 {n : Nat} (a : Vector α n) (idx : Int64) : Result α :=
     if h : k < n then .ok a[k]
     else .ub "fixed array index out of bounds (i64)"
 
+def fixedSet {n : Nat} (a : Vector α n) (idx : UInt64) (val : α) : Result (Vector α n) :=
+  if h : idx.toNat < n then .ok (a.set idx.toNat val h)
+  else .ub "fixed array index out of bounds (u64)"
+
+def fixedSetI64 {n : Nat} (a : Vector α n) (idx : Int64) (val : α) : Result (Vector α n) :=
+  if idx.toInt < 0 then .ub "fixed array index negative"
+  else
+    let k := idx.toInt.toNat
+    if h : k < n then .ok (a.set k val h)
+    else .ub "fixed array index out of bounds (i64)"
+
+def derefMut {α : Type u} (p : Option α) : Result α :=
+  match p with
+  | some v => .ok v
+  | none => .ub "nil pointer dereference"
+
 inductive LoopStep (σ ρ : Type) where
   | cont (s : σ)
   | brk (s : σ)
@@ -218,6 +254,30 @@ def rangeLoopIncl (lo hi : Int64) (init : σ)
     (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
   if lo.toInt <= hi.toInt then
     rangeLoopNat lo.toInt (hi.toInt - lo.toInt + 1).toNat init body
+  else
+    .ok (.done init)
+
+def rangeLoopNatU64 (cur : Nat) (rem : Nat) (s : σ)
+    (body : UInt64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  match rem with
+  | 0 => .ok (.done s)
+  | k + 1 => do
+    match ← body (UInt64.ofNat cur) s with
+    | .cont s' => rangeLoopNatU64 (cur + 1) k s' body
+    | .brk s' => .ok (.done s')
+    | .ret r => .ok (.ret r)
+
+def rangeLoopU64 (lo hi : UInt64) (init : σ)
+    (body : UInt64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toNat < hi.toNat then
+    rangeLoopNatU64 lo.toNat (hi.toNat - lo.toNat) init body
+  else
+    .ok (.done init)
+
+def rangeLoopU64Incl (lo hi : UInt64) (init : σ)
+    (body : UInt64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toNat <= hi.toNat then
+    rangeLoopNatU64 lo.toNat (hi.toNat - lo.toNat + 1) init body
   else
     .ok (.done init)
 

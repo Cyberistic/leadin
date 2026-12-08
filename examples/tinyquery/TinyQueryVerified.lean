@@ -22,3 +22,9 @@ import TinyQueryVerified.Stage2.StridedColProof
 import TinyQueryVerified.Stage2.LikeMatchCaptured
 import TinyQueryVerified.Stage2.LikeMatchSpec
 import TinyQueryVerified.Stage2.LikeMatchProof
+import TinyQueryVerified.Stage3.ShardMaskCaptured
+import TinyQueryVerified.Stage3.ShardMaskSpec
+import TinyQueryVerified.Stage3.ShardMaskProof
+import TinyQueryVerified.Stage3.CMMaxCaptured
+import TinyQueryVerified.Stage3.CMMaxSpec
+import TinyQueryVerified.Stage3.CMMaxProof

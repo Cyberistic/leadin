@@ -173,23 +173,20 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 				}
 				ctx.procs[key] = info
 
-			case ^ast.Basic_Lit:
-				if v.tok.kind == .Integer {
+			case ^ast.Basic_Lit, ^ast.Call_Expr, ^ast.Type_Cast:
+				ct, uv, iv, hu, hi, cok := parse_const_int_expr(val)
+				if cok {
 					cinfo := new(Const_Info)
 					cinfo^ = Const_Info{
 						pkg       = src.pkg_alias,
 						odin_name = ident.name,
 						lean_name = lean_name,
-						type      = Odin_Type{kind = .I64},
+						type      = ct,
+						val_u64   = uv,
+						has_u64   = hu,
+						val_i64   = iv,
+						has_i64   = hi,
 						expr      = val,
-					}
-					if uv, uok := strconv.parse_u64(v.tok.text); uok {
-						cinfo.val_u64 = uv
-						cinfo.has_u64 = true
-					}
-					if iv, iok := strconv.parse_i64(v.tok.text); iok {
-						cinfo.val_i64 = iv
-						cinfo.has_i64 = true
 					}
 					ctx.consts[key] = cinfo
 				}
@@ -205,6 +202,49 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 		}
 	}
 	return ""
+}
+
+@(private)
+parse_const_int_expr :: proc(expr: ^ast.Expr) -> (Odin_Type, u64, i64, bool, bool, bool) {
+	e := ast.unparen_expr(expr)
+	explicit_t := Odin_Type{kind = .I64}
+	inner := e
+	#partial switch n in e.derived {
+	case ^ast.Call_Expr:
+		id, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident)
+		if !ok || len(n.args) != 1 { return {}, 0, 0, false, false, false }
+		kt, kok := scalar_int_kind_by_name(id.name)
+		if !kok { return {}, 0, 0, false, false, false }
+		explicit_t = Odin_Type{kind = kt}
+		inner = ast.unparen_expr(n.args[0])
+	case ^ast.Type_Cast:
+		id, ok := ast.unparen_expr(n.type).derived.(^ast.Ident)
+		if !ok { return {}, 0, 0, false, false, false }
+		kt, kok := scalar_int_kind_by_name(id.name)
+		if !kok { return {}, 0, 0, false, false, false }
+		explicit_t = Odin_Type{kind = kt}
+		inner = ast.unparen_expr(n.expr)
+	}
+	lit, lok := inner.derived.(^ast.Basic_Lit)
+	if !lok || lit.tok.kind != .Integer {
+		return {}, 0, 0, false, false, false
+	}
+	uv, hu := strconv.parse_u64(lit.tok.text)
+	iv, hi := strconv.parse_i64(lit.tok.text)
+	return explicit_t, uv, iv, hu, hi, hu || hi
+}
+
+@(private)
+scalar_int_kind_by_name :: proc(name: string) -> (Type_Kind, bool) {
+	switch name {
+	case "u8", "byte":  return .U8, true
+	case "u16":         return .U16, true
+	case "i32":         return .I32, true
+	case "u32":         return .U32, true
+	case "i64", "int":  return .I64, true
+	case "u64", "uint": return .U64, true
+	}
+	return .INVALID, false
 }
 
 @(private)
@@ -243,7 +283,7 @@ type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
 	switch t.kind {
 	case .F64:
 		return true
-	case .ARRAY, .SLICE:
+	case .ARRAY, .SLICE, .PTR:
 		return t.elem != nil && type_contains_f64(ctx, t.elem^)
 	case .STRUCT:
 		if sinfo, ok := ctx.structs[Sym_Key{pkg = t.pkg, name = t.name}]; ok {
@@ -258,7 +298,7 @@ type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
 			if type_contains_f64(ctx, e) { return true }
 		}
 		return false
-	case .INVALID, .BOOL, .U8, .I32, .U32, .I64, .U64, .STRING, .ENUM:
+	case .INVALID, .BOOL, .U8, .U16, .I32, .U32, .I64, .U64, .STRING, .ENUM:
 		return false
 	}
 	return false
@@ -348,6 +388,7 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		switch n.name {
 		case "bool":         return Odin_Type{kind = .BOOL}, ""
 		case "u8", "byte":   return Odin_Type{kind = .U8}, ""
+		case "u16":          return Odin_Type{kind = .U16}, ""
 		case "i32":          return Odin_Type{kind = .I32}, ""
 		case "u32":          return Odin_Type{kind = .U32}, ""
 		case "i64", "int":   return Odin_Type{kind = .I64}, ""
@@ -403,6 +444,19 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 			return Odin_Type{}, pos_err(e.pos, "array length must be a non-negative integer constant")
 		}
 		return Odin_Type{kind = .ARRAY, elem = elem_ptr, arr_len = arr_len}, ""
+
+	case ^ast.Pointer_Type:
+		if n.tag != nil {
+			return Odin_Type{}, pos_err(e.pos, "tagged pointer types are unsupported")
+		}
+		elem_t, err := resolve_type_expr(ctx, pkg, n.elem)
+		if err != "" { return Odin_Type{}, err }
+		if elem_t.kind == .PTR {
+			return Odin_Type{}, pos_err(e.pos, "nested pointer types (^^T) are unsupported")
+		}
+		elem_ptr := new(Odin_Type)
+		elem_ptr^ = elem_t
+		return Odin_Type{kind = .PTR, elem = elem_ptr}, ""
 	}
 	return Odin_Type{}, pos_err(e.pos, "unsupported type AST node %T", e.derived)
 }
@@ -426,44 +480,18 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	if lit.body == nil {
 		return pos_err(lit.pos, "foreign procedure '%s' without body is unsupported", info.odin_name)
 	}
-	if lit.type == nil || lit.type.params == nil || lit.type.results == nil {
-		return pos_err(lit.pos, "procedure '%s' must have explicit params and return type", info.odin_name)
+	if lit.type == nil || lit.type.params == nil {
+		return pos_err(lit.pos, "procedure '%s' must have explicit params", info.odin_name)
 	}
 	if lit.type.generic || lit.type.diverging {
 		return pos_err(lit.pos, "generic or diverging procedure '%s' is unsupported", info.odin_name)
 	}
-	if len(lit.type.results.list) == 0 {
-		return pos_err(lit.pos, "procedure '%s' must have an explicit return type", info.odin_name)
-	}
-
-	named_ret_names: [dynamic]string
-	named_ret_types: [dynamic]Odin_Type
-	ret_elems: [dynamic]Odin_Type
-	for rfld in lit.type.results.list {
-		rt, rerr := resolve_type_expr(ctx, info.pkg, rfld.type)
-		if rerr != "" { return rerr }
-		if len(rfld.names) == 0 {
-			append(&ret_elems, rt)
-		} else {
-			for nm in rfld.names {
-				id, id_ok := nm.derived.(^ast.Ident)
-				if !id_ok { return pos_err(nm.pos, "unsupported return name") }
-				append(&ret_elems, rt)
-				append(&named_ret_names, id.name)
-				append(&named_ret_types, rt)
-			}
-		}
-	}
-	if len(ret_elems) == 1 {
-		info.ret_type = ret_elems[0]
-	} else {
-		info.ret_type = Odin_Type{kind = .TUPLE, elems = ret_elems[:]}
-	}
-	info.named_ret_names = named_ret_names[:]
-	info.named_ret_types = named_ret_types[:]
 
 	params: [dynamic]Proc_Param
 	locals := make(map[string]Local_Info)
+	mut_ptr_count := 0
+	mut_ptr_name := ""
+	mut_ptr_type := Odin_Type{}
 	for fld in lit.type.params.list {
 		if fld.default_value != nil {
 			return pos_err(fld.pos, "default parameter values are unsupported")
@@ -476,10 +504,54 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 				return pos_err(nm.pos, "unsupported parameter pattern")
 			}
 			append(&params, Proc_Param{name = id.name, type = pt})
+			if pt.kind == .PTR {
+				mut_ptr_count += 1
+				mut_ptr_name = id.name
+				mut_ptr_type = pt
+			}
 			locals[id.name] = Local_Info{type = pt, is_mut = false}
 		}
 	}
+	if mut_ptr_count > 1 {
+		return pos_err(lit.pos, "multiple mutable pointer parameters are unsupported (aliasing fail-closed)")
+	}
 	info.params = params[:]
+
+	is_void := lit.type.results == nil || len(lit.type.results.list) == 0
+	named_ret_names: [dynamic]string
+	named_ret_types: [dynamic]Odin_Type
+	if is_void {
+		if mut_ptr_count != 1 {
+			return pos_err(lit.pos, "procedure '%s' must have an explicit return type", info.odin_name)
+		}
+		info.void_mut_ptr_param = mut_ptr_name
+		info.ret_type = mut_ptr_type
+		locals[mut_ptr_name] = Local_Info{type = mut_ptr_type, is_mut = true}
+	} else {
+		ret_elems: [dynamic]Odin_Type
+		for rfld in lit.type.results.list {
+			rt, rerr := resolve_type_expr(ctx, info.pkg, rfld.type)
+			if rerr != "" { return rerr }
+			if len(rfld.names) == 0 {
+				append(&ret_elems, rt)
+			} else {
+				for nm in rfld.names {
+					id, id_ok := nm.derived.(^ast.Ident)
+					if !id_ok { return pos_err(nm.pos, "unsupported return name") }
+					append(&ret_elems, rt)
+					append(&named_ret_names, id.name)
+					append(&named_ret_types, rt)
+				}
+			}
+		}
+		if len(ret_elems) == 1 {
+			info.ret_type = ret_elems[0]
+		} else {
+			info.ret_type = Odin_Type{kind = .TUPLE, elems = ret_elems[:]}
+		}
+	}
+	info.named_ret_names = named_ret_names[:]
+	info.named_ret_types = named_ret_types[:]
 
 	body_blk, blk_ok := lit.body.derived.(^ast.Block_Stmt)
 	if !blk_ok {
@@ -487,6 +559,10 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	}
 
 	sb := strings.builder_make()
+	if info.void_mut_ptr_param != "" {
+		write_indent(&sb, 2)
+		fmt.sbprintf(&sb, "let mut %s : %s := %s\n", info.void_mut_ptr_param, lean_type_name(mut_ptr_type), info.void_mut_ptr_param)
+	}
 	for i in 0 ..< len(info.named_ret_names) {
 		rname := info.named_ret_names[i]
 		rtype := info.named_ret_types[i]
@@ -496,6 +572,18 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	}
 	if serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb); serr != "" {
 		return serr
+	}
+	if info.void_mut_ptr_param != "" {
+		needs_trailing_ret := true
+		if len(body_blk.stmts) > 0 {
+			if _, is_ret := body_blk.stmts[len(body_blk.stmts)-1].derived.(^ast.Return_Stmt); is_ret {
+				needs_trailing_ret = false
+			}
+		}
+		if needs_trailing_ret {
+			write_indent(&sb, 2)
+			fmt.sbprintf(&sb, "return %s\n", info.void_mut_ptr_param)
+		}
 	}
 	info.body_lean = strings.to_string(sb)
 
@@ -646,10 +734,13 @@ translate_stmt :: proc(
 	case ^ast.Return_Stmt:
 		ret_val := ""
 		if len(s.results) == 0 {
-			if len(pinfo.named_ret_names) == 0 {
+			if pinfo.void_mut_ptr_param != "" {
+				ret_val = pinfo.void_mut_ptr_param
+			} else if len(pinfo.named_ret_names) > 0 {
+				ret_val = tuple_of_vars(pinfo.named_ret_names)
+			} else {
 				return pos_err(stmt.pos, "bare return requires named return values")
 			}
-			ret_val = tuple_of_vars(pinfo.named_ret_names)
 		} else if len(s.results) == 1 {
 			expr_lean, _, err := translate_expr(ctx, pinfo, locals, s.results[0], pinfo.ret_type)
 			if err != "" { return err }
@@ -872,27 +963,38 @@ translate_range_stmt :: proc(
 			if !id_ok { return pos_err(rs.vals[0].pos, "unsupported range variable") }
 			if id.name != "_" { idx_name = id.name }
 		}
-		lo_s, _, lerr := translate_expr(ctx, pinfo, &range_locals, be.left, Odin_Type{kind = .I64})
+		range_t := Odin_Type{kind = .I64}
+		if lt, lok := infer_expr_type(ctx, pinfo, &range_locals, be.left); lok && lt.kind == .U64 {
+			range_t = Odin_Type{kind = .U64}
+		} else if ht, hok := infer_expr_type(ctx, pinfo, &range_locals, be.right); hok && ht.kind == .U64 {
+			range_t = Odin_Type{kind = .U64}
+		}
+		lo_s, _, lerr := translate_expr(ctx, pinfo, &range_locals, be.left, range_t)
 		if lerr != "" { return lerr }
-		hi_s, _, herr := translate_expr(ctx, pinfo, &range_locals, be.right, Odin_Type{kind = .I64})
+		hi_s, _, herr := translate_expr(ctx, pinfo, &range_locals, be.right, range_t)
 		if herr != "" { return herr }
 
 		body_st := next_tmp(ctx, "bst")
 		body_sb := strings.builder_make()
 		emit_unpack_state(&body_sb, indent + 4, body_st, &range_locals, mut_vars, .AS_LET_MUT)
 		body_locals := clone_locals(&range_locals)
-		body_locals[idx_name] = Local_Info{type = Odin_Type{kind = .I64}, is_mut = false}
+		body_locals[idx_name] = Local_Info{type = range_t, is_mut = false}
 		if berr := translate_stmt(ctx, pinfo, &body_locals, rs.body, indent + 4, loop_depth + 1, mut_vars, &body_sb); berr != "" {
 			return berr
 		}
 		write_indent(&body_sb, indent + 4)
 		fmt.sbprintf(&body_sb, "return LoopStep.cont %s\n", st_init)
 
-		fn_name := be.op.kind == .Range_Half ? "rangeLoop" : "rangeLoopIncl"
+		fn_name := ""
+		if range_t.kind == .U64 {
+			fn_name = be.op.kind == .Range_Half ? "rangeLoopU64" : "rangeLoopU64Incl"
+		} else {
+			fn_name = be.op.kind == .Range_Half ? "rangeLoop" : "rangeLoopIncl"
+		}
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "match ← %s (%s) (%s) %s\n", fn_name, lo_s, hi_s, st_init)
 		write_indent(sb, indent + 2)
-		fmt.sbprintf(sb, "(fun (%s : I64) (%s : %s) => do\n", idx_name, body_st, st_type)
+		fmt.sbprintf(sb, "(fun (%s : %s) (%s : %s) => do\n", idx_name, lean_type_name(range_t), body_st, st_type)
 		strings.write_string(sb, strings.to_string(body_sb))
 		write_indent(sb, indent + 2)
 		strings.write_string(sb, ") with\n")
@@ -1047,6 +1149,171 @@ translate_local_decl :: proc(
 	return ""
 }
 
+Place_Kind :: enum {
+	DEREF,
+	FIELD,
+	INDEX,
+}
+
+Place_Frame :: struct {
+	kind:       Place_Kind,
+	field:      string,
+	index_expr: ^ast.Expr,
+}
+
+@(private)
+unwrap_place :: proc(expr: ^ast.Expr) -> (root_name: string, frames: []Place_Frame, ok: bool) {
+	rev: [dynamic]Place_Frame
+	cur := ast.unparen_expr(expr)
+	for cur != nil {
+		#partial switch n in cur.derived {
+		case ^ast.Ident:
+			ordered := make([]Place_Frame, len(rev))
+			for i in 0 ..< len(rev) {
+				ordered[i] = rev[len(rev) - 1 - i]
+			}
+			return n.name, ordered, true
+		case ^ast.Deref_Expr:
+			append(&rev, Place_Frame{kind = .DEREF})
+			cur = ast.unparen_expr(n.expr)
+		case ^ast.Selector_Expr:
+			append(&rev, Place_Frame{kind = .FIELD, field = n.field.name})
+			cur = ast.unparen_expr(n.expr)
+		case ^ast.Index_Expr:
+			append(&rev, Place_Frame{kind = .INDEX, index_expr = n.index})
+			cur = ast.unparen_expr(n.expr)
+		case:
+			return "", nil, false
+		}
+	}
+	return "", nil, false
+}
+
+@(private)
+compound_assign_op_str :: proc(kind: tokenizer.Token_Kind) -> (string, bool) {
+	#partial switch kind {
+	case .Add_Eq: return "+", true
+	case .Sub_Eq: return "-", true
+	case .Mul_Eq: return "*", true
+	case .Or_Eq:  return "|||", true
+	case .And_Eq: return "&&&", true
+	case .Xor_Eq: return "^^^", true
+	}
+	return "", false
+}
+
+@(private)
+update_place_frames :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	cur_expr: string,
+	cur_t: Odin_Type,
+	frames: []Place_Frame,
+	op: tokenizer.Token_Kind,
+	rhs_val: string,
+	indent: int,
+	pos: tokenizer.Pos,
+	sb: ^strings.Builder,
+) -> (string, string) {
+	if len(frames) == 0 {
+		if op == .Eq {
+			return rhs_val, ""
+		}
+		op_s, op_ok := compound_assign_op_str(op)
+		if !op_ok {
+			return "", pos_err(pos, "unsupported compound assignment operator")
+		}
+		upd := next_tmp(ctx, "upd")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := (%s %s %s)\n", upd, lean_type_name(cur_t), cur_expr, op_s, rhs_val)
+		return upd, ""
+	}
+
+	fr := frames[0]
+	if cur_t.kind == .PTR && fr.kind != .DEREF {
+		if cur_t.elem == nil {
+			return "", pos_err(pos, "invalid pointer element type")
+		}
+		dtmp := next_tmp(ctx, "deref")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, lean_type_name(cur_t.elem^), cur_expr)
+		inner_new, err := update_place_frames(ctx, pinfo, locals, dtmp, cur_t.elem^, frames, op, rhs_val, indent, pos, sb)
+		if err != "" { return "", err }
+		return fmt.tprintf("(some (%s))", inner_new), ""
+	}
+
+	switch fr.kind {
+	case .DEREF:
+		if cur_t.kind != .PTR || cur_t.elem == nil {
+			return "", pos_err(pos, "dereference assignment on non-pointer type")
+		}
+		dtmp := next_tmp(ctx, "deref")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, lean_type_name(cur_t.elem^), cur_expr)
+		inner_new, err := update_place_frames(ctx, pinfo, locals, dtmp, cur_t.elem^, frames[1:], op, rhs_val, indent, pos, sb)
+		if err != "" { return "", err }
+		return fmt.tprintf("(some (%s))", inner_new), ""
+
+	case .FIELD:
+		if cur_t.kind != .STRUCT {
+			return "", pos_err(pos, "field assignment '.%s' on non-struct type", fr.field)
+		}
+		sinfo, sok := find_struct_info(ctx, cur_t)
+		if !sok {
+			return "", pos_err(pos, "missing struct info for field '%s'", fr.field)
+		}
+		fld_t := Odin_Type{}
+		found := false
+		for f in sinfo.fields {
+			if f.name == fr.field { fld_t = f.type; found = true; break }
+		}
+		if !found {
+			return "", pos_err(pos, "struct '%s' has no field '%s'", sinfo.odin_name, fr.field)
+		}
+		old_fld := ""
+		if len(frames) > 1 || op != .Eq {
+			old_fld = next_tmp(ctx, "fld")
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "let %s : %s := (%s).%s\n", old_fld, lean_type_name(fld_t), cur_expr, fr.field)
+		}
+		inner_new, err := update_place_frames(ctx, pinfo, locals, old_fld, fld_t, frames[1:], op, rhs_val, indent, pos, sb)
+		if err != "" { return "", err }
+		return fmt.tprintf("(%c %s with %s := %s } : %s)", '{', cur_expr, fr.field, inner_new, sinfo.lean_name), ""
+
+	case .INDEX:
+		if cur_t.kind != .ARRAY || cur_t.elem == nil {
+			return "", pos_err(pos, "index assignment is only supported on fixed arrays")
+		}
+		inferred, iok := infer_expr_type(ctx, pinfo, locals, fr.index_expr)
+		if !iok { inferred = Odin_Type{kind = .I64} }
+		idx_s, actual_idx_t, ierr := translate_expr(ctx, pinfo, locals, fr.index_expr, inferred)
+		if ierr != "" { return "", ierr }
+		if actual_idx_t.kind != .U64 && actual_idx_t.kind != .I64 {
+			return "", pos_err(fr.index_expr.pos, "array index must be int/i64/uint/u64")
+		}
+		idx_tmp := next_tmp(ctx, "idx")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := %s\n", idx_tmp, lean_type_name(actual_idx_t), idx_s)
+		get_fn := actual_idx_t.kind == .U64 ? "fixedGet" : "fixedGetI64"
+		set_fn := actual_idx_t.kind == .U64 ? "fixedSet" : "fixedSetI64"
+
+		old_elem := ""
+		if len(frames) > 1 || op != .Eq {
+			old_elem = next_tmp(ctx, "get")
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "let %s : %s := (← %s (%s) (%s))\n", old_elem, lean_type_name(cur_t.elem^), get_fn, cur_expr, idx_tmp)
+		}
+		inner_new, err := update_place_frames(ctx, pinfo, locals, old_elem, cur_t.elem^, frames[1:], op, rhs_val, indent, pos, sb)
+		if err != "" { return "", err }
+		set_tmp := next_tmp(ctx, "set")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := (← %s (%s) (%s) (%s))\n", set_tmp, lean_type_name(cur_t), set_fn, cur_expr, idx_tmp, inner_new)
+		return set_tmp, ""
+	}
+	return "", pos_err(pos, "unsupported assignment place frame")
+}
+
 @(private)
 translate_assign_stmt :: proc(
 	ctx: ^Capture_Ctx,
@@ -1059,7 +1326,12 @@ translate_assign_stmt :: proc(
 	if len(asgn.lhs) != len(asgn.rhs) {
 		return pos_err(asgn.pos, "assignment lhs/rhs count mismatch")
 	}
-	tmps := make([]string, len(asgn.lhs))
+	if asgn.op.kind != .Eq {
+		if _, ok := compound_assign_op_str(asgn.op.kind); !ok {
+			return pos_err(asgn.pos, "unsupported assignment operator '%s'", asgn.op.text)
+		}
+	}
+	rhs_tmps := make([]string, len(asgn.lhs))
 	for i in 0 ..< len(asgn.lhs) {
 		lhs_e := ast.unparen_expr(asgn.lhs[i])
 		lhs_t, lok := infer_expr_type(ctx, pinfo, locals, lhs_e)
@@ -1071,60 +1343,25 @@ translate_assign_stmt :: proc(
 		if !types_equal(lhs_t, rhs_t) {
 			return pos_err(asgn.rhs[i].pos, "assignment type mismatch")
 		}
-		lhs_lean, _, lerr := translate_expr(ctx, pinfo, locals, lhs_e, lhs_t)
-		if lerr != "" { return lerr }
-
-		val_expr := rhs_lean
-		#partial switch asgn.op.kind {
-		case .Eq:
-			// direct
-		case .Add_Eq:
-			val_expr = fmt.tprintf("(%s + %s)", lhs_lean, rhs_lean)
-		case .Sub_Eq:
-			val_expr = fmt.tprintf("(%s - %s)", lhs_lean, rhs_lean)
-		case .Mul_Eq:
-			val_expr = fmt.tprintf("(%s * %s)", lhs_lean, rhs_lean)
-		case .Or_Eq:
-			val_expr = fmt.tprintf("(%s ||| %s)", lhs_lean, rhs_lean)
-		case .And_Eq:
-			val_expr = fmt.tprintf("(%s &&& %s)", lhs_lean, rhs_lean)
-		case .Xor_Eq:
-			val_expr = fmt.tprintf("(%s ^^^ %s)", lhs_lean, rhs_lean)
-		case:
-			return pos_err(asgn.pos, "unsupported assignment operator '%s'", asgn.op.text)
-		}
-
-		tmps[i] = next_tmp(ctx, "asgn")
+		rhs_tmps[i] = next_tmp(ctx, "asgn")
 		write_indent(sb, indent)
-		fmt.sbprintf(sb, "let %s : %s := %s\n", tmps[i], lean_type_name(lhs_t), val_expr)
+		fmt.sbprintf(sb, "let %s : %s := %s\n", rhs_tmps[i], lean_type_name(lhs_t), rhs_lean)
 	}
 
 	for i in 0 ..< len(asgn.lhs) {
 		lhs_e := ast.unparen_expr(asgn.lhs[i])
-		#partial switch tgt in lhs_e.derived {
-		case ^ast.Ident:
-			li, ok := locals[tgt.name]
-			if !ok || !li.is_mut {
-				return pos_err(lhs_e.pos, "cannot assign to immutable parameter or unknown variable '%s'", tgt.name)
-			}
-			write_indent(sb, indent)
-			fmt.sbprintf(sb, "%s := %s\n", tgt.name, tmps[i])
-
-		case ^ast.Selector_Expr:
-			base_id, base_ok := ast.unparen_expr(tgt.expr).derived.(^ast.Ident)
-			if !base_ok {
-				return pos_err(lhs_e.pos, "nested struct field assignment is unsupported")
-			}
-			li, ok := locals[base_id.name]
-			if !ok || !li.is_mut || li.type.kind != .STRUCT {
-				return pos_err(lhs_e.pos, "cannot assign field on immutable or non-struct '%s'", base_id.name)
-			}
-			write_indent(sb, indent)
-			fmt.sbprintf(sb, "%s := %c %s with %s := %s }\n", base_id.name, '{', base_id.name, tgt.field.name, tmps[i])
-
-		case:
+		root_name, frames, pok := unwrap_place(lhs_e)
+		if !pok {
 			return pos_err(lhs_e.pos, "unsupported assignment target %T", lhs_e.derived)
 		}
+		li, ok := locals[root_name]
+		if !ok || !li.is_mut {
+			return pos_err(lhs_e.pos, "cannot assign to immutable parameter or unknown variable '%s'", root_name)
+		}
+		new_root, uerr := update_place_frames(ctx, pinfo, locals, root_name, li.type, frames, asgn.op.kind, rhs_tmps[i], indent, lhs_e.pos, sb)
+		if uerr != "" { return uerr }
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "%s := %s\n", root_name, new_root)
 	}
 	return ""
 }
@@ -1247,7 +1484,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 		return a.name == b.name
 	case .ARRAY:
 		return a.arr_len == b.arr_len && a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
-	case .SLICE:
+	case .SLICE, .PTR:
 		return a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
 	case .TUPLE:
 		if len(a.elems) != len(b.elems) { return false }
@@ -1255,7 +1492,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 			if !types_equal(a.elems[i], b.elems[i]) { return false }
 		}
 		return true
-	case .INVALID, .BOOL, .U8, .I32, .U32, .I64, .U64, .F64, .STRING:
+	case .INVALID, .BOOL, .U8, .U16, .I32, .U32, .I64, .U64, .F64, .STRING:
 		return true
 	}
 	return false
@@ -1263,7 +1500,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 
 @(private)
 is_int_kind :: proc(k: Type_Kind) -> bool {
-	return k == .U8 || k == .I32 || k == .U32 || k == .I64 || k == .U64
+	return k == .U8 || k == .U16 || k == .I32 || k == .U32 || k == .I64 || k == .U64
 }
 
 @(private)
@@ -1308,6 +1545,9 @@ infer_expr_type :: proc(
 			}
 		}
 		bt, bok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		if bok && bt.kind == .PTR && bt.elem != nil {
+			bt = bt.elem^
+		}
 		if bok && bt.kind == .STRUCT {
 			if sinfo, sok := find_struct_info(ctx, bt); sok {
 				for fld in sinfo.fields {
@@ -1322,8 +1562,17 @@ infer_expr_type :: proc(
 			if err == "" { return t, true }
 		}
 
+	case ^ast.Deref_Expr:
+		bt, bok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		if bok && bt.kind == .PTR && bt.elem != nil {
+			return bt.elem^, true
+		}
+
 	case ^ast.Index_Expr:
 		bt, bok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		if bok && bt.kind == .PTR && bt.elem != nil {
+			bt = bt.elem^
+		}
 		if bok && (bt.kind == .ARRAY || bt.kind == .SLICE) && bt.elem != nil {
 			return bt.elem^, true
 		}
@@ -1345,6 +1594,7 @@ infer_expr_type :: proc(
 			switch id.name {
 			case "bool":        return Odin_Type{kind = .BOOL}, true
 			case "u8", "byte":  return Odin_Type{kind = .U8}, true
+			case "u16":         return Odin_Type{kind = .U16}, true
 			case "i32":         return Odin_Type{kind = .I32}, true
 			case "u32":         return Odin_Type{kind = .U32}, true
 			case "i64", "int":  return Odin_Type{kind = .I64}, true
@@ -1467,6 +1717,30 @@ emit_scalar_cast :: proc(from_t, to_t: Odin_Type, inner: string, pos: tokenizer.
 	if to_t.kind == .U32 && from_t.kind == .U64 {
 		return fmt.tprintf("(u64ToU32 (%s))", inner), ""
 	}
+	if to_t.kind == .U16 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToU16 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .U16 {
+		return fmt.tprintf("(u16ToI64 (%s))", inner), ""
+	}
+	if to_t.kind == .U32 && from_t.kind == .U16 {
+		return fmt.tprintf("(u16ToU32 (%s))", inner), ""
+	}
+	if to_t.kind == .U16 && from_t.kind == .U32 {
+		return fmt.tprintf("(u32ToU16 (%s))", inner), ""
+	}
+	if to_t.kind == .U64 && from_t.kind == .U16 {
+		return fmt.tprintf("(u16ToU64 (%s))", inner), ""
+	}
+	if to_t.kind == .U16 && from_t.kind == .U64 {
+		return fmt.tprintf("(u64ToU16 (%s))", inner), ""
+	}
+	if to_t.kind == .U8 && from_t.kind == .U16 {
+		return fmt.tprintf("(u16ToU8 (%s))", inner), ""
+	}
+	if to_t.kind == .U16 && from_t.kind == .U8 {
+		return fmt.tprintf("(u8ToU16 (%s))", inner), ""
+	}
 	if to_t.kind == .I64 && from_t.kind == .BOOL {
 		return fmt.tprintf("(boolToI64 (%s))", inner), ""
 	}
@@ -1484,8 +1758,9 @@ emit_div_op :: proc(t: Odin_Type, is_rem: bool, ls, rs: string, pos: tokenizer.P
 	case .U64: fn = is_rem ? "u64Rem" : "u64Div"
 	case .I32: fn = is_rem ? "i32Rem" : "i32Div"
 	case .U32: fn = is_rem ? "u32Rem" : "u32Div"
+	case .U16: fn = is_rem ? "u16Rem" : "u16Div"
 	case .U8:  fn = is_rem ? "u8Rem"  : "u8Div"
-	case .INVALID, .BOOL, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .TUPLE:
+	case .INVALID, .BOOL, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE:
 		return "", pos_err(pos, "unsupported div/rem operand type")
 	}
 	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
@@ -1498,8 +1773,9 @@ emit_shift_op :: proc(t: Odin_Type, is_left: bool, ls, rs: string, pos: tokenize
 	case .U64: fn = is_left ? "u64Shl" : "u64Shr"
 	case .I64: fn = is_left ? "i64Shl" : "i64Shr"
 	case .U32: fn = is_left ? "u32Shl" : "u32Shr"
+	case .U16: fn = is_left ? "u16Shl" : "u16Shr"
 	case .U8:  fn = is_left ? "u8Shl"  : "u8Shr"
-	case .INVALID, .BOOL, .I32, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .TUPLE:
+	case .INVALID, .BOOL, .I32, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE:
 		return "", pos_err(pos, "unsupported shift operand type")
 	}
 	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
@@ -1527,6 +1803,12 @@ translate_expr :: proc(
 		return fmt.tprintf("(%s)", inner), t, ""
 
 	case ^ast.Ident:
+		if n.name == "nil" {
+			if expected.kind != .PTR {
+				return "", Odin_Type{}, pos_err(expr.pos, "nil literal without pointer type context")
+			}
+			return fmt.tprintf("(none : %s)", lean_type_name(expected)), expected, ""
+		}
 		if n.name == "true" || n.name == "false" {
 			return n.name, Odin_Type{kind = .BOOL}, ""
 		}
@@ -1562,6 +1844,10 @@ translate_expr :: proc(
 		}
 		bs, bt, berr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
 		if berr != "" { return "", Odin_Type{}, berr }
+		if bt.kind == .PTR && bt.elem != nil && bt.elem.kind == .STRUCT {
+			bs = fmt.tprintf("(← derefMut (%s))", bs)
+			bt = bt.elem^
+		}
 		if bt.kind != .STRUCT {
 			return "", Odin_Type{}, pos_err(expr.pos, "field selector '.%s' on non-struct type", n.field.name)
 		}
@@ -1583,8 +1869,23 @@ translate_expr :: proc(
 			if rerr != "" { return "", Odin_Type{}, rerr }
 			lit_t = resolved
 		}
+		if lit_t.kind == .ARRAY && lit_t.elem != nil {
+			if len(n.elems) == 0 {
+				return zero_value_lean(lit_t), lit_t, ""
+			}
+			if len(n.elems) != lit_t.arr_len {
+				return "", Odin_Type{}, pos_err(expr.pos, "fixed array literal length mismatch (%d != %d)", len(n.elems), lit_t.arr_len)
+			}
+			parts := make([]string, len(n.elems))
+			for elem, i in n.elems {
+				vs, _, verr := translate_expr(ctx, pinfo, locals, elem, lit_t.elem^)
+				if verr != "" { return "", Odin_Type{}, verr }
+				parts[i] = vs
+			}
+			return fmt.tprintf("#v[%s]", strings.join(parts, ", ")), lit_t, ""
+		}
 		if lit_t.kind != .STRUCT {
-			return "", Odin_Type{}, pos_err(expr.pos, "compound literals are only supported for structs")
+			return "", Odin_Type{}, pos_err(expr.pos, "compound literals are only supported for structs and fixed arrays")
 		}
 		sinfo, sok := find_struct_info(ctx, lit_t)
 		if !sok {
@@ -1632,9 +1933,21 @@ translate_expr :: proc(
 			return fmt.tprintf("(%c %s } : %s)", '{', strings.join(parts, ", "), sinfo.lean_name), lit_t, ""
 		}
 
+	case ^ast.Deref_Expr:
+		ps, pt, perr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
+		if perr != "" { return "", Odin_Type{}, perr }
+		if pt.kind != .PTR || pt.elem == nil {
+			return "", Odin_Type{}, pos_err(expr.pos, "dereference on non-pointer type")
+		}
+		return fmt.tprintf("(← derefMut (%s))", ps), pt.elem^, ""
+
 	case ^ast.Index_Expr:
 		bs, bt, berr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
 		if berr != "" { return "", Odin_Type{}, berr }
+		if bt.kind == .PTR && bt.elem != nil && bt.elem.kind == .ARRAY {
+			bs = fmt.tprintf("(← derefMut (%s))", bs)
+			bt = bt.elem^
+		}
 		idx_t, iok := infer_expr_type(ctx, pinfo, locals, n.index)
 		if !iok { idx_t = Odin_Type{kind = .I64} }
 		idxs, actual_idx_t, ierr := translate_expr(ctx, pinfo, locals, n.index, idx_t)
@@ -1665,7 +1978,7 @@ translate_expr :: proc(
 			if t.kind == .INVALID {
 				t = Odin_Type{kind = .I64}
 			}
-			if t.kind == .U64 || t.kind == .U32 || t.kind == .U8 {
+			if t.kind == .U64 || t.kind == .U32 || t.kind == .U16 || t.kind == .U8 {
 				uv, ok := strconv.parse_u64(n.tok.text)
 				if !ok {
 					return "", Odin_Type{}, pos_err(expr.pos, "cannot parse unsigned literal '%s'", n.tok.text)
@@ -1778,6 +2091,22 @@ translate_expr :: proc(
 			if !types_equal(lt, rt) {
 				return "", Odin_Type{}, pos_err(expr.pos, "mismatched comparison operand types")
 			}
+			if lt.kind == .PTR {
+				if n.op.kind != .Cmp_Eq && n.op.kind != .Not_Eq {
+					return "", Odin_Type{}, pos_err(expr.pos, "ordering comparison on pointers is unsupported")
+				}
+				left_id, lok := ast.unparen_expr(n.left).derived.(^ast.Ident)
+				right_id, rok := ast.unparen_expr(n.right).derived.(^ast.Ident)
+				if lok && left_id.name == "nil" {
+					fn := n.op.kind == .Cmp_Eq ? "isNone" : "isSome"
+					return fmt.tprintf("(%s).%s", rs, fn), Odin_Type{kind = .BOOL}, ""
+				}
+				if rok && right_id.name == "nil" {
+					fn := n.op.kind == .Cmp_Eq ? "isNone" : "isSome"
+					return fmt.tprintf("(%s).%s", ls, fn), Odin_Type{kind = .BOOL}, ""
+				}
+				return "", Odin_Type{}, pos_err(expr.pos, "pointer equality only supports nil checks")
+			}
 			if lt.kind == .STRING && (n.op.kind == .Lt || n.op.kind == .Lt_Eq || n.op.kind == .Gt || n.op.kind == .Gt_Eq) {
 				op := ""
 				#partial switch n.op.kind {
@@ -1868,7 +2197,7 @@ translate_call_expr :: proc(
 	if id, id_ok := ce.derived.(^ast.Ident); id_ok {
 		// Scalar type conversions: `u64(x)`, `f64(x)`, `i64(x)`, etc.
 		switch id.name {
-		case "bool", "u8", "byte", "i32", "u32", "i64", "int", "u64", "uint", "f64":
+		case "bool", "u8", "byte", "u16", "i32", "u32", "i64", "int", "u64", "uint", "f64":
 			if len(n.args) != 1 {
 				return "", Odin_Type{}, pos_err(n.pos, "type conversion expects 1 argument")
 			}
