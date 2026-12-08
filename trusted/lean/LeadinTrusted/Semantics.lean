@@ -123,6 +123,22 @@ def odinAbsI64 (x : Int64) : Int64 := if x < 0 then -x else x
 
 def odinFloatIsNaN (f : Float) : Bool := f.isNaN
 
+def i64ToF64 (x : Int64) : Float := Float.ofInt x.toInt
+def u64ToF64 (x : UInt64) : Float := Float.ofNat x.toNat
+def i64ToU64 (x : Int64) : UInt64 := x.toUInt64
+def u64ToI64 (x : UInt64) : Int64 := x.toInt64
+def i64ToU8 (x : Int64) : UInt8 := x.toUInt64.toUInt8
+def u8ToI64 (x : UInt8) : Int64 := Int64.ofNat x.toNat
+def u8ToU64 (x : UInt8) : UInt64 := x.toUInt64
+def u64ToU8 (x : UInt64) : UInt8 := x.toUInt8
+def i64ToI32 (x : Int64) : Int32 := x.toInt32
+def i32ToI64 (x : Int32) : Int64 := x.toInt64
+def i64ToU32 (x : Int64) : UInt32 := x.toUInt64.toUInt32
+def u32ToI64 (x : UInt32) : Int64 := Int64.ofNat x.toNat
+def u32ToU64 (x : UInt32) : UInt64 := x.toUInt64
+def u64ToU32 (x : UInt64) : UInt32 := x.toUInt32
+def boolToI64 (b : Bool) : Int64 := if b then 1 else 0
+
 def odinStringCompareAux (a b : Array UInt8) (i : Nat) : Int64 :=
   if h : i < a.size ∧ i < b.size then
     let ca := a[i]

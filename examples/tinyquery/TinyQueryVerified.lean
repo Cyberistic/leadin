@@ -1,3 +1,15 @@
 import TinyQueryVerified.Stage0.Captured
 import TinyQueryVerified.Stage0.Spec
 import TinyQueryVerified.Stage0.Proof
+import TinyQueryVerified.Stage1.EvalCmpCaptured
+import TinyQueryVerified.Stage1.EvalCmpSpec
+import TinyQueryVerified.Stage1.EvalCmpProof
+import TinyQueryVerified.Stage1.TinyBoundProfileCaptured
+import TinyQueryVerified.Stage1.TinyBoundProfileSpec
+import TinyQueryVerified.Stage1.TinyBoundProfileProof
+import TinyQueryVerified.Stage1.TinyBoundMaskCaptured
+import TinyQueryVerified.Stage1.TinyBoundMaskSpec
+import TinyQueryVerified.Stage1.TinyBoundMaskProof
+import TinyQueryVerified.Stage1.SatArithCaptured
+import TinyQueryVerified.Stage1.SatArithSpec
+import TinyQueryVerified.Stage1.SatArithProof

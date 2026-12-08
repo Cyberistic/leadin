@@ -23,14 +23,15 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 
 	ctx := Capture_Ctx{}
 
-	if err = load_source(&ctx, "", req.source_path); err != "" {
+	if err = load_source(&ctx, "", req.source_path, true); err != "" {
 		return res, err
 	}
 	for ex in req.extra_sources {
 		if ex.alias == "" || ex.path == "" {
 			return res, "capture: extra_sources entries require both alias and path"
 		}
-		if err = load_source(&ctx, ex.alias, ex.path); err != "" {
+		alias := (ex.alias == ctx.primary_pkg_name || ex.alias == "self") ? "" : ex.alias
+		if err = load_source(&ctx, alias, ex.path, false); err != "" {
 			return res, err
 		}
 	}
@@ -62,26 +63,24 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 	}
 	res.captured_procs = cprocs
 
-	ctypes := make([]string, len(ctx.ordered_enums))
-	for e, i in ctx.ordered_enums {
-		ctypes[i] = e.odin_name
-	}
-	res.captured_types = ctypes
+	ctypes: [dynamic]string
+	for e in ctx.ordered_enums { append(&ctypes, e.odin_name) }
+	for s in ctx.ordered_structs { append(&ctypes, s.odin_name) }
+	res.captured_types = ctypes[:]
 
 	res.no_bounds_check_sites = ctx.no_bounds_check_sites[:]
 	return res, ""
 }
 
 @(private)
-load_source :: proc(ctx: ^Capture_Ctx, alias, path: string) -> string {
+load_source :: proc(ctx: ^Capture_Ctx, alias, path: string, is_primary: bool) -> string {
 	raw, rerr := os.read_entire_file(path, context.allocator)
 	if rerr != nil {
 		return fmt.tprintf("capture: failed to read %s: %v", path, rerr)
 	}
 	digest: [32]u8
 	chash.hash_bytes_to_buffer(.SHA256, raw, digest[:])
-	hex_bytes := hex.encode(digest[:])
-	sha := string(hex_bytes)
+	sha := string(hex.encode(digest[:]))
 
 	f := new(ast.File)
 	f.fullpath = path
@@ -93,6 +92,9 @@ load_source :: proc(ctx: ^Capture_Ctx, alias, path: string) -> string {
 	ok := parser.parse_file(&p, f)
 	if !ok || f.syntax_error_count > 0 {
 		return fmt.tprintf("capture: Odin syntax error while parsing %s (%d errors)", path, f.syntax_error_count)
+	}
+	if is_primary {
+		ctx.primary_pkg_name = f.pkg_name
 	}
 
 	append(&ctx.sources, Parsed_Source{
@@ -111,20 +113,21 @@ pos_err :: proc(pos: tokenizer.Pos, msg: string, args: ..any) -> string {
 }
 
 @(private)
+make_lean_name :: proc(pkg, name: string) -> string {
+	if pkg == "" { return name }
+	return fmt.tprintf("%s_%s", pkg, name)
+}
+
+@(private)
 index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 	for decl in src.file.decls {
 		vd, ok := decl.derived.(^ast.Value_Decl)
-		if !ok {
-			continue
-		}
-		if vd.is_mutable || len(vd.names) != len(vd.values) {
+		if !ok || vd.is_mutable || len(vd.names) != len(vd.values) {
 			continue
 		}
 		for i in 0 ..< len(vd.names) {
 			ident, id_ok := vd.names[i].derived.(^ast.Ident)
-			if !id_ok {
-				continue
-			}
+			if !id_ok { continue }
 			val := ast.unparen_expr(vd.values[i])
 			key := Sym_Key{pkg = src.pkg_alias, name = ident.name}
 			lean_name := make_lean_name(src.pkg_alias, ident.name)
@@ -136,7 +139,6 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 					if fi_ident, is_id := fld.derived.(^ast.Ident); is_id {
 						variants[fi] = fi_ident.name
 					} else {
-						// Defer error to resolution if this enum is actually requested
 						variants[fi] = ""
 					}
 				}
@@ -149,6 +151,16 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 				}
 				ctx.enums[key] = info
 
+			case ^ast.Struct_Type:
+				info := new(Struct_Info)
+				info^ = Struct_Info{
+					pkg       = src.pkg_alias,
+					odin_name = ident.name,
+					lean_name = lean_name,
+					ast_type  = v,
+				}
+				ctx.structs[key] = info
+
 			case ^ast.Proc_Lit:
 				info := new(Proc_Info)
 				info^ = Proc_Info{
@@ -159,6 +171,35 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 					lit       = v,
 				}
 				ctx.procs[key] = info
+
+			case ^ast.Basic_Lit:
+				if v.tok.kind == .Integer {
+					cinfo := new(Const_Info)
+					cinfo^ = Const_Info{
+						pkg       = src.pkg_alias,
+						odin_name = ident.name,
+						lean_name = lean_name,
+						type      = Odin_Type{kind = .I64},
+						expr      = val,
+					}
+					if uv, uok := strconv.parse_u64(v.tok.text); uok {
+						cinfo.val_u64 = uv
+						cinfo.has_u64 = true
+					}
+					if iv, iok := strconv.parse_i64(v.tok.text); iok {
+						cinfo.val_i64 = iv
+						cinfo.has_i64 = true
+					}
+					ctx.consts[key] = cinfo
+				}
+
+			case ^ast.Selector_Expr:
+				if pid, p_ok := ast.unparen_expr(v.expr).derived.(^ast.Ident); p_ok {
+					ctx.aliases[key] = Alias_Info{target_pkg = pid.name, target_name = v.field.name}
+				}
+
+			case ^ast.Ident:
+				ctx.aliases[key] = Alias_Info{target_pkg = src.pkg_alias, target_name = v.name}
 			}
 		}
 	}
@@ -166,15 +207,20 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 }
 
 @(private)
-make_lean_name :: proc(pkg, name: string) -> string {
-	if pkg == "" {
-		return name
+canonical_key :: proc(ctx: ^Capture_Ctx, key: Sym_Key) -> Sym_Key {
+	cur := key
+	for _ in 0 ..< 8 {
+		al, ok := ctx.aliases[cur]
+		if !ok { break }
+		tpkg := (al.target_pkg == ctx.primary_pkg_name) ? "" : al.target_pkg
+		cur = Sym_Key{pkg = tpkg, name = al.target_name}
 	}
-	return fmt.tprintf("%s_%s", pkg, name)
+	return cur
 }
 
 @(private)
-resolve_enum :: proc(ctx: ^Capture_Ctx, key: Sym_Key, pos: tokenizer.Pos) -> (^Enum_Info, string) {
+resolve_enum :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -> (^Enum_Info, string) {
+	key := canonical_key(ctx, key_in)
 	info, ok := ctx.enums[key]
 	if !ok {
 		return nil, pos_err(pos, "unsupported or unknown enum '%s'", key.name)
@@ -192,6 +238,105 @@ resolve_enum :: proc(ctx: ^Capture_Ctx, key: Sym_Key, pos: tokenizer.Pos) -> (^E
 }
 
 @(private)
+type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
+	switch t.kind {
+	case .F64:
+		return true
+	case .ARRAY, .SLICE:
+		return t.elem != nil && type_contains_f64(ctx, t.elem^)
+	case .STRUCT:
+		if sinfo, ok := ctx.structs[Sym_Key{pkg = t.pkg, name = t.name}]; ok {
+			return sinfo.has_f64
+		}
+		for sinfo in ctx.ordered_structs {
+			if sinfo.lean_name == t.name { return sinfo.has_f64 }
+		}
+		return false
+	case .TUPLE:
+		for e in t.elems {
+			if type_contains_f64(ctx, e) { return true }
+		}
+		return false
+	case .INVALID, .BOOL, .U8, .I32, .U32, .I64, .U64, .STRING, .ENUM:
+		return false
+	}
+	return false
+}
+
+@(private)
+resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -> (^Struct_Info, string) {
+	key := canonical_key(ctx, key_in)
+	info, ok := ctx.structs[key]
+	if !ok {
+		return nil, pos_err(pos, "unsupported or unknown struct '%s'", key.name)
+	}
+	if ctx.visited_structs[key] {
+		return info, ""
+	}
+	if ctx.visiting_structs[key] {
+		return nil, pos_err(pos, "recursive struct '%s' is unsupported", key.name)
+	}
+	st := info.ast_type
+	if st.is_packed || st.is_raw_union || st.poly_params != nil {
+		return nil, pos_err(st.pos, "packed/raw_union/polymorphic struct '%s' is unsupported", key.name)
+	}
+	ctx.visiting_structs[key] = true
+
+	fields: [dynamic]Struct_Field
+	if st.fields != nil {
+		for fld in st.fields.list {
+			if .Using in fld.flags || fld.default_value != nil {
+				return nil, pos_err(fld.pos, "struct field using/default_value in '%s' is unsupported", key.name)
+			}
+			ft, ferr := resolve_type_expr(ctx, info.pkg, fld.type)
+			if ferr != "" { return nil, ferr }
+			if type_contains_f64(ctx, ft) {
+				info.has_f64 = true
+			}
+			for nm in fld.names {
+				id, id_ok := nm.derived.(^ast.Ident)
+				if !id_ok {
+					return nil, pos_err(nm.pos, "unsupported struct field name")
+				}
+				append(&fields, Struct_Field{name = id.name, type = ft})
+			}
+		}
+	}
+	info.fields = fields[:]
+	info.resolved = true
+	delete_key(&ctx.visiting_structs, key)
+	ctx.visited_structs[key] = true
+	append(&ctx.ordered_structs, info)
+	return info, ""
+}
+
+@(private)
+eval_const_len :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (int, bool) {
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Basic_Lit:
+		if n.tok.kind == .Integer {
+			v, ok := strconv.parse_i64(n.tok.text)
+			return int(v), ok && v >= 0
+		}
+	case ^ast.Ident:
+		key := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
+		if ci, ok := ctx.consts[key]; ok && ci.has_i64 && ci.val_i64 >= 0 {
+			return int(ci.val_i64), true
+		}
+	case ^ast.Selector_Expr:
+		if pid, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok {
+			tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+			key := canonical_key(ctx, Sym_Key{pkg = tpkg, name = n.field.name})
+			if ci, cok := ctx.consts[key]; cok && ci.has_i64 && ci.val_i64 >= 0 {
+				return int(ci.val_i64), true
+			}
+		}
+	}
+	return 0, false
+}
+
+@(private)
 resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (Odin_Type, string) {
 	if expr == nil {
 		return Odin_Type{}, "missing type expression"
@@ -200,17 +345,25 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 	#partial switch n in e.derived {
 	case ^ast.Ident:
 		switch n.name {
-		case "bool": return Odin_Type{kind = .BOOL}, ""
-		case "u8":   return Odin_Type{kind = .U8}, ""
-		case "i32":  return Odin_Type{kind = .I32}, ""
-		case "u32":  return Odin_Type{kind = .U32}, ""
+		case "bool":         return Odin_Type{kind = .BOOL}, ""
+		case "u8", "byte":   return Odin_Type{kind = .U8}, ""
+		case "i32":          return Odin_Type{kind = .I32}, ""
+		case "u32":          return Odin_Type{kind = .U32}, ""
 		case "i64", "int":   return Odin_Type{kind = .I64}, ""
 		case "u64", "uint":  return Odin_Type{kind = .U64}, ""
-		case "f64":  return Odin_Type{kind = .F64}, ""
+		case "f64":          return Odin_Type{kind = .F64}, ""
+		case "string":       return Odin_Type{kind = .STRING}, ""
 		}
-		key := Sym_Key{pkg = pkg, name = n.name}
-		if einfo, err := resolve_enum(ctx, key, e.pos); err == "" {
-			return Odin_Type{kind = .ENUM, name = einfo.lean_name, pkg = pkg}, ""
+		key := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
+		if _, is_e := ctx.enums[key]; is_e {
+			einfo, err := resolve_enum(ctx, key, e.pos)
+			if err != "" { return Odin_Type{}, err }
+			return Odin_Type{kind = .ENUM, name = einfo.lean_name, pkg = einfo.pkg}, ""
+		}
+		if _, is_s := ctx.structs[key]; is_s {
+			sinfo, err := resolve_struct(ctx, key, e.pos)
+			if err != "" { return Odin_Type{}, err }
+			return Odin_Type{kind = .STRUCT, name = sinfo.lean_name, pkg = sinfo.pkg}, ""
 		}
 		return Odin_Type{}, pos_err(e.pos, "unsupported type identifier '%s'", n.name)
 
@@ -219,17 +372,43 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		if !p_ok {
 			return Odin_Type{}, pos_err(e.pos, "unsupported qualified type expression")
 		}
-		key := Sym_Key{pkg = pident.name, name = n.field.name}
-		if einfo, err := resolve_enum(ctx, key, e.pos); err == "" {
-			return Odin_Type{kind = .ENUM, name = einfo.lean_name, pkg = pident.name}, ""
+		tpkg := (pident.name == ctx.primary_pkg_name) ? "" : pident.name
+		key := canonical_key(ctx, Sym_Key{pkg = tpkg, name = n.field.name})
+		if _, is_e := ctx.enums[key]; is_e {
+			einfo, err := resolve_enum(ctx, key, e.pos)
+			if err != "" { return Odin_Type{}, err }
+			return Odin_Type{kind = .ENUM, name = einfo.lean_name, pkg = einfo.pkg}, ""
+		}
+		if _, is_s := ctx.structs[key]; is_s {
+			sinfo, err := resolve_struct(ctx, key, e.pos)
+			if err != "" { return Odin_Type{}, err }
+			return Odin_Type{kind = .STRUCT, name = sinfo.lean_name, pkg = sinfo.pkg}, ""
 		}
 		return Odin_Type{}, pos_err(e.pos, "unsupported qualified type '%s.%s'", pident.name, n.field.name)
+
+	case ^ast.Array_Type:
+		if n.tag != nil {
+			return Odin_Type{}, pos_err(e.pos, "tagged/enumerated array types are unsupported")
+		}
+		elem_t, err := resolve_type_expr(ctx, pkg, n.elem)
+		if err != "" { return Odin_Type{}, err }
+		elem_ptr := new(Odin_Type)
+		elem_ptr^ = elem_t
+		if n.len == nil {
+			return Odin_Type{kind = .SLICE, elem = elem_ptr}, ""
+		}
+		arr_len, ok := eval_const_len(ctx, pkg, n.len)
+		if !ok {
+			return Odin_Type{}, pos_err(e.pos, "array length must be a non-negative integer constant")
+		}
+		return Odin_Type{kind = .ARRAY, elem = elem_ptr, arr_len = arr_len}, ""
 	}
 	return Odin_Type{}, pos_err(e.pos, "unsupported type AST node %T", e.derived)
 }
 
 @(private)
-resolve_proc :: proc(ctx: ^Capture_Ctx, key: Sym_Key) -> string {
+resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
+	key := canonical_key(ctx, key_in)
 	if ctx.visited_procs[key] {
 		return ""
 	}
@@ -247,38 +426,34 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key: Sym_Key) -> string {
 		return pos_err(lit.pos, "foreign procedure '%s' without body is unsupported", info.odin_name)
 	}
 	if lit.type == nil || lit.type.params == nil || lit.type.results == nil {
-		return pos_err(lit.pos, "procedure '%s' must have explicit params and single return type", info.odin_name)
+		return pos_err(lit.pos, "procedure '%s' must have explicit params and return type", info.odin_name)
 	}
 	if lit.type.generic || lit.type.diverging {
 		return pos_err(lit.pos, "generic or diverging procedure '%s' is unsupported", info.odin_name)
 	}
 	if len(lit.type.results.list) != 1 || len(lit.type.results.list[0].names) > 1 {
-		return pos_err(lit.pos, "procedure '%s' must return exactly one value in Stage 0", info.odin_name)
+		return pos_err(lit.pos, "procedure '%s' must return a single value", info.odin_name)
 	}
 
 	ret_t, rerr := resolve_type_expr(ctx, info.pkg, lit.type.results.list[0].type)
-	if rerr != "" {
-		return rerr
-	}
+	if rerr != "" { return rerr }
 	info.ret_type = ret_t
 
 	params: [dynamic]Proc_Param
-	locals := make(map[string]Odin_Type)
+	locals := make(map[string]Local_Info)
 	for fld in lit.type.params.list {
 		if fld.default_value != nil {
 			return pos_err(fld.pos, "default parameter values are unsupported")
 		}
 		pt, perr := resolve_type_expr(ctx, info.pkg, fld.type)
-		if perr != "" {
-			return perr
-		}
+		if perr != "" { return perr }
 		for nm in fld.names {
 			id, id_ok := nm.derived.(^ast.Ident)
 			if !id_ok {
 				return pos_err(nm.pos, "unsupported parameter pattern")
 			}
 			append(&params, Proc_Param{name = id.name, type = pt})
-			locals[id.name] = pt
+			locals[id.name] = Local_Info{type = pt, is_mut = false}
 		}
 	}
 	info.params = params[:]
@@ -301,10 +476,23 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key: Sym_Key) -> string {
 }
 
 @(private)
+next_tmp :: proc(ctx: ^Capture_Ctx, prefix: string) -> string {
+	ctx.tmp_counter += 1
+	return fmt.tprintf("__%s_%d", prefix, ctx.tmp_counter)
+}
+
+@(private)
+write_indent :: proc(sb: ^strings.Builder, indent: int) {
+	for _ in 0 ..< indent {
+		strings.write_byte(sb, ' ')
+	}
+}
+
+@(private)
 translate_block_stmts :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
-	locals: ^map[string]Odin_Type,
+	locals: ^map[string]Local_Info,
 	stmts: []^ast.Stmt,
 	indent: int,
 	sb: ^strings.Builder,
@@ -318,17 +506,10 @@ translate_block_stmts :: proc(
 }
 
 @(private)
-write_indent :: proc(sb: ^strings.Builder, indent: int) {
-	for _ in 0 ..< indent {
-		strings.write_byte(sb, ' ')
-	}
-}
-
-@(private)
 translate_stmt :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
-	locals: ^map[string]Odin_Type,
+	locals: ^map[string]Local_Info,
 	stmt: ^ast.Stmt,
 	indent: int,
 	sb: ^strings.Builder,
@@ -351,9 +532,7 @@ translate_stmt :: proc(
 			return pos_err(stmt.pos, "expected single return expression")
 		}
 		expr_lean, _, err := translate_expr(ctx, pinfo, locals, s.results[0], pinfo.ret_type)
-		if err != "" {
-			return err
-		}
+		if err != "" { return err }
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "return %s\n", expr_lean)
 		return ""
@@ -363,9 +542,7 @@ translate_stmt :: proc(
 			return pos_err(stmt.pos, "if-init statements are not supported yet")
 		}
 		cond_lean, _, cerr := translate_expr(ctx, pinfo, locals, s.cond, Odin_Type{kind = .BOOL})
-		if cerr != "" {
-			return cerr
-		}
+		if cerr != "" { return cerr }
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "if %s then do\n", cond_lean)
 		if berr := translate_stmt(ctx, pinfo, locals, s.body, indent + 2, sb); berr != "" {
@@ -379,67 +556,573 @@ translate_stmt :: proc(
 			}
 		}
 		return ""
+
+	case ^ast.Switch_Stmt:
+		return translate_switch(ctx, pinfo, locals, s, indent, sb)
+
+	case ^ast.Value_Decl:
+		return translate_local_decl(ctx, pinfo, locals, s, indent, sb)
+
+	case ^ast.Assign_Stmt:
+		return translate_assign_stmt(ctx, pinfo, locals, s, indent, sb)
 	}
 	return pos_err(stmt.pos, "unsupported statement %T", stmt.derived)
 }
 
 @(private)
+translate_local_decl :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	vd: ^ast.Value_Decl,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if !vd.is_mutable {
+		return pos_err(vd.pos, "local constant declarations inside procs are unsupported")
+	}
+	explicit_t := Odin_Type{}
+	if vd.type != nil {
+		t, err := resolve_type_expr(ctx, pinfo.pkg, vd.type)
+		if err != "" { return err }
+		explicit_t = t
+	}
+
+	// Zero-initialized variable(s): `ord: int`
+	if len(vd.values) == 0 {
+		if explicit_t.kind == .INVALID {
+			return pos_err(vd.pos, "local declaration without value requires explicit type")
+		}
+		for nm in vd.names {
+			id, id_ok := nm.derived.(^ast.Ident)
+			if !id_ok { return pos_err(nm.pos, "unsupported variable name") }
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "let mut %s : %s := %s\n", id.name, lean_type_name(explicit_t), zero_value_lean(explicit_t))
+			locals[id.name] = Local_Info{type = explicit_t, is_mut = true}
+		}
+		return ""
+	}
+
+	// Multi-return destructuring: `res, over := intrinsics.overflow_mul(a, b)`
+	if len(vd.names) > 1 && len(vd.values) == 1 {
+		rhs_lean, rhs_t, rerr := translate_expr(ctx, pinfo, locals, vd.values[0], Odin_Type{})
+		if rerr != "" { return rerr }
+		if rhs_t.kind != .TUPLE || len(rhs_t.elems) != len(vd.names) {
+			return pos_err(vd.pos, "multi-value declaration arity mismatch")
+		}
+		tup_tmp := next_tmp(ctx, "tup")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s := %s\n", tup_tmp, rhs_lean)
+		for nm, i in vd.names {
+			id, id_ok := nm.derived.(^ast.Ident)
+			if !id_ok { return pos_err(nm.pos, "unsupported variable name") }
+			et := rhs_t.elems[i]
+			if id.name != "_" {
+				proj := i == 0 ? fmt.tprintf("%s.1", tup_tmp) : fmt.tprintf("%s.2", tup_tmp)
+				if len(vd.names) > 2 {
+					return pos_err(vd.pos, "multi-return > 2 values is unsupported")
+				}
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let mut %s : %s := %s\n", id.name, lean_type_name(et), proj)
+				locals[id.name] = Local_Info{type = et, is_mut = true}
+			}
+		}
+		return ""
+	}
+
+	if len(vd.names) != len(vd.values) {
+		return pos_err(vd.pos, "local declaration name/value count mismatch")
+	}
+
+	tmps := make([]string, len(vd.names))
+	types := make([]Odin_Type, len(vd.names))
+	for i in 0 ..< len(vd.names) {
+		expected := explicit_t
+		if expected.kind == .INVALID {
+			if inferred, ok := infer_expr_type(ctx, pinfo, locals, vd.values[i]); ok {
+				expected = inferred
+			}
+		}
+		rhs_lean, rhs_t, rerr := translate_expr(ctx, pinfo, locals, vd.values[i], expected)
+		if rerr != "" { return rerr }
+		if explicit_t.kind != .INVALID && !types_equal(explicit_t, rhs_t) {
+			return pos_err(vd.values[i].pos, "type mismatch in local variable initialization")
+		}
+		tmps[i] = next_tmp(ctx, "init")
+		types[i] = rhs_t
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := %s\n", tmps[i], lean_type_name(rhs_t), rhs_lean)
+	}
+	for nm, i in vd.names {
+		id, id_ok := nm.derived.(^ast.Ident)
+		if !id_ok { return pos_err(nm.pos, "unsupported variable name") }
+		if id.name != "_" {
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "let mut %s : %s := %s\n", id.name, lean_type_name(types[i]), tmps[i])
+			locals[id.name] = Local_Info{type = types[i], is_mut = true}
+		}
+	}
+	return ""
+}
+
+@(private)
+translate_assign_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	asgn: ^ast.Assign_Stmt,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if len(asgn.lhs) != len(asgn.rhs) {
+		return pos_err(asgn.pos, "assignment lhs/rhs count mismatch")
+	}
+	tmps := make([]string, len(asgn.lhs))
+	for i in 0 ..< len(asgn.lhs) {
+		lhs_e := ast.unparen_expr(asgn.lhs[i])
+		lhs_t, lok := infer_expr_type(ctx, pinfo, locals, lhs_e)
+		if !lok {
+			return pos_err(lhs_e.pos, "unknown assignment target")
+		}
+		rhs_lean, rhs_t, rerr := translate_expr(ctx, pinfo, locals, asgn.rhs[i], lhs_t)
+		if rerr != "" { return rerr }
+		if !types_equal(lhs_t, rhs_t) {
+			return pos_err(asgn.rhs[i].pos, "assignment type mismatch")
+		}
+		lhs_lean, _, lerr := translate_expr(ctx, pinfo, locals, lhs_e, lhs_t)
+		if lerr != "" { return lerr }
+
+		val_expr := rhs_lean
+		#partial switch asgn.op.kind {
+		case .Eq:
+			// direct
+		case .Add_Eq:
+			val_expr = fmt.tprintf("(%s + %s)", lhs_lean, rhs_lean)
+		case .Sub_Eq:
+			val_expr = fmt.tprintf("(%s - %s)", lhs_lean, rhs_lean)
+		case .Mul_Eq:
+			val_expr = fmt.tprintf("(%s * %s)", lhs_lean, rhs_lean)
+		case .Or_Eq:
+			val_expr = fmt.tprintf("(%s ||| %s)", lhs_lean, rhs_lean)
+		case .And_Eq:
+			val_expr = fmt.tprintf("(%s &&& %s)", lhs_lean, rhs_lean)
+		case .Xor_Eq:
+			val_expr = fmt.tprintf("(%s ^^^ %s)", lhs_lean, rhs_lean)
+		case:
+			return pos_err(asgn.pos, "unsupported assignment operator '%s'", asgn.op.text)
+		}
+
+		tmps[i] = next_tmp(ctx, "asgn")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := %s\n", tmps[i], lean_type_name(lhs_t), val_expr)
+	}
+
+	for i in 0 ..< len(asgn.lhs) {
+		lhs_e := ast.unparen_expr(asgn.lhs[i])
+		#partial switch tgt in lhs_e.derived {
+		case ^ast.Ident:
+			li, ok := locals[tgt.name]
+			if !ok || !li.is_mut {
+				return pos_err(lhs_e.pos, "cannot assign to immutable parameter or unknown variable '%s'", tgt.name)
+			}
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "%s := %s\n", tgt.name, tmps[i])
+
+		case ^ast.Selector_Expr:
+			base_id, base_ok := ast.unparen_expr(tgt.expr).derived.(^ast.Ident)
+			if !base_ok {
+				return pos_err(lhs_e.pos, "nested struct field assignment is unsupported")
+			}
+			li, ok := locals[base_id.name]
+			if !ok || !li.is_mut || li.type.kind != .STRUCT {
+				return pos_err(lhs_e.pos, "cannot assign field on immutable or non-struct '%s'", base_id.name)
+			}
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "%s := %c %s with %s := %s }\n", base_id.name, '{', base_id.name, tgt.field.name, tmps[i])
+
+		case:
+			return pos_err(lhs_e.pos, "unsupported assignment target %T", lhs_e.derived)
+		}
+	}
+	return ""
+}
+
+@(private)
+translate_switch :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	sw: ^ast.Switch_Stmt,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if sw.init != nil {
+		if err := translate_stmt(ctx, pinfo, locals, sw.init, indent, sb); err != "" {
+			return err
+		}
+	}
+	has_cond := sw.cond != nil
+	sw_var := ""
+	sw_type := Odin_Type{kind = .BOOL}
+	if has_cond {
+		inferred, ok := infer_expr_type(ctx, pinfo, locals, sw.cond)
+		if !ok {
+			return pos_err(sw.cond.pos, "cannot infer switch condition type")
+		}
+		cond_lean, ct, cerr := translate_expr(ctx, pinfo, locals, sw.cond, inferred)
+		if cerr != "" { return cerr }
+		sw_type = ct
+		sw_var = next_tmp(ctx, "sw")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : %s := %s\n", sw_var, lean_type_name(ct), cond_lean)
+	}
+
+	blk, blk_ok := sw.body.derived.(^ast.Block_Stmt)
+	if !blk_ok {
+		return pos_err(sw.pos, "switch body must be a block")
+	}
+
+	clauses: [dynamic]^ast.Case_Clause
+	default_clause: ^ast.Case_Clause = nil
+	for st in blk.stmts {
+		if _, is_empty := st.derived.(^ast.Empty_Stmt); is_empty { continue }
+		cc, cc_ok := st.derived.(^ast.Case_Clause)
+		if !cc_ok {
+			return pos_err(st.pos, "expected case clause in switch")
+		}
+		if len(cc.list) == 0 {
+			if default_clause != nil {
+				return pos_err(cc.pos, "multiple default cases in switch")
+			}
+			default_clause = cc
+		} else {
+			append(&clauses, cc)
+		}
+	}
+
+	if len(clauses) == 0 {
+		if default_clause != nil {
+			return translate_block_stmts(ctx, pinfo, locals, default_clause.body, indent, sb)
+		}
+		return ""
+	}
+
+	for cc, idx in clauses {
+		cond_parts := make([]string, len(cc.list))
+		for ce, ci in cc.list {
+			ce_lean, ce_t, cerr := translate_expr(ctx, pinfo, locals, ce, sw_type)
+			if cerr != "" { return cerr }
+			if !types_equal(sw_type, ce_t) {
+				return pos_err(ce.pos, "switch case type mismatch")
+			}
+			if has_cond {
+				cond_parts[ci] = fmt.tprintf("(%s == %s)", sw_var, ce_lean)
+			} else {
+				cond_parts[ci] = ce_lean
+			}
+		}
+		cond_expr := strings.join(cond_parts, " || ")
+		write_indent(sb, indent)
+		if idx == 0 {
+			fmt.sbprintf(sb, "if (%s) then do\n", cond_expr)
+		} else {
+			fmt.sbprintf(sb, "else if (%s) then do\n", cond_expr)
+		}
+		if len(cc.body) == 0 {
+			write_indent(sb, indent + 2)
+			strings.write_string(sb, "pure ()\n")
+		} else {
+			if berr := translate_block_stmts(ctx, pinfo, locals, cc.body, indent + 2, sb); berr != "" {
+				return berr
+			}
+		}
+	}
+
+	write_indent(sb, indent)
+	if default_clause != nil {
+		strings.write_string(sb, "else do\n")
+		if len(default_clause.body) == 0 {
+			write_indent(sb, indent + 2)
+			strings.write_string(sb, "pure ()\n")
+		} else {
+			if derr := translate_block_stmts(ctx, pinfo, locals, default_clause.body, indent + 2, sb); derr != "" {
+				return derr
+			}
+		}
+	} else {
+		strings.write_string(sb, "else pure ()\n")
+	}
+	return ""
+}
+
+@(private)
 types_equal :: proc(a, b: Odin_Type) -> bool {
-	if a.kind != b.kind {
-		return false
-	}
-	if a.kind == .ENUM {
+	if a.kind != b.kind { return false }
+	switch a.kind {
+	case .ENUM, .STRUCT:
 		return a.name == b.name
+	case .ARRAY:
+		return a.arr_len == b.arr_len && a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
+	case .SLICE:
+		return a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
+	case .TUPLE:
+		if len(a.elems) != len(b.elems) { return false }
+		for i in 0 ..< len(a.elems) {
+			if !types_equal(a.elems[i], b.elems[i]) { return false }
+		}
+		return true
+	case .INVALID, .BOOL, .U8, .I32, .U32, .I64, .U64, .F64, .STRING:
+		return true
 	}
-	return true
+	return false
+}
+
+@(private)
+is_int_kind :: proc(k: Type_Kind) -> bool {
+	return k == .U8 || k == .I32 || k == .U32 || k == .I64 || k == .U64
+}
+
+@(private)
+find_struct_info :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Struct_Info, bool) {
+	if t.kind != .STRUCT { return nil, false }
+	for sinfo in ctx.ordered_structs {
+		if sinfo.lean_name == t.name { return sinfo, true }
+	}
+	return nil, false
 }
 
 @(private)
 infer_expr_type :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
-	locals: ^map[string]Odin_Type,
+	locals: ^map[string]Local_Info,
 	expr: ^ast.Expr,
 ) -> (Odin_Type, bool) {
-	if expr == nil {
-		return Odin_Type{}, false
-	}
+	if expr == nil { return Odin_Type{}, false }
 	e := ast.unparen_expr(expr)
 	#partial switch n in e.derived {
 	case ^ast.Ident:
-		if t, ok := locals[n.name]; ok {
-			return t, true
+		if n.name == "true" || n.name == "false" {
+			return Odin_Type{kind = .BOOL}, true
 		}
-	case ^ast.Call_Expr:
-		if id, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok {
-			if target, found := ctx.procs[Sym_Key{pkg = pinfo.pkg, name = id.name}]; found {
-				return target.ret_type, true
+		if li, ok := locals[n.name]; ok {
+			return li.type, true
+		}
+		key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = n.name})
+		if ci, cok := ctx.consts[key]; cok {
+			return ci.type, true
+		}
+
+	case ^ast.Selector_Expr:
+		if base_id, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok {
+			if _, is_local := locals[base_id.name]; !is_local {
+				tpkg := (base_id.name == ctx.primary_pkg_name) ? "" : base_id.name
+				ckey := canonical_key(ctx, Sym_Key{pkg = tpkg, name = n.field.name})
+				if ci, cok := ctx.consts[ckey]; cok {
+					return ci.type, true
+				}
 			}
 		}
+		bt, bok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		if bok && bt.kind == .STRUCT {
+			if sinfo, sok := find_struct_info(ctx, bt); sok {
+				for fld in sinfo.fields {
+					if fld.name == n.field.name { return fld.type, true }
+				}
+			}
+		}
+
+	case ^ast.Comp_Lit:
+		if n.type != nil {
+			t, err := resolve_type_expr(ctx, pinfo.pkg, n.type)
+			if err == "" { return t, true }
+		}
+
+	case ^ast.Index_Expr:
+		bt, bok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		if bok && (bt.kind == .ARRAY || bt.kind == .SLICE) && bt.elem != nil {
+			return bt.elem^, true
+		}
+		if bok && bt.kind == .STRING {
+			return Odin_Type{kind = .U8}, true
+		}
+
+	case ^ast.Type_Cast:
+		t, err := resolve_type_expr(ctx, pinfo.pkg, n.type)
+		if err == "" { return t, true }
+
+	case ^ast.Ternary_If_Expr:
+		if xt, xok := infer_expr_type(ctx, pinfo, locals, n.x); xok { return xt, true }
+		return infer_expr_type(ctx, pinfo, locals, n.y)
+
+	case ^ast.Call_Expr:
+		ce := ast.unparen_expr(n.expr)
+		if id, ok := ce.derived.(^ast.Ident); ok {
+			switch id.name {
+			case "bool":        return Odin_Type{kind = .BOOL}, true
+			case "u8", "byte":  return Odin_Type{kind = .U8}, true
+			case "i32":         return Odin_Type{kind = .I32}, true
+			case "u32":         return Odin_Type{kind = .U32}, true
+			case "i64", "int":  return Odin_Type{kind = .I64}, true
+			case "u64", "uint": return Odin_Type{kind = .U64}, true
+			case "f64":         return Odin_Type{kind = .F64}, true
+			case "len":         return Odin_Type{kind = .I64}, true
+			case "min", "max":
+				if len(n.args) == 1 {
+					t, err := resolve_type_expr(ctx, pinfo.pkg, n.args[0])
+					if err == "" { return t, true }
+				} else if len(n.args) == 2 {
+					if at, aok := infer_expr_type(ctx, pinfo, locals, n.args[0]); aok { return at, true }
+					return infer_expr_type(ctx, pinfo, locals, n.args[1])
+				}
+			case "clamp", "abs":
+				if len(n.args) >= 1 {
+					return infer_expr_type(ctx, pinfo, locals, n.args[0])
+				}
+			}
+			key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+			if target, found := ctx.procs[key]; found {
+				if err := resolve_proc(ctx, key); err == "" {
+					return target.ret_type, true
+				}
+			}
+		} else if sel, sok := ce.derived.(^ast.Selector_Expr); sok {
+			if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok {
+				if pid.name == "math" && sel.field.name == "is_nan" {
+					return Odin_Type{kind = .BOOL}, true
+				}
+				if pid.name == "strings" && sel.field.name == "compare" {
+					return Odin_Type{kind = .I64}, true
+				}
+				if pid.name == "intrinsics" && sel.field.name == "saturating_add" {
+					return Odin_Type{kind = .I64}, true
+				}
+				if pid.name == "intrinsics" && sel.field.name == "overflow_mul" {
+					elems := make([]Odin_Type, 2)
+					elems[0] = Odin_Type{kind = .I64}
+					elems[1] = Odin_Type{kind = .BOOL}
+					return Odin_Type{kind = .TUPLE, elems = elems}, true
+				}
+				tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+				key := canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+				if target, found := ctx.procs[key]; found {
+					if err := resolve_proc(ctx, key); err == "" {
+						return target.ret_type, true
+					}
+				}
+			}
+		}
+
 	case ^ast.Binary_Expr:
 		#partial switch n.op.kind {
 		case .Cmp_Eq, .Not_Eq, .Lt, .Lt_Eq, .Gt, .Gt_Eq, .Cmp_And, .Cmp_Or:
 			return Odin_Type{kind = .BOOL}, true
-		case .Add, .Sub, .Mul:
+		case .Shl, .Shr:
+			return infer_expr_type(ctx, pinfo, locals, n.left)
+		case .Add, .Sub, .Mul, .Quo, .Mod, .And, .Or, .Xor:
 			if lt, lok := infer_expr_type(ctx, pinfo, locals, n.left); lok {
 				return lt, true
 			}
 			return infer_expr_type(ctx, pinfo, locals, n.right)
 		}
+
 	case ^ast.Unary_Expr:
-		if n.op.kind == .Not {
-			return Odin_Type{kind = .BOOL}, true
-		}
+		if n.op.kind == .Not { return Odin_Type{kind = .BOOL}, true }
 		return infer_expr_type(ctx, pinfo, locals, n.expr)
 	}
 	return Odin_Type{}, false
 }
 
 @(private)
+emit_scalar_cast :: proc(from_t, to_t: Odin_Type, inner: string, pos: tokenizer.Pos) -> (string, string) {
+	if types_equal(from_t, to_t) {
+		return inner, ""
+	}
+	if to_t.kind == .F64 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToF64 (%s))", inner), ""
+	}
+	if to_t.kind == .F64 && from_t.kind == .U64 {
+		return fmt.tprintf("(u64ToF64 (%s))", inner), ""
+	}
+	if to_t.kind == .U64 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToU64 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .U64 {
+		return fmt.tprintf("(u64ToI64 (%s))", inner), ""
+	}
+	if to_t.kind == .U8 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToU8 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .U8 {
+		return fmt.tprintf("(u8ToI64 (%s))", inner), ""
+	}
+	if to_t.kind == .U64 && from_t.kind == .U8 {
+		return fmt.tprintf("(u8ToU64 (%s))", inner), ""
+	}
+	if to_t.kind == .U8 && from_t.kind == .U64 {
+		return fmt.tprintf("(u64ToU8 (%s))", inner), ""
+	}
+	if to_t.kind == .I32 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToI32 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .I32 {
+		return fmt.tprintf("(i32ToI64 (%s))", inner), ""
+	}
+	if to_t.kind == .U32 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToU32 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .U32 {
+		return fmt.tprintf("(u32ToI64 (%s))", inner), ""
+	}
+	if to_t.kind == .U64 && from_t.kind == .U32 {
+		return fmt.tprintf("(u32ToU64 (%s))", inner), ""
+	}
+	if to_t.kind == .U32 && from_t.kind == .U64 {
+		return fmt.tprintf("(u64ToU32 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .BOOL {
+		return fmt.tprintf("(boolToI64 (%s))", inner), ""
+	}
+	return "", pos_err(pos, "unsupported cast from %v to %v", from_t.kind, to_t.kind)
+}
+
+@(private)
+emit_div_op :: proc(t: Odin_Type, is_rem: bool, ls, rs: string, pos: tokenizer.Pos) -> (string, string) {
+	if t.kind == .F64 && !is_rem {
+		return fmt.tprintf("(%s / %s)", ls, rs), ""
+	}
+	fn := ""
+	switch t.kind {
+	case .I64: fn = is_rem ? "i64Rem" : "i64Div"
+	case .U64: fn = is_rem ? "u64Rem" : "u64Div"
+	case .I32: fn = is_rem ? "i32Rem" : "i32Div"
+	case .U32: fn = is_rem ? "u32Rem" : "u32Div"
+	case .U8:  fn = is_rem ? "u8Rem"  : "u8Div"
+	case .INVALID, .BOOL, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .TUPLE:
+		return "", pos_err(pos, "unsupported div/rem operand type")
+	}
+	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
+}
+
+@(private)
+emit_shift_op :: proc(t: Odin_Type, is_left: bool, ls, rs: string, pos: tokenizer.Pos) -> (string, string) {
+	fn := ""
+	switch t.kind {
+	case .U64: fn = is_left ? "u64Shl" : "u64Shr"
+	case .I64: fn = is_left ? "i64Shl" : "i64Shr"
+	case .U32: fn = is_left ? "u32Shl" : "u32Shr"
+	case .U8:  fn = is_left ? "u8Shl"  : "u8Shr"
+	case .INVALID, .BOOL, .I32, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .TUPLE:
+		return "", pos_err(pos, "unsupported shift operand type")
+	}
+	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
+}
+
+@(private)
 translate_expr :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
-	locals: ^map[string]Odin_Type,
+	locals: ^map[string]Local_Info,
 	expr: ^ast.Expr,
 	expected: Odin_Type,
 ) -> (string, Odin_Type, string) {
@@ -453,37 +1136,166 @@ translate_expr :: proc(
 	#partial switch n in expr.derived {
 	case ^ast.Paren_Expr:
 		inner, t, err := translate_expr(ctx, pinfo, locals, n.expr, expected)
-		if err != "" {
-			return "", Odin_Type{}, err
-		}
+		if err != "" { return "", Odin_Type{}, err }
 		return fmt.tprintf("(%s)", inner), t, ""
 
 	case ^ast.Ident:
 		if n.name == "true" || n.name == "false" {
 			return n.name, Odin_Type{kind = .BOOL}, ""
 		}
-		if t, ok := locals[n.name]; ok {
-			return n.name, t, ""
+		if li, ok := locals[n.name]; ok {
+			return n.name, li.type, ""
+		}
+		key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = n.name})
+		if ci, cok := ctx.consts[key]; cok {
+			t := (expected.kind != .INVALID && is_int_kind(expected.kind)) ? expected : ci.type
+			val := ci.has_u64 ? i64(ci.val_u64) : ci.val_i64
+			return fmt.tprintf("(%d : %s)", val, lean_type_name(t)), t, ""
 		}
 		return "", Odin_Type{}, pos_err(expr.pos, "unknown identifier '%s'", n.name)
 
 	case ^ast.Implicit_Selector_Expr:
 		if expected.kind != .ENUM {
-			return "", Odin_Type{}, pos_err(expr.pos, "implicit enum selector '.%s' without enum type context", n.field.name)
+			return "", Odin_Type{}, pos_err(expr.pos, "implicit selector '.%s' without enum type context", n.field.name)
 		}
 		return fmt.tprintf("%s.%s", expected.name, n.field.name), expected, ""
+
+	case ^ast.Selector_Expr:
+		if base_id, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok {
+			if _, is_local := locals[base_id.name]; !is_local {
+				tpkg := (base_id.name == ctx.primary_pkg_name) ? "" : base_id.name
+				ckey := canonical_key(ctx, Sym_Key{pkg = tpkg, name = n.field.name})
+				if ci, cok := ctx.consts[ckey]; cok {
+					t := (expected.kind != .INVALID && is_int_kind(expected.kind)) ? expected : ci.type
+					val := ci.has_u64 ? i64(ci.val_u64) : ci.val_i64
+					return fmt.tprintf("(%d : %s)", val, lean_type_name(t)), t, ""
+				}
+				return "", Odin_Type{}, pos_err(expr.pos, "unsupported qualified expression '%s.%s'", base_id.name, n.field.name)
+			}
+		}
+		bs, bt, berr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
+		if berr != "" { return "", Odin_Type{}, berr }
+		if bt.kind != .STRUCT {
+			return "", Odin_Type{}, pos_err(expr.pos, "field selector '.%s' on non-struct type", n.field.name)
+		}
+		sinfo, sok := find_struct_info(ctx, bt)
+		if !sok {
+			return "", Odin_Type{}, pos_err(expr.pos, "internal: missing struct info for '%s'", bt.name)
+		}
+		for fld in sinfo.fields {
+			if fld.name == n.field.name {
+				return fmt.tprintf("(%s).%s", bs, fld.name), fld.type, ""
+			}
+		}
+		return "", Odin_Type{}, pos_err(expr.pos, "struct '%s' has no field '%s'", bt.name, n.field.name)
+
+	case ^ast.Comp_Lit:
+		lit_t := expected
+		if n.type != nil {
+			resolved, rerr := resolve_type_expr(ctx, pinfo.pkg, n.type)
+			if rerr != "" { return "", Odin_Type{}, rerr }
+			lit_t = resolved
+		}
+		if lit_t.kind != .STRUCT {
+			return "", Odin_Type{}, pos_err(expr.pos, "compound literals are only supported for structs")
+		}
+		sinfo, sok := find_struct_info(ctx, lit_t)
+		if !sok {
+			return "", Odin_Type{}, pos_err(expr.pos, "missing struct definition for compound literal")
+		}
+		if len(n.elems) == 0 {
+			return fmt.tprintf("(%s : %s)", "{}", sinfo.lean_name), lit_t, ""
+		}
+		_, first_is_named := n.elems[0].derived.(^ast.Field_Value)
+		if first_is_named {
+			parts := make([]string, len(n.elems))
+			for elem, i in n.elems {
+				fv, ok := elem.derived.(^ast.Field_Value)
+				if !ok {
+					return "", Odin_Type{}, pos_err(elem.pos, "mixed named/positional struct literal is unsupported")
+				}
+				fid, fid_ok := fv.field.derived.(^ast.Ident)
+				if !fid_ok {
+					return "", Odin_Type{}, pos_err(fv.field.pos, "unsupported field name in struct literal")
+				}
+				ft := Odin_Type{}
+				found := false
+				for fld in sinfo.fields {
+					if fld.name == fid.name { ft = fld.type; found = true; break }
+				}
+				if !found {
+					return "", Odin_Type{}, pos_err(fv.field.pos, "struct '%s' has no field '%s'", sinfo.odin_name, fid.name)
+				}
+				vs, _, verr := translate_expr(ctx, pinfo, locals, fv.value, ft)
+				if verr != "" { return "", Odin_Type{}, verr }
+				parts[i] = fmt.tprintf("%s := %s", fid.name, vs)
+			}
+			return fmt.tprintf("(%c %s } : %s)", '{', strings.join(parts, ", "), sinfo.lean_name), lit_t, ""
+		} else {
+			if len(n.elems) != len(sinfo.fields) {
+				return "", Odin_Type{}, pos_err(expr.pos, "positional struct literal field count mismatch")
+			}
+			parts := make([]string, len(n.elems))
+			for elem, i in n.elems {
+				fld := sinfo.fields[i]
+				vs, _, verr := translate_expr(ctx, pinfo, locals, elem, fld.type)
+				if verr != "" { return "", Odin_Type{}, verr }
+				parts[i] = fmt.tprintf("%s := %s", fld.name, vs)
+			}
+			return fmt.tprintf("(%c %s } : %s)", '{', strings.join(parts, ", "), sinfo.lean_name), lit_t, ""
+		}
+
+	case ^ast.Index_Expr:
+		bs, bt, berr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
+		if berr != "" { return "", Odin_Type{}, berr }
+		idx_t, iok := infer_expr_type(ctx, pinfo, locals, n.index)
+		if !iok { idx_t = Odin_Type{kind = .I64} }
+		idxs, actual_idx_t, ierr := translate_expr(ctx, pinfo, locals, n.index, idx_t)
+		if ierr != "" { return "", Odin_Type{}, ierr }
+		if bt.kind == .ARRAY && bt.elem != nil {
+			if actual_idx_t.kind == .U64 {
+				return fmt.tprintf("(← fixedGet (%s) (%s))", bs, idxs), bt.elem^, ""
+			} else if actual_idx_t.kind == .I64 {
+				return fmt.tprintf("(← fixedGetI64 (%s) (%s))", bs, idxs), bt.elem^, ""
+			}
+			return "", Odin_Type{}, pos_err(n.index.pos, "array index must be int/i64/uint/u64")
+		}
+		if (bt.kind == .SLICE || bt.kind == .STRING) && (bt.kind == .STRING || bt.elem != nil) {
+			elem_t := bt.kind == .STRING ? Odin_Type{kind = .U8} : bt.elem^
+			if actual_idx_t.kind == .U64 {
+				return fmt.tprintf("(← sliceGetU64 (%s) (%s))", bs, idxs), elem_t, ""
+			} else if actual_idx_t.kind == .I64 {
+				return fmt.tprintf("(← sliceGet (%s) (%s))", bs, idxs), elem_t, ""
+			}
+			return "", Odin_Type{}, pos_err(n.index.pos, "slice index must be int/i64/uint/u64")
+		}
+		return "", Odin_Type{}, pos_err(expr.pos, "indexing non-array/non-slice type")
 
 	case ^ast.Basic_Lit:
 		#partial switch n.tok.kind {
 		case .Integer:
-			if expected.kind == .INVALID {
-				return "", Odin_Type{}, pos_err(expr.pos, "untyped integer literal '%s' with no target type", n.tok.text)
+			t := expected
+			if t.kind == .INVALID {
+				t = Odin_Type{kind = .I64}
+			}
+			if t.kind == .U64 || t.kind == .U32 || t.kind == .U8 {
+				uv, ok := strconv.parse_u64(n.tok.text)
+				if !ok {
+					return "", Odin_Type{}, pos_err(expr.pos, "cannot parse unsigned literal '%s'", n.tok.text)
+				}
+				return fmt.tprintf("(%d : %s)", uv, lean_type_name(t)), t, ""
+			}
+			if t.kind == .F64 {
+				return fmt.tprintf("(%s.0 : OdinFloat64)", n.tok.text), t, ""
 			}
 			val, ok := strconv.parse_i64(n.tok.text)
 			if !ok {
 				return "", Odin_Type{}, pos_err(expr.pos, "cannot parse integer literal '%s'", n.tok.text)
 			}
-			return fmt.tprintf("(%d : %s)", val, lean_type_name(expected)), expected, ""
+			return fmt.tprintf("(%d : %s)", val, lean_type_name(t)), t, ""
+
+		case .Float:
+			return fmt.tprintf("(%s : OdinFloat64)", n.tok.text), Odin_Type{kind = .F64}, ""
 
 		case .Rune:
 			ch, ok := parse_rune_byte(n.tok.text)
@@ -495,20 +1307,53 @@ translate_expr :: proc(
 		}
 		return "", Odin_Type{}, pos_err(expr.pos, "unsupported literal %s", n.tok.text)
 
+	case ^ast.Ternary_If_Expr:
+		cs, _, cerr := translate_expr(ctx, pinfo, locals, n.cond, Odin_Type{kind = .BOOL})
+		if cerr != "" { return "", Odin_Type{}, cerr }
+		res_t := expected
+		if res_t.kind == .INVALID {
+			if xt, ok := infer_expr_type(ctx, pinfo, locals, n.x); ok {
+				res_t = xt
+			} else if yt, yok := infer_expr_type(ctx, pinfo, locals, n.y); yok {
+				res_t = yt
+			}
+		}
+		xs, xt, xerr := translate_expr(ctx, pinfo, locals, n.x, res_t)
+		if xerr != "" { return "", Odin_Type{}, xerr }
+		ys, yt, yerr := translate_expr(ctx, pinfo, locals, n.y, xt)
+		if yerr != "" { return "", Odin_Type{}, yerr }
+		if !types_equal(xt, yt) {
+			return "", Odin_Type{}, pos_err(expr.pos, "ternary branch type mismatch")
+		}
+		return fmt.tprintf("(if %s then %s else %s)", cs, xs, ys), xt, ""
+
+	case ^ast.Type_Cast:
+		to_t, terr := resolve_type_expr(ctx, pinfo.pkg, n.type)
+		if terr != "" { return "", Odin_Type{}, terr }
+		if _, is_lit := ast.unparen_expr(n.expr).derived.(^ast.Basic_Lit); is_lit {
+			return translate_expr(ctx, pinfo, locals, n.expr, to_t)
+		}
+		inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.expr, iok ? inferred : to_t)
+		if ierr != "" { return "", Odin_Type{}, ierr }
+		casted, cerr := emit_scalar_cast(from_t, to_t, inner, expr.pos)
+		if cerr != "" { return "", Odin_Type{}, cerr }
+		return casted, to_t, ""
+
 	case ^ast.Unary_Expr:
 		#partial switch n.op.kind {
 		case .Not:
 			inner, t, err := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{kind = .BOOL})
-			if err != "" {
-				return "", Odin_Type{}, err
-			}
+			if err != "" { return "", Odin_Type{}, err }
 			return fmt.tprintf("(!(%s))", inner), t, ""
 		case .Sub:
 			inner, t, err := translate_expr(ctx, pinfo, locals, n.expr, expected)
-			if err != "" {
-				return "", Odin_Type{}, err
-			}
+			if err != "" { return "", Odin_Type{}, err }
 			return fmt.tprintf("(-(%s))", inner), t, ""
+		case .Xor:
+			inner, t, err := translate_expr(ctx, pinfo, locals, n.expr, expected)
+			if err != "" { return "", Odin_Type{}, err }
+			return fmt.tprintf("(~~~(%s))", inner), t, ""
 		}
 		return "", Odin_Type{}, pos_err(expr.pos, "unsupported unary operator '%s'", n.op.text)
 
@@ -537,6 +1382,16 @@ translate_expr :: proc(
 			if !types_equal(lt, rt) {
 				return "", Odin_Type{}, pos_err(expr.pos, "mismatched comparison operand types")
 			}
+			if lt.kind == .STRING && (n.op.kind == .Lt || n.op.kind == .Lt_Eq || n.op.kind == .Gt || n.op.kind == .Gt_Eq) {
+				op := ""
+				#partial switch n.op.kind {
+				case .Lt:    op = "<"
+				case .Lt_Eq: op = "<="
+				case .Gt:    op = ">"
+				case .Gt_Eq: op = ">="
+				}
+				return fmt.tprintf("(odinStringCompare (%s) (%s) %s (0 : I64))", ls, rs, op), Odin_Type{kind = .BOOL}, ""
+			}
 			op := ""
 			#partial switch n.op.kind {
 			case .Cmp_Eq: op = "=="
@@ -548,58 +1403,231 @@ translate_expr :: proc(
 			}
 			return fmt.tprintf("(%s %s %s)", ls, op, rs), Odin_Type{kind = .BOOL}, ""
 
-		case .Add, .Sub, .Mul:
+		case .Shl, .Shr:
+			t := expected
+			if t.kind == .INVALID {
+				inferred, ok := infer_expr_type(ctx, pinfo, locals, n.left)
+				if !ok { return "", Odin_Type{}, pos_err(expr.pos, "cannot infer shift lhs type") }
+				t = inferred
+			}
+			ls, _, lerr := translate_expr(ctx, pinfo, locals, n.left, t)
+			if lerr != "" { return "", Odin_Type{}, lerr }
+			rt_inferred, rok := infer_expr_type(ctx, pinfo, locals, n.right)
+			rs, rt, rerr := translate_expr(ctx, pinfo, locals, n.right, rok ? rt_inferred : t)
+			if rerr != "" { return "", Odin_Type{}, rerr }
+			if !types_equal(t, rt) {
+				casted, cerr := emit_scalar_cast(rt, t, rs, n.right.pos)
+				if cerr != "" { return "", Odin_Type{}, cerr }
+				rs = casted
+			}
+			res_s, serr := emit_shift_op(t, n.op.kind == .Shl, ls, rs, expr.pos)
+			if serr != "" { return "", Odin_Type{}, serr }
+			return res_s, t, ""
+
+		case .Add, .Sub, .Mul, .Quo, .Mod, .And, .Or, .Xor:
 			t := expected
 			if t.kind == .INVALID {
 				inferred, ok := infer_expr_type(ctx, pinfo, locals, expr)
-				if !ok {
-					return "", Odin_Type{}, pos_err(expr.pos, "cannot infer arithmetic type")
-				}
+				if !ok { return "", Odin_Type{}, pos_err(expr.pos, "cannot infer arithmetic/bitwise type") }
 				t = inferred
 			}
 			ls, _, lerr := translate_expr(ctx, pinfo, locals, n.left, t)
 			if lerr != "" { return "", Odin_Type{}, lerr }
 			rs, _, rerr := translate_expr(ctx, pinfo, locals, n.right, t)
 			if rerr != "" { return "", Odin_Type{}, rerr }
+			if n.op.kind == .Quo || n.op.kind == .Mod {
+				res_s, serr := emit_div_op(t, n.op.kind == .Mod, ls, rs, expr.pos)
+				if serr != "" { return "", Odin_Type{}, serr }
+				return res_s, t, ""
+			}
 			op := ""
 			#partial switch n.op.kind {
 			case .Add: op = "+"
 			case .Sub: op = "-"
 			case .Mul: op = "*"
+			case .And: op = "&&&"
+			case .Or:  op = "|||"
+			case .Xor: op = "^^^"
 			}
 			return fmt.tprintf("(%s %s %s)", ls, op, rs), t, ""
 		}
 		return "", Odin_Type{}, pos_err(expr.pos, "unsupported binary operator '%s'", n.op.text)
 
 	case ^ast.Call_Expr:
-		id, id_ok := ast.unparen_expr(n.expr).derived.(^ast.Ident)
-		if !id_ok {
-			return "", Odin_Type{}, pos_err(expr.pos, "unsupported indirect or qualified call")
-		}
-		callee_key := Sym_Key{pkg = pinfo.pkg, name = id.name}
-		if err := resolve_proc(ctx, callee_key); err != "" {
-			return "", Odin_Type{}, err
-		}
-		callee := ctx.procs[callee_key]
-		if len(n.args) != len(callee.params) {
-			return "", Odin_Type{}, pos_err(expr.pos, "wrong argument count in call to '%s'", id.name)
-		}
-		arg_strs := make([]string, len(n.args))
-		for arg, i in n.args {
-			as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[i].type)
-			if aerr != "" {
-				return "", Odin_Type{}, aerr
-			}
-			arg_strs[i] = fmt.tprintf("(%s)", as)
-		}
-		joined := strings.join(arg_strs, " ")
-		if joined != "" {
-			return fmt.tprintf("(← %s %s)", callee.lean_name, joined), callee.ret_type, ""
-		}
-		return fmt.tprintf("(← %s)", callee.lean_name), callee.ret_type, ""
+		return translate_call_expr(ctx, pinfo, locals, n, expected)
 	}
 
 	return "", Odin_Type{}, pos_err(expr.pos, "unsupported expression %T", expr.derived)
+}
+
+@(private)
+translate_call_expr :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	n: ^ast.Call_Expr,
+	expected: Odin_Type,
+) -> (string, Odin_Type, string) {
+	ce := ast.unparen_expr(n.expr)
+	if id, id_ok := ce.derived.(^ast.Ident); id_ok {
+		// Scalar type conversions: `u64(x)`, `f64(x)`, `i64(x)`, etc.
+		switch id.name {
+		case "bool", "u8", "byte", "i32", "u32", "i64", "int", "u64", "uint", "f64":
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, pos_err(n.pos, "type conversion expects 1 argument")
+			}
+			to_t, _ := resolve_type_expr(ctx, pinfo.pkg, ce)
+			if _, is_lit := ast.unparen_expr(n.args[0]).derived.(^ast.Basic_Lit); is_lit {
+				return translate_expr(ctx, pinfo, locals, n.args[0], to_t)
+			}
+			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+			inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : to_t)
+			if ierr != "" { return "", Odin_Type{}, ierr }
+			casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
+			if cerr != "" { return "", Odin_Type{}, cerr }
+			return casted, to_t, ""
+
+		case "len":
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, pos_err(n.pos, "len() expects 1 argument")
+			}
+			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+			if !iok { return "", Odin_Type{}, pos_err(n.args[0].pos, "cannot infer len() argument type") }
+			as, at, aerr := translate_expr(ctx, pinfo, locals, n.args[0], inferred)
+			if aerr != "" { return "", Odin_Type{}, aerr }
+			if at.kind == .SLICE || at.kind == .STRING {
+				return fmt.tprintf("(← sliceLen (%s))", as), Odin_Type{kind = .I64}, ""
+			}
+			if at.kind == .ARRAY {
+				return fmt.tprintf("(%d : I64)", at.arr_len), Odin_Type{kind = .I64}, ""
+			}
+			return "", Odin_Type{}, pos_err(n.pos, "unsupported len() argument type")
+
+		case "max", "min":
+			if len(n.args) == 1 {
+				t, terr := resolve_type_expr(ctx, pinfo.pkg, n.args[0])
+				if terr != "" { return "", Odin_Type{}, terr }
+				if t.kind == .I64 {
+					val := id.name == "max" ? "(Int64.ofInt i64MaxInt)" : "(Int64.ofInt i64MinInt)"
+					return val, t, ""
+				}
+				if t.kind == .U64 {
+					val := id.name == "max" ? "(18446744073709551615 : U64)" : "(0 : U64)"
+					return val, t, ""
+				}
+				return "", Odin_Type{}, pos_err(n.pos, "unsupported min/max type")
+			} else if len(n.args) == 2 {
+				t := expected
+				if t.kind == .INVALID {
+					inferred, ok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+					if !ok { return "", Odin_Type{}, pos_err(n.pos, "cannot infer min/max operand type") }
+					t = inferred
+				}
+				if t.kind != .I64 {
+					return "", Odin_Type{}, pos_err(n.pos, "2-arg min/max only supported on i64/int")
+				}
+				a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], t)
+				if e0 != "" { return "", Odin_Type{}, e0 }
+				a1, _, e1 := translate_expr(ctx, pinfo, locals, n.args[1], t)
+				if e1 != "" { return "", Odin_Type{}, e1 }
+				fn := id.name == "min" ? "odinMinI64" : "odinMaxI64"
+				return fmt.tprintf("(%s (%s) (%s))", fn, a0, a1), t, ""
+			}
+
+		case "clamp":
+			if len(n.args) == 3 {
+				a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .I64})
+				if e0 != "" { return "", Odin_Type{}, e0 }
+				a1, _, e1 := translate_expr(ctx, pinfo, locals, n.args[1], t0)
+				if e1 != "" { return "", Odin_Type{}, e1 }
+				a2, _, e2 := translate_expr(ctx, pinfo, locals, n.args[2], t0)
+				if e2 != "" { return "", Odin_Type{}, e2 }
+				return fmt.tprintf("(odinClampI64 (%s) (%s) (%s))", a0, a1, a2), t0, ""
+			}
+
+		case "abs":
+			if len(n.args) == 1 {
+				a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .I64})
+				if e0 != "" { return "", Odin_Type{}, e0 }
+				return fmt.tprintf("(odinAbsI64 (%s))", a0), t0, ""
+			}
+		}
+
+		callee_key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+		return emit_user_call(ctx, pinfo, locals, callee_key, n.args, n.pos)
+	}
+
+	if sel, sok := ce.derived.(^ast.Selector_Expr); sok {
+		pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+		if !pok {
+			return "", Odin_Type{}, pos_err(n.pos, "unsupported indirect call")
+		}
+		// Whitelisted pure stdlib/intrinsics
+		if pid.name == "intrinsics" && sel.field.name == "saturating_add" && len(n.args) == 2 {
+			a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .I64})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			a1, _, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .I64})
+			if e1 != "" { return "", Odin_Type{}, e1 }
+			return fmt.tprintf("(← i64SaturatingAdd (%s) (%s))", a0, a1), Odin_Type{kind = .I64}, ""
+		}
+		if pid.name == "intrinsics" && sel.field.name == "overflow_mul" && len(n.args) == 2 {
+			a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .I64})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			a1, _, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .I64})
+			if e1 != "" { return "", Odin_Type{}, e1 }
+			elems := make([]Odin_Type, 2)
+			elems[0] = Odin_Type{kind = .I64}
+			elems[1] = Odin_Type{kind = .BOOL}
+			return fmt.tprintf("(← i64OverflowMul (%s) (%s))", a0, a1), Odin_Type{kind = .TUPLE, elems = elems}, ""
+		}
+		if pid.name == "math" && sel.field.name == "is_nan" && len(n.args) == 1 {
+			a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .F64})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			return fmt.tprintf("(odinFloatIsNaN (%s))", a0), Odin_Type{kind = .BOOL}, ""
+		}
+		if pid.name == "strings" && sel.field.name == "compare" && len(n.args) == 2 {
+			a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .STRING})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			a1, _, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .STRING})
+			if e1 != "" { return "", Odin_Type{}, e1 }
+			return fmt.tprintf("(odinStringCompare (%s) (%s))", a0, a1), Odin_Type{kind = .I64}, ""
+		}
+
+		tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+		callee_key := canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+		return emit_user_call(ctx, pinfo, locals, callee_key, n.args, n.pos)
+	}
+
+	return "", Odin_Type{}, pos_err(n.pos, "unsupported indirect call")
+}
+
+@(private)
+emit_user_call :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	callee_key: Sym_Key,
+	args: []^ast.Expr,
+	pos: tokenizer.Pos,
+) -> (string, Odin_Type, string) {
+	if err := resolve_proc(ctx, callee_key); err != "" {
+		return "", Odin_Type{}, err
+	}
+	callee := ctx.procs[callee_key]
+	if len(args) != len(callee.params) {
+		return "", Odin_Type{}, pos_err(pos, "wrong argument count in call to '%s'", callee.odin_name)
+	}
+	arg_strs := make([]string, len(args))
+	for arg, i in args {
+		as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[i].type)
+		if aerr != "" { return "", Odin_Type{}, aerr }
+		arg_strs[i] = fmt.tprintf("(%s)", as)
+	}
+	joined := strings.join(arg_strs, " ")
+	if joined != "" {
+		return fmt.tprintf("(← %s %s)", callee.lean_name, joined), callee.ret_type, ""
+	}
+	return fmt.tprintf("(← %s)", callee.lean_name), callee.ret_type, ""
 }
 
 @(private)

@@ -18,3 +18,7 @@ srcDir = "theory"
 [[lean_lib]]
 name = "TinyQueryVerified"
 srcDir = "examples/tinyquery"
+
+[[lean_lib]]
+name = "LeadinNeg"
+srcDir = "tests/negative"

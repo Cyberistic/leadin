@@ -14,9 +14,59 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .I64:     return "I64"
 	case .U64:     return "U64"
 	case .F64:     return "OdinFloat64"
+	case .STRING:  return "OdinString"
 	case .ENUM:    return t.name
+	case .STRUCT:  return t.name
+	case .ARRAY:
+		if t.elem != nil {
+			return fmt.tprintf("(Vector %s %d)", lean_type_name(t.elem^), t.arr_len)
+		}
+		return "Unit"
+	case .SLICE:
+		if t.elem != nil {
+			return fmt.tprintf("(OdinSlice %s)", lean_type_name(t.elem^))
+		}
+		return "Unit"
+	case .TUPLE:
+		if len(t.elems) == 0 { return "Unit" }
+		parts := make([]string, len(t.elems))
+		for e, i in t.elems {
+			parts[i] = lean_type_name(e)
+		}
+		return fmt.tprintf("(%s)", strings.join(parts, " × "))
 	}
 	return "Unit"
+}
+
+@(private)
+zero_value_lean :: proc(t: Odin_Type) -> string {
+	switch t.kind {
+	case .INVALID: return "()"
+	case .BOOL:    return "false"
+	case .U8:      return "(0 : U8)"
+	case .I32:     return "(0 : I32)"
+	case .U32:     return "(0 : U32)"
+	case .I64:     return "(0 : I64)"
+	case .U64:     return "(0 : U64)"
+	case .F64:     return "(0.0 : OdinFloat64)"
+	case .STRING:  return "(#[] : OdinString)"
+	case .ENUM:    return fmt.tprintf("(Inhabited.default : %s)", t.name)
+	case .STRUCT:  return fmt.tprintf("(%s : %s)", "{}", t.name)
+	case .ARRAY:
+		if t.elem != nil {
+			return fmt.tprintf("(Vector.replicate %d %s)", t.arr_len, zero_value_lean(t.elem^))
+		}
+		return "()"
+	case .SLICE:
+		return fmt.tprintf("(#[] : %s)", lean_type_name(t))
+	case .TUPLE:
+		parts := make([]string, len(t.elems))
+		for e, i in t.elems {
+			parts[i] = zero_value_lean(e)
+		}
+		return fmt.tprintf("(%s)", strings.join(parts, ", "))
+	}
+	return "()"
 }
 
 @(private)
@@ -44,6 +94,25 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 			fmt.sbprintf(&sb, "  | %s\n", v)
 		}
 		strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
+	}
+
+	for sinfo in ctx.ordered_structs {
+		fmt.sbprintf(&sb, "structure %s where\n", sinfo.lean_name)
+		for fld in sinfo.fields {
+			fmt.sbprintf(&sb, "  %s : %s := %s\n", fld.name, lean_type_name(fld.type), zero_value_lean(fld.type))
+		}
+		if sinfo.has_f64 {
+			strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
+		} else {
+			strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
+		}
+	}
+
+	for cinfo in ctx.ordered_consts {
+		fmt.sbprintf(&sb, "def %s : %s := (%d : %s)\n\n",
+			cinfo.lean_name, lean_type_name(cinfo.type),
+			cinfo.has_u64 ? i64(cinfo.val_u64) : cinfo.val_i64,
+			lean_type_name(cinfo.type))
 	}
 
 	for pinfo in ctx.ordered_procs {

@@ -1,0 +1,16 @@
+{
+  "status": "verified",
+  "source": "/Users/cyberistic/Documents/tinyquery/tinyquery/tinybound/profile.odin",
+  "sources": [{"path": "/Users/cyberistic/Documents/tinyquery/tinyquery/tinybound/profile.odin", "sha256": "81385bb318527649862b67ee40211a3cc3a25bf6f2ef70d4372fabffcac5b83e"}],
+  "captured_module": "TinyQueryVerified.Stage1.TinyBoundProfileCaptured",
+  "captured_file": "examples/tinyquery/TinyQueryVerified/Stage1/TinyBoundProfileCaptured.lean",
+  "captured_sha256": "422c3e919d3d37ff2e416308ea3712761d782e6b298ecb07522435775e6750e9",
+  "captured_procs": ["splitmix64","hash_i64_key"],
+  "no_bounds_check_sites": [],
+  "proof_module": "TinyQueryVerified.Stage1.TinyBoundProfileProof",
+  "tcb_sha256": "44fcb140c9100dd5c2dfac33e35f527ba0f8e6478a55dc752bcce653607b2c35",
+  "tcb_files": [{"path":"trusted/cli/main.odin","sha256":"890d84bc2f0995304fc0a0df29dff9c08dcd81c7d969047c0fbeef44c1c8661a"},{"path":"trusted/lean/LeadinAuditMain.lean","sha256":"92f1b6e6eeee1228ad5ae63c2fcc137b3e814c1f5dd516c2f72e4a7c2766f3ba"},{"path":"trusted/lean/LeadinTrusted.lean","sha256":"12c52693ea11d9eb631495a3d549587db5dd2a196d03caf0e1e07c358d6a6c7f"},{"path":"trusted/lean/LeadinTrusted/Audit.lean","sha256":"56e28eebfb0a3d2aab24e1b4205350239d167277809b3d109c667698e546dc49"},{"path":"trusted/lean/LeadinTrusted/Semantics.lean","sha256":"d87b1826c61bd82ed3adfeb8ec6cb82868ae8e3b07136b5e78d99ebeb15beaf0"},{"path":"trusted/odin-capture/capture.odin","sha256":"b63ff77c5ba7dc33b11019a53750f7d96ebfca12557003b227ff583d0b9cb7c3"},{"path":"trusted/odin-capture/emit.odin","sha256":"7cfbf46b098001d6a0b45a10adc32ca00d89671bb29b30ec7ed7453feafce5db"},{"path":"trusted/odin-capture/types.odin","sha256":"29560b3324a811f62ce01a4b82ee22d81b6481f27918dc9ace03dce7cad252aa"}],
+  "odin_version": "/opt/homebrew/bin/odin version dev-2026-12:709b1cf51",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "audit": {"captured_modules":["TinyQueryVerified.Stage1.TinyBoundProfileCaptured"],"proof_module":"TinyQueryVerified.Stage1.TinyBoundProfileProof","spec_modules":["TinyQueryVerified.Stage1.TinyBoundProfileSpec"],"status":"ok","theorems":[{"axioms":["Quot.sound","propext"],"name":"TinyQueryVerified.Stage1.TinyBoundProfileProof.splitmix64_matches_spec","type":"forall (x : LeadinTrusted.U64), Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.U64) (TinyQueryVerified.Stage1.TinyBoundProfileCaptured.splitmix64 x) (LeadinTrusted.Result.ok.{0} LeadinTrusted.U64 (TinyQueryVerified.Stage1.TinyBoundProfileSpec.expectedSplitmix64 x))"},{"axioms":["Quot.sound","propext"],"name":"TinyQueryVerified.Stage1.TinyBoundProfileProof.splitmix64_no_ub","type":"forall (x : LeadinTrusted.U64), Exists.{1} LeadinTrusted.U64 (fun (h : LeadinTrusted.U64) => Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.U64) (TinyQueryVerified.Stage1.TinyBoundProfileCaptured.splitmix64 x) (LeadinTrusted.Result.ok.{0} LeadinTrusted.U64 h))"},{"axioms":["Quot.sound","propext"],"name":"TinyQueryVerified.Stage1.TinyBoundProfileProof.hash_i64_key_no_ub","type":"forall (v : LeadinTrusted.I64), Exists.{1} LeadinTrusted.U64 (fun (h : LeadinTrusted.U64) => Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.U64) (TinyQueryVerified.Stage1.TinyBoundProfileCaptured.hash_i64_key v) (LeadinTrusted.Result.ok.{0} LeadinTrusted.U64 h))"}]}
+}

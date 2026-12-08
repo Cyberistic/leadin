@@ -36,20 +36,43 @@ Type_Kind :: enum {
 	I64,
 	U64,
 	F64,
+	STRING,
 	ENUM,
+	STRUCT,
+	ARRAY,
+	SLICE,
+	TUPLE,
 }
 
 Odin_Type :: struct {
-	kind: Type_Kind,
-	name: string, // Lean type name for ENUM
-	pkg:  string,
+	kind:    Type_Kind,
+	name:    string, // Lean type name for ENUM / STRUCT
+	pkg:     string,
+	elem:    ^Odin_Type,
+	arr_len: int,
+	elems:   []Odin_Type,
 }
 
 Enum_Info :: struct {
-	pkg:      string,
+	pkg:       string,
 	odin_name: string,
 	lean_name: string,
-	variants: []string,
+	variants:  []string,
+}
+
+Struct_Field :: struct {
+	name: string,
+	type: Odin_Type,
+}
+
+Struct_Info :: struct {
+	pkg:       string,
+	odin_name: string,
+	lean_name: string,
+	fields:    []Struct_Field,
+	has_f64:   bool,
+	ast_type:  ^ast.Struct_Type,
+	resolved:  bool,
 }
 
 Const_Info :: struct {
@@ -57,7 +80,17 @@ Const_Info :: struct {
 	odin_name: string,
 	lean_name: string,
 	type:      Odin_Type,
-	val_text:  string,
+	val_u64:   u64,
+	val_i64:   i64,
+	has_i64:   bool,
+	has_u64:   bool,
+	expr:      ^ast.Expr,
+	resolved:  bool,
+}
+
+Alias_Info :: struct {
+	target_pkg:  string,
+	target_name: string,
 }
 
 Proc_Param :: struct {
@@ -66,13 +99,13 @@ Proc_Param :: struct {
 }
 
 Proc_Info :: struct {
-	pkg:      string,
+	pkg:       string,
 	odin_name: string,
 	lean_name: string,
 	file_path: string,
-	params:   []Proc_Param,
-	ret_type: Odin_Type,
-	lit:      ^ast.Proc_Lit,
+	params:    []Proc_Param,
+	ret_type:  Odin_Type,
+	lit:       ^ast.Proc_Lit,
 	body_lean: string,
 }
 
@@ -88,21 +121,29 @@ Sym_Key :: struct {
 	name: string,
 }
 
-Env_Frame :: struct {
-	vars: map[string]Odin_Type,
+Local_Info :: struct {
+	type:   Odin_Type,
+	is_mut: bool,
 }
 
 Capture_Ctx :: struct {
+	primary_pkg_name:      string,
 	sources:               [dynamic]Parsed_Source,
 	enums:                 map[Sym_Key]^Enum_Info,
+	structs:               map[Sym_Key]^Struct_Info,
 	consts:                map[Sym_Key]^Const_Info,
+	aliases:               map[Sym_Key]Alias_Info,
 	procs:                 map[Sym_Key]^Proc_Info,
 	ordered_enums:         [dynamic]^Enum_Info,
+	ordered_structs:       [dynamic]^Struct_Info,
 	ordered_consts:        [dynamic]^Const_Info,
 	ordered_procs:         [dynamic]^Proc_Info,
 	visited_enums:         map[Sym_Key]bool,
+	visiting_structs:      map[Sym_Key]bool,
+	visited_structs:       map[Sym_Key]bool,
 	visited_consts:        map[Sym_Key]bool,
 	visiting_procs:        map[Sym_Key]bool,
 	visited_procs:         map[Sym_Key]bool,
 	no_bounds_check_sites: [dynamic]string,
+	tmp_counter:           int,
 }
