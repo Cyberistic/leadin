@@ -1,0 +1,409 @@
+package main
+
+import chash "core:crypto/hash"
+import "core:encoding/hex"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import capture "../odin-capture"
+
+main :: proc() {
+	if len(os.args) < 2 {
+		print_usage()
+		os.exit(1)
+	}
+	cmd := os.args[1]
+	switch cmd {
+	case "capture":
+		os.exit(run_capture(os.args[2:]))
+	case "verify":
+		os.exit(run_verify(os.args[2:]))
+	case:
+		fmt.eprintfln("unknown subcommand: %s", cmd)
+		print_usage()
+		os.exit(1)
+	}
+}
+
+print_usage :: proc() {
+	fmt.eprintln("usage:")
+	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] --module=<Mod> --out=<file.lean>")
+	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
+}
+
+parse_extra :: proc(val: string) -> (capture.Extra_Source, bool) {
+	colon := strings.index_byte(val, ':')
+	if colon <= 0 || colon+1 >= len(val) {
+		return {}, false
+	}
+	return capture.Extra_Source{
+		alias = val[:colon],
+		path  = val[colon+1:],
+	}, true
+}
+
+split_csv :: proc(val: string) -> []string {
+	parts := strings.split(val, ",")
+	out: [dynamic]string
+	for p in parts {
+		t := strings.trim_space(p)
+		if t != "" {
+			append(&out, t)
+		}
+	}
+	return out[:]
+}
+
+ensure_parent_dir :: proc(path: string) -> bool {
+	dir := os.dir(path)
+	if dir == "" || dir == "." || os.exists(dir) {
+		return true
+	}
+	err := os.mkdir_all(dir)
+	if err != nil && err != .Exist {
+		fmt.eprintfln("error: mkdir_all(%s) failed: %v", dir, err)
+		return false
+	}
+	return true
+}
+
+run_capture :: proc(args: []string) -> int {
+	source_path := ""
+	module_name := ""
+	out_path := ""
+	procs: [dynamic]string
+	extras: [dynamic]capture.Extra_Source
+
+	for arg in args {
+		if strings.has_prefix(arg, "--procs=") {
+			for p in split_csv(arg[len("--procs="):]) { append(&procs, p) }
+		} else if strings.has_prefix(arg, "--extra=") {
+			ex, ok := parse_extra(arg[len("--extra="):])
+			if !ok {
+				fmt.eprintfln("error: invalid --extra format (expected alias:path): %s", arg)
+				return 1
+			}
+			append(&extras, ex)
+		} else if strings.has_prefix(arg, "--module=") {
+			module_name = arg[len("--module="):]
+		} else if strings.has_prefix(arg, "--out=") {
+			out_path = arg[len("--out="):]
+		} else if !strings.has_prefix(arg, "--") && source_path == "" {
+			source_path = arg
+		} else {
+			fmt.eprintfln("error: unknown argument: %s", arg)
+			return 1
+		}
+	}
+
+	if source_path == "" || module_name == "" || out_path == "" || len(procs) == 0 {
+		fmt.eprintln("error: capture requires <file.odin>, --procs=..., --module=..., --out=...")
+		return 1
+	}
+
+	res, err := capture.capture(capture.Capture_Request{
+		source_path   = source_path,
+		extra_sources = extras[:],
+		procs         = procs[:],
+		module_name   = module_name,
+	})
+	if err != "" {
+		fmt.eprintfln("CAPTURE FAILED: %s", err)
+		return 1
+	}
+
+	if !ensure_parent_dir(out_path) {
+		return 1
+	}
+	werr := os.write_entire_file(out_path, transmute([]u8)res.lean_source)
+	if werr != nil {
+		fmt.eprintfln("error: failed to write %s: %v", out_path, werr)
+		return 1
+	}
+
+	fmt.printfln("captured %d proc(s) -> %s", len(res.captured_procs), out_path)
+	for h in res.source_hashes {
+		fmt.printfln("  source %s sha256=%s", h.path, h.sha256)
+	}
+	return 0
+}
+
+run_verify :: proc(args: []string) -> int {
+	source_path := ""
+	captured_out := ""
+	captured_mod := ""
+	proof_mod := ""
+	receipt_path := ""
+	procs: [dynamic]string
+	extras: [dynamic]capture.Extra_Source
+	spec_mods: [dynamic]string
+	theorems: [dynamic]string
+
+	for arg in args {
+		if strings.has_prefix(arg, "--source=") {
+			source_path = arg[len("--source="):]
+		} else if strings.has_prefix(arg, "--procs=") {
+			for p in split_csv(arg[len("--procs="):]) { append(&procs, p) }
+		} else if strings.has_prefix(arg, "--extra=") {
+			ex, ok := parse_extra(arg[len("--extra="):])
+			if !ok {
+				fmt.eprintfln("error: invalid --extra format: %s", arg)
+				return 1
+			}
+			append(&extras, ex)
+		} else if strings.has_prefix(arg, "--captured-out=") {
+			captured_out = arg[len("--captured-out="):]
+		} else if strings.has_prefix(arg, "--captured-mod=") {
+			captured_mod = arg[len("--captured-mod="):]
+		} else if strings.has_prefix(arg, "--spec-mod=") {
+			append(&spec_mods, arg[len("--spec-mod="):])
+		} else if strings.has_prefix(arg, "--proof-mod=") {
+			proof_mod = arg[len("--proof-mod="):]
+		} else if strings.has_prefix(arg, "--theorems=") {
+			for t in split_csv(arg[len("--theorems="):]) { append(&theorems, t) }
+		} else if strings.has_prefix(arg, "--receipt=") {
+			receipt_path = arg[len("--receipt="):]
+		} else {
+			fmt.eprintfln("error: unknown argument: %s", arg)
+			return 1
+		}
+	}
+
+	if source_path == "" || captured_out == "" || captured_mod == "" || proof_mod == "" || len(procs) == 0 || len(theorems) == 0 {
+		fmt.eprintln("error: verify requires --source, --procs, --captured-out, --captured-mod, --proof-mod, --theorems")
+		return 1
+	}
+
+	res, cerr := capture.capture(capture.Capture_Request{
+		source_path   = source_path,
+		extra_sources = extras[:],
+		procs         = procs[:],
+		module_name   = captured_mod,
+	})
+	if cerr != "" {
+		fmt.eprintfln("VERIFY FAILED (capture): %s", cerr)
+		return 1
+	}
+
+	// Write captured file only if missing or content changed so Lake cache stays warm.
+	need_write := true
+	if existing, rerr := os.read_entire_file(captured_out, context.allocator); rerr == nil {
+		if string(existing) == res.lean_source {
+			need_write = false
+		}
+	}
+	if need_write {
+		if !ensure_parent_dir(captured_out) {
+			return 1
+		}
+		if werr := os.write_entire_file(captured_out, transmute([]u8)res.lean_source); werr != nil {
+			fmt.eprintfln("VERIFY FAILED: cannot write %s: %v", captured_out, werr)
+			return 1
+		}
+	}
+
+	cap_digest: [32]u8
+	chash.hash_string_to_buffer(.SHA256, res.lean_source, cap_digest[:])
+	captured_sha256 := string(hex.encode(cap_digest[:]))
+
+	// Step 2: Run `lake build <proof_mod> leadin-audit`
+	build_cmd := []string{"lake", "build", proof_mod, "leadin-audit"}
+	bstate, bstdout, bstderr, berr := os.process_exec(os.Process_Desc{command = build_cmd}, context.allocator)
+	if berr != nil || bstate.exit_code != 0 {
+		fmt.eprintfln("VERIFY FAILED (lake build): exit=%d err=%v", bstate.exit_code, berr)
+		if len(bstdout) > 0 { fmt.eprintln(string(bstdout)) }
+		if len(bstderr) > 0 { fmt.eprintln(string(bstderr)) }
+		return 1
+	}
+
+	// Step 3: Run `lake env .lake/build/bin/leadin-audit ...`
+	audit_cmd: [dynamic]string
+	append(&audit_cmd, "lake", "env", ".lake/build/bin/leadin-audit")
+	append(&audit_cmd, fmt.tprintf("--proof-mod=%s", proof_mod))
+	append(&audit_cmd, fmt.tprintf("--captured-mod=%s", captured_mod))
+	for sm in spec_mods {
+		append(&audit_cmd, fmt.tprintf("--spec-mod=%s", sm))
+	}
+	append(&audit_cmd, fmt.tprintf("--theorems=%s", strings.join(theorems[:], ",")))
+
+	astate, astdout, astderr, aerr := os.process_exec(os.Process_Desc{command = audit_cmd[:]}, context.allocator)
+	if aerr != nil || astate.exit_code != 0 {
+		fmt.eprintfln("VERIFY FAILED (leadin-audit): exit=%d err=%v", astate.exit_code, aerr)
+		if len(astdout) > 0 { fmt.eprintln(string(astdout)) }
+		if len(astderr) > 0 { fmt.eprintln(string(astderr)) }
+		return 1
+	}
+	audit_json := strings.trim_space(string(astdout))
+
+	// Step 4: Hash TCB files + capture toolchain versions
+	tcb_sha256, tcb_files_json := hash_tcb_files()
+	odin_ver := run_version_cmd([]string{"odin", "version"})
+	lean_ver := read_trimmed_file("lean-toolchain")
+
+	receipt := build_receipt_json(
+		source_path,
+		res,
+		captured_mod,
+		captured_out,
+		captured_sha256,
+		proof_mod,
+		tcb_sha256,
+		tcb_files_json,
+		odin_ver,
+		lean_ver,
+		audit_json,
+	)
+
+	if receipt_path != "" {
+		if !ensure_parent_dir(receipt_path) {
+			return 1
+		}
+		if werr := os.write_entire_file(receipt_path, transmute([]u8)receipt); werr != nil {
+			fmt.eprintfln("VERIFY FAILED: cannot write receipt %s: %v", receipt_path, werr)
+			return 1
+		}
+	}
+
+	fmt.printfln("VERIFIED %s (%d theorem(s), 0 sorry, 0 custom axioms)", proof_mod, len(theorems))
+	if receipt_path != "" {
+		fmt.printfln("  receipt -> %s", receipt_path)
+	}
+	return 0
+}
+
+run_version_cmd :: proc(cmd: []string) -> string {
+	st, out, _, err := os.process_exec(os.Process_Desc{command = cmd}, context.allocator)
+	if err != nil || st.exit_code != 0 {
+		return "unknown"
+	}
+	return strings.trim_space(string(out))
+}
+
+read_trimmed_file :: proc(path: string) -> string {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		return "unknown"
+	}
+	return strings.trim_space(string(data))
+}
+
+hash_tcb_files :: proc() -> (combined_sha: string, files_json: string) {
+	dirs := []string{
+		"trusted/odin-capture",
+		"trusted/cli",
+		"trusted/lean",
+		"trusted/lean/LeadinTrusted",
+	}
+	paths: [dynamic]string
+	for d in dirs {
+		infos, err := os.read_all_directory_by_path(d, context.allocator)
+		if err != nil {
+			continue
+		}
+		for fi in infos {
+			if fi.type != .Regular { continue }
+			if strings.has_suffix(fi.name, ".odin") || strings.has_suffix(fi.name, ".lean") {
+				append(&paths, fmt.tprintf("%s/%s", d, fi.name))
+			}
+		}
+	}
+	slice.sort(paths[:])
+
+	ctx: chash.Context
+	chash.init(&ctx, .SHA256)
+
+	jsb := strings.builder_make()
+	strings.write_byte(&jsb, '[')
+	for p, i in paths {
+		data, err := os.read_entire_file(p, context.allocator)
+		if err != nil { continue }
+		d: [32]u8
+		chash.hash_bytes_to_buffer(.SHA256, data, d[:])
+		sha := string(hex.encode(d[:]))
+		chash.update(&ctx, transmute([]u8)p)
+		chash.update(&ctx, transmute([]u8)sha)
+		if i > 0 { strings.write_byte(&jsb, ',') }
+		strings.write_string(&jsb, "{\"path\":\"")
+		strings.write_string(&jsb, json_escape(p))
+		strings.write_string(&jsb, "\",\"sha256\":\"")
+		strings.write_string(&jsb, sha)
+		strings.write_string(&jsb, "\"}")
+	}
+	strings.write_byte(&jsb, ']')
+
+	final_d: [32]u8
+	chash.final(&ctx, final_d[:])
+	return string(hex.encode(final_d[:])), strings.to_string(jsb)
+}
+
+json_escape :: proc(s: string) -> string {
+	sb := strings.builder_make()
+	for i in 0 ..< len(s) {
+		c := s[i]
+		switch c {
+		case '"':  strings.write_string(&sb, "\\\"")
+		case '\\': strings.write_string(&sb, "\\\\")
+		case '\n': strings.write_string(&sb, "\\n")
+		case '\r': strings.write_string(&sb, "\\r")
+		case '\t': strings.write_string(&sb, "\\t")
+		case:      strings.write_byte(&sb, c)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+json_string_array :: proc(items: []string) -> string {
+	sb := strings.builder_make()
+	strings.write_byte(&sb, '[')
+	for it, i in items {
+		if i > 0 { strings.write_byte(&sb, ',') }
+		fmt.sbprintf(&sb, "\"%s\"", json_escape(it))
+	}
+	strings.write_byte(&sb, ']')
+	return strings.to_string(sb)
+}
+
+build_receipt_json :: proc(
+	source_path: string,
+	res: capture.Capture_Result,
+	captured_mod: string,
+	captured_out: string,
+	captured_sha256: string,
+	proof_mod: string,
+	tcb_sha256: string,
+	tcb_files_json: string,
+	odin_ver: string,
+	lean_ver: string,
+	audit_json: string,
+) -> string {
+	sb := strings.builder_make()
+	strings.write_string(&sb, "{\n")
+	strings.write_string(&sb, "  \"status\": \"verified\",\n")
+	fmt.sbprintf(&sb, "  \"source\": \"%s\",\n", json_escape(source_path))
+
+	strings.write_string(&sb, "  \"sources\": [")
+	for h, i in res.source_hashes {
+		if i > 0 { strings.write_string(&sb, ", ") }
+		strings.write_string(&sb, "{\"path\": \"")
+		strings.write_string(&sb, json_escape(h.path))
+		strings.write_string(&sb, "\", \"sha256\": \"")
+		strings.write_string(&sb, h.sha256)
+		strings.write_string(&sb, "\"}")
+	}
+	strings.write_string(&sb, "],\n")
+
+	fmt.sbprintf(&sb, "  \"captured_module\": \"%s\",\n", json_escape(captured_mod))
+	fmt.sbprintf(&sb, "  \"captured_file\": \"%s\",\n", json_escape(captured_out))
+	fmt.sbprintf(&sb, "  \"captured_sha256\": \"%s\",\n", captured_sha256)
+	fmt.sbprintf(&sb, "  \"captured_procs\": %s,\n", json_string_array(res.captured_procs))
+	fmt.sbprintf(&sb, "  \"no_bounds_check_sites\": %s,\n", json_string_array(res.no_bounds_check_sites))
+	fmt.sbprintf(&sb, "  \"proof_module\": \"%s\",\n", json_escape(proof_mod))
+	fmt.sbprintf(&sb, "  \"tcb_sha256\": \"%s\",\n", tcb_sha256)
+	fmt.sbprintf(&sb, "  \"tcb_files\": %s,\n", tcb_files_json)
+	fmt.sbprintf(&sb, "  \"odin_version\": \"%s\",\n", json_escape(odin_ver))
+	fmt.sbprintf(&sb, "  \"lean_toolchain\": \"%s\",\n", json_escape(lean_ver))
+	fmt.sbprintf(&sb, "  \"audit\": %s\n", audit_json)
+	strings.write_string(&sb, "}\n")
+	return strings.to_string(sb)
+}

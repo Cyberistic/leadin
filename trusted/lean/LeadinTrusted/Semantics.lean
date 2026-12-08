@@ -1,0 +1,237 @@
+/-!
+# LeadinTrusted.Semantics
+
+Minimal, auditable Odin abstract-machine semantics for `leadin'`.
+Every partial or UB-capable Odin operation returns `Result α` so undefined
+behavior (division by zero, out-of-range shift, out-of-bounds indexing, loop
+non-termination) is explicit and impossible to silently ignore.
+-/
+
+namespace LeadinTrusted
+
+inductive Result (α : Type u) where
+  | ok (val : α)
+  | ub (msg : String)
+  deriving DecidableEq, Repr
+
+instance : Monad Result where
+  pure := Result.ok
+  bind r f := match r with
+    | .ok x => f x
+    | .ub m => .ub m
+
+abbrev U8 := UInt8
+abbrev U16 := UInt16
+abbrev U32 := UInt32
+abbrev U64 := UInt64
+abbrev I16 := Int16
+abbrev I32 := Int32
+abbrev I64 := Int64
+abbrev OdinInt := Int64
+abbrev OdinUint := UInt64
+abbrev OdinFloat64 := Float
+abbrev OdinBool := Bool
+abbrev OdinSlice (α : Type u) := Array α
+abbrev OdinString := Array UInt8
+
+def i64MinInt : Int := -(2 ^ 63)
+def i64MaxInt : Int := 2 ^ 63 - 1
+def u32MaxNat : Nat := 2 ^ 32 - 1
+
+def i64Div (a b : Int64) : Result Int64 :=
+  if b == 0 then .ub "division by zero (i64)"
+  else if a.toInt == i64MinInt && b.toInt == -1 then .ub "signed division overflow (i64)"
+  else .ok (Int64.ofInt (a.toInt.tdiv b.toInt))
+
+def i64Rem (a b : Int64) : Result Int64 :=
+  if b == 0 then .ub "remainder by zero (i64)"
+  else if a.toInt == i64MinInt && b.toInt == -1 then .ub "signed remainder overflow (i64)"
+  else .ok (Int64.ofInt (a.toInt.tmod b.toInt))
+
+def u64Div (a b : UInt64) : Result UInt64 :=
+  if b == 0 then .ub "division by zero (u64)" else .ok (a / b)
+
+def u64Rem (a b : UInt64) : Result UInt64 :=
+  if b == 0 then .ub "remainder by zero (u64)" else .ok (a % b)
+
+def u8Div (a b : UInt8) : Result UInt8 :=
+  if b == 0 then .ub "division by zero (u8)" else .ok (a / b)
+
+def u8Rem (a b : UInt8) : Result UInt8 :=
+  if b == 0 then .ub "remainder by zero (u8)" else .ok (a % b)
+
+def i32Div (a b : Int32) : Result Int32 :=
+  if b == 0 then .ub "division by zero (i32)"
+  else if a.toInt == -(2 ^ 31) && b.toInt == -1 then .ub "signed division overflow (i32)"
+  else .ok (Int32.ofInt (a.toInt.tdiv b.toInt))
+
+def i32Rem (a b : Int32) : Result Int32 :=
+  if b == 0 then .ub "remainder by zero (i32)"
+  else if a.toInt == -(2 ^ 31) && b.toInt == -1 then .ub "signed remainder overflow (i32)"
+  else .ok (Int32.ofInt (a.toInt.tmod b.toInt))
+
+def u32Div (a b : UInt32) : Result UInt32 :=
+  if b == 0 then .ub "division by zero (u32)" else .ok (a / b)
+
+def u32Rem (a b : UInt32) : Result UInt32 :=
+  if b == 0 then .ub "remainder by zero (u32)" else .ok (a % b)
+
+def u64Shl (a b : UInt64) : Result UInt64 :=
+  if b.toNat >= 64 then .ub "shift left >= 64 (u64)" else .ok (a <<< b)
+
+def u64Shr (a b : UInt64) : Result UInt64 :=
+  if b.toNat >= 64 then .ub "shift right >= 64 (u64)" else .ok (a >>> b)
+
+def i64Shl (a b : Int64) : Result Int64 :=
+  if b.toInt < 0 || b.toInt >= 64 then .ub "shift left out of range (i64)"
+  else .ok (a <<< Int64.ofInt b.toInt)
+
+def i64Shr (a b : Int64) : Result Int64 :=
+  if b.toInt < 0 || b.toInt >= 64 then .ub "shift right out of range (i64)"
+  else .ok (a >>> Int64.ofInt b.toInt)
+
+def u8Shl (a b : UInt8) : Result UInt8 :=
+  if b.toNat >= 8 then .ub "shift left >= 8 (u8)" else .ok (a <<< b)
+
+def u8Shr (a b : UInt8) : Result UInt8 :=
+  if b.toNat >= 8 then .ub "shift right >= 8 (u8)" else .ok (a >>> b)
+
+def u32Shl (a b : UInt32) : Result UInt32 :=
+  if b.toNat >= 32 then .ub "shift left >= 32 (u32)" else .ok (a <<< b)
+
+def u32Shr (a b : UInt32) : Result UInt32 :=
+  if b.toNat >= 32 then .ub "shift right >= 32 (u32)" else .ok (a >>> b)
+
+def i64SaturatingAdd (a b : Int64) : Result Int64 :=
+  let s := a.toInt + b.toInt
+  if s > i64MaxInt then .ok (Int64.ofInt i64MaxInt)
+  else if s < i64MinInt then .ok (Int64.ofInt i64MinInt)
+  else .ok (Int64.ofInt s)
+
+def i64OverflowMul (a b : Int64) : Result (Int64 × Bool) :=
+  let p := a.toInt * b.toInt
+  let over := p > i64MaxInt || p < i64MinInt
+  .ok (Int64.ofInt p, over)
+
+def odinMinI64 (a b : Int64) : Int64 := if a <= b then a else b
+def odinMaxI64 (a b : Int64) : Int64 := if a >= b then a else b
+
+def odinClampI64 (x lo hi : Int64) : Int64 :=
+  if x < lo then lo else if x > hi then hi else x
+
+def odinAbsI64 (x : Int64) : Int64 := if x < 0 then -x else x
+
+def odinFloatIsNaN (f : Float) : Bool := f.isNaN
+
+def odinStringCompareAux (a b : Array UInt8) (i : Nat) : Int64 :=
+  if h : i < a.size ∧ i < b.size then
+    let ca := a[i]
+    let cb := b[i]
+    if ca < cb then -1
+    else if ca > cb then 1
+    else odinStringCompareAux a b (i + 1)
+  else if a.size < b.size then -1
+  else if a.size > b.size then 1
+  else 0
+termination_by min a.size b.size - i
+
+def odinStringCompare (a b : Array UInt8) : Int64 :=
+  odinStringCompareAux a b 0
+
+def u64CountOnesAux (x : UInt64) : Nat → UInt64
+  | 0 => 0
+  | n + 1 => (if (x &&& 1) != 0 then (1 : UInt64) else 0) + u64CountOnesAux (x >>> 1) n
+
+def u64CountOnes (x : UInt64) : UInt64 := u64CountOnesAux x 64
+
+def sliceLen (s : Array α) : Result Int64 :=
+  if (s.size : Int) > i64MaxInt then .ub "slice length overflows i64"
+  else .ok (Int64.ofInt s.size)
+
+def sliceGet (s : Array α) (idx : Int64) : Result α :=
+  if h0 : idx.toInt < 0 then .ub "slice index negative"
+  else
+    let n := idx.toInt.toNat
+    if h1 : n < s.size then .ok s[n]
+    else .ub "slice index out of bounds"
+
+def sliceGetU64 (s : Array α) (idx : UInt64) : Result α :=
+  if h : idx.toNat < s.size then .ok s[idx.toNat]
+  else .ub "slice index out of bounds (u64)"
+
+def fixedGet {n : Nat} (a : Vector α n) (idx : UInt64) : Result α :=
+  if h : idx.toNat < n then .ok a[idx.toNat]
+  else .ub "fixed array index out of bounds (u64)"
+
+def fixedGetI64 {n : Nat} (a : Vector α n) (idx : Int64) : Result α :=
+  if idx.toInt < 0 then .ub "fixed array index negative"
+  else
+    let k := idx.toInt.toNat
+    if h : k < n then .ok a[k]
+    else .ub "fixed array index out of bounds (i64)"
+
+inductive LoopStep (σ ρ : Type) where
+  | cont (s : σ)
+  | brk (s : σ)
+  | ret (r : ρ)
+  deriving Repr
+
+inductive LoopOut (σ ρ : Type) where
+  | done (s : σ)
+  | ret (r : ρ)
+  deriving Repr
+
+def rangeLoopNat (cur : Int) (rem : Nat) (s : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  match rem with
+  | 0 => .ok (.done s)
+  | k + 1 => do
+    match ← body (Int64.ofInt cur) s with
+    | .cont s' => rangeLoopNat (cur + 1) k s' body
+    | .brk s' => .ok (.done s')
+    | .ret r => .ok (.ret r)
+
+def rangeLoop (lo hi : Int64) (init : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toInt < hi.toInt then
+    rangeLoopNat lo.toInt (hi.toInt - lo.toInt).toNat init body
+  else
+    .ok (.done init)
+
+def rangeLoopIncl (lo hi : Int64) (init : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toInt <= hi.toInt then
+    rangeLoopNat lo.toInt (hi.toInt - lo.toInt + 1).toNat init body
+  else
+    .ok (.done init)
+
+def sliceLoopAux (s : Array α) (idx : Nat) (st : σ)
+    (body : α → Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if h : idx < s.size then do
+    match ← body s[idx] (Int64.ofInt idx) st with
+    | .cont st' => sliceLoopAux s (idx + 1) st' body
+    | .brk st' => .ok (.done st')
+    | .ret r => .ok (.ret r)
+  else
+    .ok (.done st)
+termination_by s.size - idx
+
+def sliceLoop (s : Array α) (init : σ)
+    (body : α → Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if (s.size : Int) > i64MaxInt then .ub "slice length overflows i64"
+  else sliceLoopAux s 0 init body
+
+def whileLoop (fuel : Nat) (cond : σ → Result Bool)
+    (body : σ → Result (LoopStep σ ρ)) (s : σ) : Result (LoopOut σ ρ) :=
+  match fuel with
+  | 0 => .ub "loop fuel exhausted"
+  | fuel' + 1 => do
+    if !(← cond s) then
+      .ok (.done s)
+    else
+      match ← body s with
+      | .cont s' => whileLoop fuel' cond body s'
+      | .brk s' => .ok (.done s')
+      | .ret r => .ok (.ret r)
+
+end LeadinTrusted

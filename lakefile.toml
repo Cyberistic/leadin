@@ -1,0 +1,20 @@
+name = "leadin"
+version = "0.1.0"
+defaultTargets = ["LeadinTrusted", "leadin-audit", "LeadinTheory", "TinyQueryVerified"]
+
+[[lean_lib]]
+name = "LeadinTrusted"
+srcDir = "trusted/lean"
+
+[[lean_exe]]
+name = "leadin-audit"
+srcDir = "trusted/lean"
+root = "LeadinAuditMain"
+
+[[lean_lib]]
+name = "LeadinTheory"
+srcDir = "theory"
+
+[[lean_lib]]
+name = "TinyQueryVerified"
+srcDir = "examples/tinyquery"
