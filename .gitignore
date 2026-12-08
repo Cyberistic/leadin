@@ -1,0 +1,7 @@
+.lake/
+build/
+*.o
+*.out
+*.dylib
+.DS_Store
+/tmp/
