@@ -117,6 +117,9 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 
 	for pinfo in ctx.ordered_procs {
 		fmt.sbprintf(&sb, "def %s", pinfo.lean_name)
+		if pinfo.needs_fuel {
+			strings.write_string(&sb, " (fuel : Nat)")
+		}
 		for prm in pinfo.params {
 			fmt.sbprintf(&sb, " (%s : %s)", prm.name, lean_type_name(prm.type))
 		}

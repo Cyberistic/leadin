@@ -83,4 +83,22 @@ expect_reject "neg_unsupported" "unsupported" \
     --proof-mod=LeadinNeg.PtrProof \
     --theorems=LeadinNeg.PtrProof.bad
 
+expect_reject "neg_oob_no_bounds_check" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_oob.odin \
+    --procs=bad_oob \
+    --captured-out=tests/negative/LeadinNeg/OobCaptured.lean \
+    --captured-mod=LeadinNeg.OobCaptured \
+    --proof-mod=LeadinNeg.OobProof \
+    --theorems=LeadinNeg.OobProof.bad_oob_no_ub
+
+expect_reject "neg_rawptr_at" "unsupported" \
+  "$LEADIN" verify \
+    --source=/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/eval/relational.odin \
+    --procs=at \
+    --captured-out=tests/negative/LeadinNeg/AtCaptured.lean \
+    --captured-mod=LeadinNeg.AtCaptured \
+    --proof-mod=LeadinNeg.AtProof \
+    --theorems=LeadinNeg.AtProof.bad
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

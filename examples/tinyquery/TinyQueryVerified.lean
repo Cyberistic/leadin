@@ -13,3 +13,12 @@ import TinyQueryVerified.Stage1.TinyBoundMaskProof
 import TinyQueryVerified.Stage1.SatArithCaptured
 import TinyQueryVerified.Stage1.SatArithSpec
 import TinyQueryVerified.Stage1.SatArithProof
+import TinyQueryVerified.Stage2.BatchKindCaptured
+import TinyQueryVerified.Stage2.BatchKindSpec
+import TinyQueryVerified.Stage2.BatchKindProof
+import TinyQueryVerified.Stage2.StridedColCaptured
+import TinyQueryVerified.Stage2.StridedColSpec
+import TinyQueryVerified.Stage2.StridedColProof
+import TinyQueryVerified.Stage2.LikeMatchCaptured
+import TinyQueryVerified.Stage2.LikeMatchSpec
+import TinyQueryVerified.Stage2.LikeMatchProof

@@ -99,14 +99,17 @@ Proc_Param :: struct {
 }
 
 Proc_Info :: struct {
-	pkg:       string,
-	odin_name: string,
-	lean_name: string,
-	file_path: string,
-	params:    []Proc_Param,
-	ret_type:  Odin_Type,
-	lit:       ^ast.Proc_Lit,
-	body_lean: string,
+	pkg:              string,
+	odin_name:        string,
+	lean_name:        string,
+	file_path:        string,
+	params:           []Proc_Param,
+	ret_type:         Odin_Type,
+	named_ret_names:  []string,
+	named_ret_types:  []Odin_Type,
+	needs_fuel:       bool,
+	lit:              ^ast.Proc_Lit,
+	body_lean:        string,
 }
 
 Parsed_Source :: struct {
