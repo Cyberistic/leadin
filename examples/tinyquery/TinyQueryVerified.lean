@@ -55,3 +55,12 @@ import TinyQueryVerified.Stage6.SnappyTotalProof
 import TinyQueryVerified.Stage6.IEEE754Captured
 import TinyQueryVerified.Stage6.IEEE754Spec
 import TinyQueryVerified.Stage6.IEEE754Proof
+import TinyQueryVerified.Stage7.TopNCaptured
+import TinyQueryVerified.Stage7.TopNSpec
+import TinyQueryVerified.Stage7.TopNProof
+import TinyQueryVerified.Stage7.IEEE754IRCaptured
+import TinyQueryVerified.Stage7.IEEE754IRSpec
+import TinyQueryVerified.Stage7.IEEE754IRProof
+import TinyQueryVerified.Stage7.InlineSpecCaptured
+import TinyQueryVerified.Stage7.InlineSpecSpec
+import TinyQueryVerified.Stage7.InlineSpecProof

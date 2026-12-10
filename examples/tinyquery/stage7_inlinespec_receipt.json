@@ -1,0 +1,29 @@
+{
+  "status": "verified",
+  "preflight": "passed",
+  "source": "examples/tinyquery/inline_spec_demo.odin",
+  "sources": [{"path": "examples/tinyquery/inline_spec_demo.odin", "sha256": "5ed240b20ac183919ca702bdd53c6162e673b1741f9b023abc2eaf6b82d6e1b7"}],
+  "captured_module": "TinyQueryVerified.Stage7.InlineSpecCaptured",
+  "captured_file": "examples/tinyquery/TinyQueryVerified/Stage7/InlineSpecCaptured.lean",
+  "captured_sha256": "aa5f33902a1f70ca94595d91d5842a95b24f16764a9cc96789aae838875062d7",
+  "captured_procs": ["clamp_nonneg","sat_inc_u8","xor_mask"],
+  "no_bounds_check_sites": [],
+  "proof_module": "TinyQueryVerified.Stage7.InlineSpecProof",
+  "proof_file": "examples/tinyquery/TinyQueryVerified/Stage7/InlineSpecProof.lean",
+  "proof_sha256": "eb0b6a3166cb0266f498d678381f9f87c720108f8383c37c3be9b480bc240cdb",
+  "spec_files": [{"path": "examples/tinyquery/TinyQueryVerified/Stage7/InlineSpecSpec.lean", "sha256": "6b907cbdc1941a2fb52e2c561cea622d1dceecdb3d9e9a5b4efc9ace6bd2acfc"}],
+  "tcb_sha256": "f35cf8f2fbae12568f2f60018fb2ff9e78b104a4ad9909f74c73cf63bdd876c3",
+  "tcb_files": [{"path":"trusted/cli/main.odin","sha256":"b25440074048b6915f56f58f347179d90376eedbac96e8d56836d72932ccf2c9"},{"path":"trusted/cli/preflight.odin","sha256":"f76f123d9c106205afdecdfa5f0314ae62c1287bd189c951f4b28c24a4d57d99"},{"path":"trusted/cli/sandbox.odin","sha256":"ba6518daee669c54a0eeffb9eff41a9b2cc33dd45e17a9977cd2965454fcd64d"},{"path":"trusted/lean/LeadinAuditMain.lean","sha256":"92f1b6e6eeee1228ad5ae63c2fcc137b3e814c1f5dd516c2f72e4a7c2766f3ba"},{"path":"trusted/lean/LeadinTrusted.lean","sha256":"2adae703620e973e079b93d70901b8abdf33d2f4fa52fdcc314d77929f25eea9"},{"path":"trusted/lean/LeadinTrusted/Audit.lean","sha256":"56e28eebfb0a3d2aab24e1b4205350239d167277809b3d109c667698e546dc49"},{"path":"trusted/lean/LeadinTrusted/IEEE754.lean","sha256":"4c5ac32ef819618de313a1699245dfa69bdfb3e3d80ccefe89c86132ff018d3d"},{"path":"trusted/lean/LeadinTrusted/OdinIR.lean","sha256":"d62c16fdfb1eb533960f3fbcf2848344729a14147cba46ac2670002083950a15"},{"path":"trusted/lean/LeadinTrusted/Semantics.lean","sha256":"341f26890d22ac16d12d475c3a45f4840a0a88183f837fc9141d93ebb3393904"},{"path":"trusted/lean/LeadinTrusted/SepHeap.lean","sha256":"0c9c85177152b4c9d0c7ce30f9b48e0e0d944ee535cbb506459fd85d0f19efc3"},{"path":"trusted/odin-capture/capture.odin","sha256":"5d54b493d26010820213adbc6b9dd6d7106ef50c93187a2f2a62a0553907e69c"},{"path":"trusted/odin-capture/emit.odin","sha256":"9b47cc7f1530ede3eac24d107ed747252a49e3af28b59c9e4197d0fbf81ad00e"},{"path":"trusted/odin-capture/types.odin","sha256":"e07b954b02392f17c7c2348c8129bd550c97e095f20adfef2254e930614e21f5"}],
+  "odin_version": "/opt/homebrew/bin/odin version dev-2026-12:709b1cf51",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "audit": {"captured_modules":["TinyQueryVerified.Stage7.InlineSpecCaptured"],"proof_module":"TinyQueryVerified.Stage7.InlineSpecProof","spec_modules":["TinyQueryVerified.Stage7.InlineSpecSpec"],"status":"ok","theorems":[{"axioms":["Quot.sound","propext"],"name":"TinyQueryVerified.Stage7.InlineSpecProof.clamp_nonneg_satisfies_inline_spec","type":"forall (x : LeadinTrusted.I64), TinyQueryVerified.Stage7.InlineSpecCaptured.clamp_nonneg_inline_spec_0 x"},{"axioms":["Classical.choice","Quot.sound","propext"],"name":"TinyQueryVerified.Stage7.InlineSpecProof.sat_inc_u8_satisfies_inline_spec","type":"forall (x : LeadinTrusted.U8), TinyQueryVerified.Stage7.InlineSpecCaptured.sat_inc_u8_inline_spec_0 x"},{"axioms":["Quot.sound","propext"],"name":"TinyQueryVerified.Stage7.InlineSpecProof.xor_mask_satisfies_inline_spec","type":"forall (x : LeadinTrusted.U64) (k : LeadinTrusted.U64), TinyQueryVerified.Stage7.InlineSpecCaptured.xor_mask_inline_spec_0 x k"},{"axioms":["Classical.choice","Quot.sound","propext"],"name":"TinyQueryVerified.Stage7.InlineSpecProof.sep_heap_alloc_write_read_free_safe","type":"forall (h : LeadinTrusted.SepHeap) (id : LeadinTrusted.AllocId) (v : LeadinTrusted.U64), (Eq.{1} (Option.{0} LeadinTrusted.Block) (h id) (Option.none.{0} LeadinTrusted.Block)) -> (Exists.{1} LeadinTrusted.SepHeap (fun (h1 : LeadinTrusted.SepHeap) => Exists.{1} LeadinTrusted.SepHeap (fun (h2 : LeadinTrusted.SepHeap) => Exists.{1} LeadinTrusted.SepHeap (fun (h3 : LeadinTrusted.SepHeap) => And (Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.SepHeap) (LeadinTrusted.allocBlock h id (OfNat.ofNat.{0} Nat 8 (instOfNatNat 8))) (LeadinTrusted.Result.ok.{0} LeadinTrusted.SepHeap h1)) (And (Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.SepHeap) (LeadinTrusted.writeU64LE h1 (LeadinTrusted.Ptr.mk id (OfNat.ofNat.{0} Int64 0 (Int64.instOfNat 0))) v) (LeadinTrusted.Result.ok.{0} LeadinTrusted.SepHeap h2)) (And (Eq.{1} (LeadinTrusted.Result.{0} UInt64) (LeadinTrusted.readU64LE h2 (LeadinTrusted.Ptr.mk id (OfNat.ofNat.{0} Int64 0 (Int64.instOfNat 0)))) (LeadinTrusted.Result.ok.{0} UInt64 v)) (And (Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.SepHeap) (LeadinTrusted.freeBlock h2 id) (LeadinTrusted.Result.ok.{0} LeadinTrusted.SepHeap h3)) (And (Eq.{1} (LeadinTrusted.Result.{0} UInt64) (LeadinTrusted.readU64LE h3 (LeadinTrusted.Ptr.mk id (OfNat.ofNat.{0} Int64 0 (Int64.instOfNat 0)))) (LeadinTrusted.Result.ub.{0} UInt64 \"dangling pointer dereference\")) (Eq.{1} (LeadinTrusted.Result.{0} LeadinTrusted.SepHeap) (LeadinTrusted.freeBlock h3 id) (LeadinTrusted.Result.ub.{0} LeadinTrusted.SepHeap \"double free / invalid free\"))))))))))"}]},
+  "taint": {
+    "heap_profile": "pure-value",
+    "fuel_bounded_procs": [],
+    "no_bounds_check_sites": [],
+    "ir_certified_procs": [],
+    "inline_specs": ["clamp_nonneg_inline_spec_0","sat_inc_u8_inline_spec_0","xor_mask_inline_spec_0"],
+    "opaque_f64_used": false,
+    "sandbox": "macos-seatbelt"
+  }
+}

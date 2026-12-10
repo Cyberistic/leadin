@@ -848,4 +848,113 @@ theorem HProp.wp_frame {α : Type u} {f : SepHeap → Result (α × SepHeap)}
   obtain ⟨hd', hf'⟩ := hf h1 h2 a h1' hd hfe
   exact ⟨a, SepHeap.union h1' h2, hf', ⟨h1', h2, hd', rfl, hq, hr⟩⟩
 
+def allocBlock (h : SepHeap) (id : AllocId) (n : Nat) : Result SepHeap :=
+  match h id with
+  | some _ => .ub "allocation id already live"
+  | none => .ok (fun k => if k = id then some (Array.replicate n (0 : UInt8)) else h k)
+
+def freeBlock (h : SepHeap) (id : AllocId) : Result SepHeap :=
+  match h id with
+  | none => .ub "double free / invalid free"
+  | some _ => .ok (fun k => if k = id then none else h k)
+
+theorem exists_of_freeBlock_eq_ok {h h' : SepHeap} {id : AllocId}
+    (hf : freeBlock h id = .ok h') :
+    ∃ blk : Block, h id = some blk
+      ∧ h' = fun k => if k = id then none else h k := by
+  unfold freeBlock at hf
+  by_cases hl0 : h id = none
+  · simp only [hl0] at hf
+    cases hf
+  · obtain ⟨blk, hl'⟩ := Option.ne_none_iff_exists.mp hl0
+    have hl : h id = some blk := hl'.symm
+    simp only [hl] at hf
+    exact ⟨blk, hl, (Result.ok.inj hf).symm⟩
+
+theorem allocBlock_fresh_union {h : SepHeap} {id : AllocId} {n : Nat}
+    (hh : h id = none) :
+    allocBlock h id n
+      = .ok (SepHeap.union (SepHeap.singleton id (Array.replicate n (0 : UInt8))) h) := by
+  have hfun : (fun k => if k = id then some (Array.replicate n (0 : UInt8)) else h k)
+      = SepHeap.union (SepHeap.singleton id (Array.replicate n (0 : UInt8))) h := by
+    funext k
+    by_cases hk : k = id <;> simp [hk, SepHeap.union, SepHeap.singleton]
+  unfold allocBlock
+  simp only [hh]
+  rw [hfun]
+
+theorem allocBlock_disjoint_singleton {h : SepHeap} {id : AllocId} {n : Nat}
+    (hh : h id = none) :
+    SepHeap.disjoint (SepHeap.singleton id (Array.replicate n (0 : UInt8))) h := by
+  intro k
+  by_cases hk : k = id
+  · subst hk
+    exact Or.inr hh
+  · exact Or.inl (SepHeap.singleton_apply_ne hk _)
+
+theorem freeBlock_dangling_readByte {h h' : SepHeap} {id : AllocId}
+    (hf : freeBlock h id = .ok h') (off : Int64) :
+    readByte h' { alloc := id, offset := off } = .ub "dangling pointer dereference" := by
+  obtain ⟨_blk, _hl, hh'⟩ := exists_of_freeBlock_eq_ok hf
+  apply readByte_ub_of_none
+  rw [hh']
+  simp
+
+theorem freeBlock_dangling_readU64LE {h h' : SepHeap} {id : AllocId}
+    (hf : freeBlock h id = .ok h') (off : Int64) :
+    readU64LE h' { alloc := id, offset := off } = .ub "dangling pointer dereference" := by
+  obtain ⟨_blk, _hl, hh'⟩ := exists_of_freeBlock_eq_ok hf
+  have hnone : h' ({ alloc := id, offset := off } : Ptr).alloc = none := by
+    show h' id = none
+    rw [hh']
+    simp
+  unfold readU64LE
+  simp only [hnone]
+
+theorem freeBlock_double_free_ub {h h' : SepHeap} {id : AllocId}
+    (hf : freeBlock h id = .ok h') :
+    freeBlock h' id = .ub "double free / invalid free" := by
+  obtain ⟨_blk, _hl, hh'⟩ := exists_of_freeBlock_eq_ok hf
+  have hnone : h' id = none := by
+    rw [hh']
+    simp
+  unfold freeBlock
+  simp only [hnone]
+
+theorem freeBlock_frame {h1 h2 h1' : SepHeap} {id : AllocId}
+    (hd : SepHeap.disjoint h1 h2) (hf : freeBlock h1 id = .ok h1') :
+    SepHeap.disjoint h1' h2
+      ∧ freeBlock (SepHeap.union h1 h2) id = .ok (SepHeap.union h1' h2) := by
+  obtain ⟨blk, hl, hh'⟩ := exists_of_freeBlock_eq_ok hf
+  have hne' : ∀ k : AllocId, k ≠ id → h1' k = h1 k := by
+    intro k hk
+    rw [hh']
+    simp [hk]
+  have h1'id : h1' id = none := by
+    rw [hh']
+    simp
+  have h2id : h2 id = none := by
+    have hd2 := hd id
+    rw [hl] at hd2
+    rcases hd2 with hbad | hnone2
+    · simp at hbad
+    · exact hnone2
+  constructor
+  · intro k
+    by_cases hk : k = id
+    · subst hk
+      exact Or.inl h1'id
+    · rw [hne' k hk]
+      exact hd k
+  · have hunion : SepHeap.union h1 h2 id = some blk :=
+      SepHeap.union_apply_of_some_left hl
+    unfold freeBlock
+    simp only [hunion]
+    congr 1
+    funext k
+    by_cases hk : k = id
+    · subst hk
+      simp [SepHeap.union, h1'id, h2id]
+    · simp [hk, hne' k hk, SepHeap.union]
+
 end LeadinTrusted

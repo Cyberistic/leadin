@@ -49,6 +49,9 @@ inductive IRExpr where
   | binEqU8 (a b : IRExpr)
   | binLeU8 (a b : IRExpr)
   | binGeU8 (a b : IRExpr)
+  | binEqU64 (a b : IRExpr)
+  | binNeU64 (a b : IRExpr)
+  | binLtU64 (a b : IRExpr)
   | binAndBool (a b : IRExpr)
   | binOrBool (a b : IRExpr)
   | castI64ToU64 (e : IRExpr)
@@ -204,6 +207,27 @@ def evalIRExpr (env : IREnv) (h : SepHeap) : IRExpr → Result IRVal
       | .vU8 y => .ok (.vBool (decide (x ≥ y)))
       | _ => .ub "type mismatch in binGeU8"
     | _ => .ub "type mismatch in binGeU8"
+  | .binEqU64 a b => do
+    match ← evalIRExpr env h a with
+    | .vU64 x =>
+      match ← evalIRExpr env h b with
+      | .vU64 y => .ok (.vBool (x == y))
+      | _ => .ub "type mismatch in binEqU64"
+    | _ => .ub "type mismatch in binEqU64"
+  | .binNeU64 a b => do
+    match ← evalIRExpr env h a with
+    | .vU64 x =>
+      match ← evalIRExpr env h b with
+      | .vU64 y => .ok (.vBool (x != y))
+      | _ => .ub "type mismatch in binNeU64"
+    | _ => .ub "type mismatch in binNeU64"
+  | .binLtU64 a b => do
+    match ← evalIRExpr env h a with
+    | .vU64 x =>
+      match ← evalIRExpr env h b with
+      | .vU64 y => .ok (.vBool (x < y))
+      | _ => .ub "type mismatch in binLtU64"
+    | _ => .ub "type mismatch in binLtU64"
   | .binAndBool a b => do
     match ← evalIRExpr env h a with
     | .vBool false => .ok (.vBool false)
@@ -502,6 +526,27 @@ theorem evalIRExpr_binGeU8 {env : IREnv} {h : SepHeap} {a b : IRExpr}
     {x y : U8} (ha : evalIRExpr env h a = .ok (.vU8 x))
     (hb : evalIRExpr env h b = .ok (.vU8 y)) :
     evalIRExpr env h (.binGeU8 a b) = .ok (.vBool (decide (x ≥ y))) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
+theorem evalIRExpr_binEqU64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : U64} (ha : evalIRExpr env h a = .ok (.vU64 x))
+    (hb : evalIRExpr env h b = .ok (.vU64 y)) :
+    evalIRExpr env h (.binEqU64 a b) = .ok (.vBool (x == y)) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
+theorem evalIRExpr_binNeU64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : U64} (ha : evalIRExpr env h a = .ok (.vU64 x))
+    (hb : evalIRExpr env h b = .ok (.vU64 y)) :
+    evalIRExpr env h (.binNeU64 a b) = .ok (.vBool (x != y)) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
+theorem evalIRExpr_binLtU64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : U64} (ha : evalIRExpr env h a = .ok (.vU64 x))
+    (hb : evalIRExpr env h b = .ok (.vU64 y)) :
+    evalIRExpr env h (.binLtU64 a b) = .ok (.vBool (x < y)) := by
   simp [evalIRExpr, ha, hb]
 
 @[simp]

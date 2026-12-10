@@ -294,4 +294,30 @@ expect_reject "neg_audit_missing_ir_cert" "ir_certified_procs" \
   "$LEADIN" audit --receipts="$NO_IR_CERT_RECEIPT"
 rm -f "$NO_IR_CERT_RECEIPT"
 
+expect_reject "neg_generic_no_mono" "generic" \
+  "$LEADIN" capture /Users/cyberistic/Documents/tinyquery/tinyquery/runtime/eval/topn.odin \
+    --procs=fast_sift_down \
+    --module=LeadinNeg.TopNCaptured \
+    --out=tests/negative/LeadinNeg/TopNCaptured.lean
+
+expect_reject "neg_inline_spec_forbidden" "forbidden" \
+  "$LEADIN" capture tests/negative/neg_inline.odin \
+    --procs=bad_inline \
+    --module=LeadinNeg.BadInlineCaptured \
+    --out=tests/negative/LeadinNeg/BadInlineCaptured.lean
+
+NO_INLINE_SPECS_RECEIPT="/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/no_inline_specs_receipt.json"
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage0_receipt.json") as f:
+    d = json.load(f)
+del d["taint"]["inline_specs"]
+with open(sys.argv[1], "w") as f:
+    json.dump(d, f)
+' "$NO_INLINE_SPECS_RECEIPT"
+
+expect_reject "neg_audit_missing_inline_specs" "inline_specs" \
+  "$LEADIN" audit --receipts="$NO_INLINE_SPECS_RECEIPT"
+rm -f "$NO_INLINE_SPECS_RECEIPT"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

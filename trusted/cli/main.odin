@@ -31,8 +31,8 @@ main :: proc() {
 
 print_usage :: proc() {
 	fmt.eprintln("usage:")
-	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --module=<Mod> --out=<file.lean>")
-	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
+	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--mono=K=V,...] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --module=<Mod> --out=<file.lean>")
+	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--mono=K=V,...] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
 	fmt.eprintln("  leadin audit [--receipts=r1.json,r2.json]")
 }
 
@@ -81,6 +81,7 @@ run_capture :: proc(args: []string) -> int {
 	total_folds := false
 	procs: [dynamic]string
 	extras: [dynamic]capture.Extra_Source
+	mono_args: [dynamic]string
 
 	for arg in args {
 		if strings.has_prefix(arg, "--procs=") {
@@ -92,6 +93,8 @@ run_capture :: proc(args: []string) -> int {
 				return 1
 			}
 			append(&extras, ex)
+		} else if strings.has_prefix(arg, "--mono=") {
+			for m in split_csv(arg[len("--mono="):]) { append(&mono_args, m) }
 		} else if strings.has_prefix(arg, "--module=") {
 			module_name = arg[len("--module="):]
 		} else if strings.has_prefix(arg, "--profile=") {
@@ -124,6 +127,7 @@ run_capture :: proc(args: []string) -> int {
 		source_path   = source_path,
 		extra_sources = extras[:],
 		procs         = procs[:],
+		mono_args     = mono_args[:],
 		module_name   = module_name,
 		sep_heap      = profile == "sep-heap",
 		certify_ir    = certify_ir,
@@ -162,6 +166,7 @@ run_verify :: proc(args: []string) -> int {
 	total_folds := false
 	procs: [dynamic]string
 	extras: [dynamic]capture.Extra_Source
+	mono_args: [dynamic]string
 	spec_mods: [dynamic]string
 	theorems: [dynamic]string
 
@@ -177,6 +182,8 @@ run_verify :: proc(args: []string) -> int {
 				return 1
 			}
 			append(&extras, ex)
+		} else if strings.has_prefix(arg, "--mono=") {
+			for m in split_csv(arg[len("--mono="):]) { append(&mono_args, m) }
 		} else if strings.has_prefix(arg, "--captured-out=") {
 			captured_out = arg[len("--captured-out="):]
 		} else if strings.has_prefix(arg, "--captured-mod=") {
@@ -215,6 +222,7 @@ run_verify :: proc(args: []string) -> int {
 		source_path   = source_path,
 		extra_sources = extras[:],
 		procs         = procs[:],
+		mono_args     = mono_args[:],
 		module_name   = captured_mod,
 		sep_heap      = profile == "sep-heap",
 		certify_ir    = certify_ir,
@@ -501,6 +509,7 @@ build_receipt_json :: proc(
 	fmt.sbprintf(&sb, "    \"fuel_bounded_procs\": %s,\n", json_string_array(res.fuel_bounded_procs))
 	fmt.sbprintf(&sb, "    \"no_bounds_check_sites\": %s,\n", json_string_array(res.no_bounds_check_sites))
 	fmt.sbprintf(&sb, "    \"ir_certified_procs\": %s,\n", json_string_array(res.ir_certified_procs))
+	fmt.sbprintf(&sb, "    \"inline_specs\": %s,\n", json_string_array(res.inline_specs))
 	fmt.sbprintf(&sb, "    \"opaque_f64_used\": %v,\n", res.opaque_f64_used)
 	fmt.sbprintf(&sb, "    \"sandbox\": \"%s\"\n", json_escape(sandbox))
 	strings.write_string(&sb, "  }\n")

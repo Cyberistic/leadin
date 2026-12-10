@@ -159,6 +159,9 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		fmt.sbprintf(&sb, " : Result %s := do\n", lean_type_name(pinfo.ret_type))
 		strings.write_string(&sb, pinfo.body_lean)
 		strings.write_byte(&sb, '\n')
+		for d in pinfo.inline_spec_defs {
+			fmt.sbprintf(&sb, "%s\n\n", d)
+		}
 	}
 
 	for pinfo in ctx.ordered_procs {

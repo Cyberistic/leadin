@@ -306,6 +306,7 @@ Receipt_Summary :: struct {
 	fuel_procs:   int,
 	nbc_sites:    int,
 	ir_certified: int,
+	inline_specs: int,
 	opaque_f64:   bool,
 }
 
@@ -508,6 +509,16 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (Receipt_Summary, str
 			return {}, fmt.tprintf("receipt '%s': invalid taint.ir_certified_procs entry", path)
 		}
 	}
+	inline_specs_arr, is_ok := taint_obj["inline_specs"].(json.Array)
+	if !is_ok {
+		return {}, fmt.tprintf("receipt '%s': missing taint.inline_specs array", path)
+	}
+	for is_val in inline_specs_arr {
+		_, is_is_str := is_val.(json.String)
+		if !is_is_str {
+			return {}, fmt.tprintf("receipt '%s': invalid taint.inline_specs entry", path)
+		}
+	}
 	opaque_f64_used, of_ok := taint_obj["opaque_f64_used"].(json.Boolean)
 	if !of_ok {
 		return {}, fmt.tprintf("receipt '%s': invalid taint.opaque_f64_used", path)
@@ -522,6 +533,7 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (Receipt_Summary, str
 		fuel_procs   = len(fuel_procs),
 		nbc_sites    = len(nbc_sites),
 		ir_certified = len(ir_cert_procs),
+		inline_specs = len(inline_specs_arr),
 		opaque_f64   = opaque_f64_used,
 	}, ""
 }
@@ -587,6 +599,7 @@ run_audit :: proc(args: []string) -> int {
 	total_fuel := 0
 	total_nbc := 0
 	total_ir_cert := 0
+	total_inline_specs := 0
 	total_f64 := 0
 	for rp in receipts {
 		summary, rerr := verify_receipt_file(rp, live_tcb_sha)
@@ -598,13 +611,14 @@ run_audit :: proc(args: []string) -> int {
 		total_fuel += summary.fuel_procs
 		total_nbc += summary.nbc_sites
 		total_ir_cert += summary.ir_certified
+		total_inline_specs += summary.inline_specs
 		if summary.opaque_f64 {
 			total_f64 += 1
 		}
 	}
 
 	elapsed_ms := int(time.tick_since(start) / time.Millisecond)
-	fmt.printfln("AUDIT OK: %d file(s) preflighted, %d receipt(s) verified (%d theorems, sandbox=%s, fuel_procs=%d, nbc_sites=%d, ir_certified=%d, opaque_f64=%d, tcb_sha256=%s, %dms)",
-		len(scan_paths), len(receipts), total_thms, sandbox_name(), total_fuel, total_nbc, total_ir_cert, total_f64, live_tcb_sha[:12], elapsed_ms)
+	fmt.printfln("AUDIT OK: %d file(s) preflighted, %d receipt(s) verified (%d theorems, sandbox=%s, fuel_procs=%d, nbc_sites=%d, ir_certified=%d, inline_specs=%d, opaque_f64=%d, tcb_sha256=%s, %dms)",
+		len(scan_paths), len(receipts), total_thms, sandbox_name(), total_fuel, total_nbc, total_ir_cert, total_inline_specs, total_f64, live_tcb_sha[:12], elapsed_ms)
 	return 0
 }

@@ -11,6 +11,7 @@ Capture_Request :: struct {
 	source_path:   string,
 	extra_sources: []Extra_Source,
 	procs:         []string,
+	mono_args:     []string,
 	module_name:   string,
 	sep_heap:      bool,
 	certify_ir:    bool,
@@ -29,6 +30,7 @@ Capture_Result :: struct {
 	captured_types:        []string,
 	no_bounds_check_sites: []string,
 	fuel_bounded_procs:    []string,
+	inline_specs:          []string,
 	opaque_f64_used:       bool,
 	heap_profile:          string,
 	ir_certified_procs:    []string,
@@ -116,6 +118,8 @@ Proc_Info :: struct {
 	lean_name:        string,
 	file_path:        string,
 	params:           []Proc_Param,
+	mono_param_indices: []int,
+	mono_param_names:   []string,
 	ret_type:         Odin_Type,
 	orig_ret_type:    Odin_Type,
 	is_void:          bool,
@@ -131,6 +135,7 @@ Proc_Info :: struct {
 	lit:              ^ast.Proc_Lit,
 	body_lean:        string,
 	ir_lean:          string,
+	inline_spec_defs: [dynamic]string,
 }
 
 Parsed_Source :: struct {
@@ -172,5 +177,9 @@ Capture_Ctx :: struct {
 	visiting_procs:        map[Sym_Key]bool,
 	visited_procs:         map[Sym_Key]bool,
 	no_bounds_check_sites: [dynamic]string,
+	mono_types:            map[string]Odin_Type,
+	mono_type_names:       map[string]string,
+	mono_bools:            map[string]bool,
+	inline_specs:          [dynamic]string,
 	tmp_counter:           int,
 }

@@ -24,6 +24,50 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 
 	ctx := Capture_Ctx{sep_heap = req.sep_heap, certify_ir = req.certify_ir, total_folds = req.total_folds}
 
+	for ma in req.mono_args {
+		eq := strings.index_byte(ma, '=')
+		if eq <= 0 || eq == len(ma) - 1 || strings.index_byte(ma[eq + 1:], '=') >= 0 {
+			return res, fmt.tprintf("capture: invalid --mono binding '%s' (expected K=V)", ma)
+		}
+		mkey := ma[:eq]
+		mval := ma[eq + 1:]
+		for i in 0 ..< len(mkey) {
+			c := mkey[i]
+			is_alpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+			is_digit := c >= '0' && c <= '9'
+			if (!is_alpha && !is_digit) || (i == 0 && is_digit) {
+				return res, fmt.tprintf("capture: invalid --mono binding '%s' (expected K=V)", ma)
+			}
+		}
+		if _, dup := ctx.mono_bools[mkey]; dup {
+			return res, fmt.tprintf("capture: duplicate --mono binding '%s'", mkey)
+		}
+		if _, dup := ctx.mono_types[mkey]; dup {
+			return res, fmt.tprintf("capture: duplicate --mono binding '%s'", mkey)
+		}
+		if mval == "true" || mval == "false" {
+			ctx.mono_bools[mkey] = mval == "true"
+			continue
+		}
+		mono_t := Odin_Type{}
+		switch mval {
+		case "bool":          mono_t = Odin_Type{kind = .BOOL}
+		case "u8":            mono_t = Odin_Type{kind = .U8}
+		case "u16":           mono_t = Odin_Type{kind = .U16}
+		case "i16":           mono_t = Odin_Type{kind = .I16}
+		case "i32":           mono_t = Odin_Type{kind = .I32}
+		case "u32":           mono_t = Odin_Type{kind = .U32}
+		case "i64", "int":    mono_t = Odin_Type{kind = .I64}
+		case "u64", "uint":   mono_t = Odin_Type{kind = .U64}
+		case "f64":           mono_t = Odin_Type{kind = .F64}
+		case "string":        mono_t = Odin_Type{kind = .STRING}
+		case:
+			return res, fmt.tprintf("capture: invalid --mono binding '%s'", ma)
+		}
+		ctx.mono_types[mkey] = mono_t
+		ctx.mono_type_names[mkey] = mval
+	}
+
 	if err = load_source(&ctx, "", req.source_path, true); err != "" {
 		return res, err
 	}
@@ -80,6 +124,7 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 	res.captured_types = ctypes[:]
 
 	res.no_bounds_check_sites = ctx.no_bounds_check_sites[:]
+	res.inline_specs = ctx.inline_specs[:]
 
 	fuel_procs: [dynamic]string
 	for p in ctx.ordered_procs {
@@ -353,6 +398,46 @@ type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
 }
 
 @(private)
+poly_param_names :: proc(fl: ^ast.Field_List) -> ([]string, string) {
+	names: [dynamic]string
+	if fl == nil { return names[:], "" }
+	for fld in fl.list {
+		for nm in fld.names {
+			#partial switch n in nm.derived {
+			case ^ast.Poly_Type:
+				if n.type == nil {
+					return nil, "missing polymorphic parameter name"
+				}
+				append(&names, n.type.name)
+			case ^ast.Ident:
+				append(&names, n.name)
+			case:
+				return nil, fmt.tprintf("unsupported polymorphic parameter name %T", nm.derived)
+			}
+		}
+	}
+	return names[:], ""
+}
+
+@(private)
+mangle_poly_struct_name :: proc(ctx: ^Capture_Ctx, info: ^Struct_Info, fl: ^ast.Field_List, pos: tokenizer.Pos) -> (string, string) {
+	names, nerr := poly_param_names(fl)
+	if nerr != "" { return "", pos_err(pos, "%s", nerr) }
+	if len(names) == 0 {
+		return "", pos_err(pos, "polymorphic struct '%s' has no parameters", info.odin_name)
+	}
+	parts: [dynamic]string
+	for pname in names {
+		tname, bound := ctx.mono_type_names[pname]
+		if !bound {
+			return "", pos_err(pos, "unbound polymorphic type '$%s' in struct '%s' (requires --mono=%s=<type>)", pname, info.odin_name, pname)
+		}
+		append(&parts, tname)
+	}
+	return fmt.tprintf("%s_%s", make_lean_name(info.pkg, info.odin_name), strings.join(parts[:], "_")), ""
+}
+
+@(private)
 resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -> (^Struct_Info, string) {
 	key := canonical_key(ctx, key_in)
 	info, ok := ctx.structs[key]
@@ -366,8 +451,13 @@ resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -
 		return nil, pos_err(pos, "recursive struct '%s' is unsupported", key.name)
 	}
 	st := info.ast_type
-	if st.is_packed || st.is_raw_union || st.poly_params != nil {
-		return nil, pos_err(st.pos, "packed/raw_union/polymorphic struct '%s' is unsupported", key.name)
+	if st.is_packed || st.is_raw_union {
+		return nil, pos_err(st.pos, "packed/raw_union struct '%s' is unsupported", key.name)
+	}
+	if st.poly_params != nil {
+		mangled, merr := mangle_poly_struct_name(ctx, info, st.poly_params, st.pos)
+		if merr != "" { return nil, merr }
+		info.lean_name = mangled
 	}
 	ctx.visiting_structs[key] = true
 
@@ -447,6 +537,9 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		case "rawptr":
 			if ctx.sep_heap { return Odin_Type{kind = .RAWPTR}, "" }
 		}
+		if mt, is_mono := ctx.mono_types[n.name]; is_mono {
+			return mt, ""
+		}
 		key := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
 		if _, is_e := ctx.enums[key]; is_e {
 			einfo, err := resolve_enum(ctx, key, e.pos)
@@ -478,6 +571,50 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 			return Odin_Type{kind = .STRUCT, name = sinfo.lean_name, pkg = sinfo.pkg}, ""
 		}
 		return Odin_Type{}, pos_err(e.pos, "unsupported qualified type '%s.%s'", pident.name, n.field.name)
+
+	case ^ast.Poly_Type:
+		if n.type == nil {
+			return Odin_Type{}, pos_err(e.pos, "unsupported polymorphic type")
+		}
+		if n.specialization != nil {
+			return Odin_Type{}, pos_err(e.pos, "specialized polymorphic type '$%s' is unsupported", n.type.name)
+		}
+		mt, is_mono := ctx.mono_types[n.type.name]
+		if !is_mono {
+			return Odin_Type{}, pos_err(e.pos, "unbound polymorphic type '$%s' (requires --mono=%s=<type>)", n.type.name, n.type.name)
+		}
+		return mt, ""
+
+	case ^ast.Call_Expr:
+		base_id, base_ok := ast.unparen_expr(n.expr).derived.(^ast.Ident)
+		if !base_ok {
+			return Odin_Type{}, pos_err(e.pos, "unsupported call expression in type position")
+		}
+		key := canonical_key(ctx, Sym_Key{pkg = pkg, name = base_id.name})
+		sraw, is_struct := ctx.structs[key]
+		if !is_struct || sraw.ast_type == nil || sraw.ast_type.poly_params == nil {
+			return Odin_Type{}, pos_err(e.pos, "unsupported type instantiation '%s(...)' (expected a polymorphic struct)", base_id.name)
+		}
+		pnames, pnerr := poly_param_names(sraw.ast_type.poly_params)
+		if pnerr != "" { return Odin_Type{}, pos_err(e.pos, "%s", pnerr) }
+		if len(n.args) != len(pnames) {
+			return Odin_Type{}, pos_err(e.pos, "polymorphic struct '%s' expects %d type argument(s), got %d", base_id.name, len(pnames), len(n.args))
+		}
+		for arg, ai in n.args {
+			pname := pnames[ai]
+			bound_t, bound := ctx.mono_types[pname]
+			if !bound {
+				return Odin_Type{}, pos_err(e.pos, "unbound polymorphic type '$%s' in struct '%s' (requires --mono=%s=<type>)", pname, base_id.name, pname)
+			}
+			arg_t, aerr := resolve_type_expr(ctx, pkg, arg)
+			if aerr != "" { return Odin_Type{}, aerr }
+			if !types_equal(arg_t, bound_t) {
+				return Odin_Type{}, pos_err(e.pos, "type argument for '$%s' in '%s' does not match --mono binding", pname, base_id.name)
+			}
+		}
+		sinfo, serr := resolve_struct(ctx, key, e.pos)
+		if serr != "" { return Odin_Type{}, serr }
+		return Odin_Type{kind = .STRUCT, name = sinfo.lean_name, pkg = sinfo.pkg}, ""
 
 	case ^ast.Array_Type:
 		if n.tag != nil {
@@ -534,26 +671,72 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	if lit.type == nil || lit.type.params == nil {
 		return pos_err(lit.pos, "procedure '%s' must have explicit params", info.odin_name)
 	}
-	if lit.type.generic || lit.type.diverging {
-		return pos_err(lit.pos, "generic or diverging procedure '%s' is unsupported", info.odin_name)
+	if lit.type.diverging {
+		return pos_err(lit.pos, "diverging procedure '%s' is unsupported", info.odin_name)
+	}
+	if lit.type.generic && len(ctx.mono_types) == 0 && len(ctx.mono_bools) == 0 {
+		return pos_err(lit.pos, "generic procedure '%s' requires --mono bindings (fail-closed)", info.odin_name)
 	}
 
+	spec_props, spec_err := scan_inline_specs(ctx, info, lit)
+	if spec_err != "" { return spec_err }
+
 	params: [dynamic]Proc_Param
+	mono_indices: [dynamic]int
+	mono_names: [dynamic]string
 	locals := make(map[string]Local_Info)
 	mut_ptr_count := 0
 	mut_ptr_name := ""
 	mut_ptr_idx := -1
 	mut_ptr_type := Odin_Type{}
+	orig_idx := 0
 	for fld in lit.type.params.list {
 		if fld.default_value != nil {
 			return pos_err(fld.pos, "default parameter values are unsupported")
 		}
-		pt, perr := resolve_type_expr(ctx, info.pkg, fld.type)
-		if perr != "" { return perr }
+		pt := Odin_Type{}
+		pt_resolved := false
 		for nm in fld.names {
+			cur_idx := orig_idx
+			orig_idx += 1
+			if poly, is_poly := nm.derived.(^ast.Poly_Type); is_poly {
+				if poly.type == nil {
+					return pos_err(nm.pos, "unsupported polymorphic parameter")
+				}
+				if poly.specialization != nil {
+					return pos_err(nm.pos, "specialized polymorphic parameter '$%s' is unsupported", poly.type.name)
+				}
+				pname := poly.type.name
+				if _, is_bool := ctx.mono_bools[pname]; is_bool {
+					rt, rerr := resolve_type_expr(ctx, info.pkg, fld.type)
+					if fld.type == nil || rerr != "" || rt.kind != .BOOL {
+						return pos_err(nm.pos, "polymorphic parameter '$%s' bound to a bool --mono value must have declared type bool", pname)
+					}
+					append(&mono_indices, cur_idx)
+					append(&mono_names, pname)
+					continue
+				}
+				if bt, is_type := ctx.mono_types[pname]; is_type {
+					if fld.type != nil {
+						if rt, rerr := resolve_type_expr(ctx, info.pkg, fld.type); rerr == "" && !types_equal(rt, bt) {
+							return pos_err(nm.pos, "polymorphic parameter '$%s' declared type does not match --mono binding", pname)
+						}
+					}
+					append(&mono_indices, cur_idx)
+					append(&mono_names, pname)
+					continue
+				}
+				return pos_err(nm.pos, "unbound polymorphic parameter '$%s' in procedure '%s' (requires --mono=%s=...)", pname, info.odin_name, pname)
+			}
 			id, id_ok := nm.derived.(^ast.Ident)
 			if !id_ok {
 				return pos_err(nm.pos, "unsupported parameter pattern")
+			}
+			if !pt_resolved {
+				rpt, perr := resolve_type_expr(ctx, info.pkg, fld.type)
+				if perr != "" { return perr }
+				pt = rpt
+				pt_resolved = true
 			}
 			append(&params, Proc_Param{name = id.name, type = pt})
 			if pt.kind == .PTR {
@@ -566,6 +749,8 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		}
 	}
 	info.params = params[:]
+	info.mono_param_indices = mono_indices[:]
+	info.mono_param_names = mono_names[:]
 
 	mutated_slices := scan_mutated_slice_params(lit.body, params[:])
 	mut_count := mut_ptr_count + len(mutated_slices)
@@ -723,10 +908,82 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	}
 	info.body_lean = strings.to_string(sb)
 
+	for prop, si in spec_props {
+		spec_name := fmt.tprintf("%s_inline_spec_%d", info.lean_name, si)
+		append(&info.inline_spec_defs, make_inline_spec_def(info, spec_name, prop))
+		append(&ctx.inline_specs, spec_name)
+	}
+
 	delete_key(&ctx.visiting_procs, key)
 	ctx.visited_procs[key] = true
 	append(&ctx.ordered_procs, info)
 	return ""
+}
+
+@(private)
+scan_inline_specs :: proc(ctx: ^Capture_Ctx, info: ^Proc_Info, lit: ^ast.Proc_Lit) -> ([]string, string) {
+	src_text := ""
+	found := false
+	for src in ctx.sources {
+		if src.path == info.file_path && src.file != nil {
+			src_text = src.file.src
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, pos_err(lit.pos, "internal: source text not found for inline specs in '%s'", info.odin_name)
+	}
+	lines := strings.split(src_text, "\n")
+	rev_props: [dynamic]string
+	for idx := lit.pos.line - 2; idx >= 0; idx -= 1 {
+		trimmed := strings.trim_space(lines[idx])
+		if strings.has_prefix(trimmed, "//") {
+			if strings.has_prefix(trimmed, "// @leadin:ensures") {
+				rest := trimmed[len("// @leadin:ensures"):]
+				if len(rest) > 0 && rest[0] != ' ' && rest[0] != '\t' {
+					continue
+				}
+				prop := strings.trim_space(rest)
+				if prop == "" {
+					return nil, pos_err(lit.pos, "empty @leadin:ensures spec in '%s'", info.odin_name)
+				}
+				for tok in ([11]string{"sorry", "axiom", "unsafe", "native_decide", "#eval", "elab", "macro", "syntax", "implemented_by", "extern", "LeadinTheory"}) {
+					if strings.contains(prop, tok) {
+						return nil, pos_err(lit.pos, "forbidden token '%s' in @leadin:ensures spec for '%s'", tok, info.odin_name)
+					}
+				}
+				append(&rev_props, prop)
+			}
+			continue
+		}
+		if strings.has_prefix(trimmed, "@(") {
+			continue
+		}
+		break
+	}
+	props := make([]string, len(rev_props))
+	for i in 0 ..< len(rev_props) {
+		props[i] = rev_props[len(rev_props) - 1 - i]
+	}
+	return props, ""
+}
+
+@(private)
+make_inline_spec_def :: proc(info: ^Proc_Info, spec_name, prop: string) -> string {
+	sb := strings.builder_make()
+	fmt.sbprintf(&sb, "def %s", spec_name)
+	if info.needs_fuel {
+		strings.write_string(&sb, " (fuel : Nat)")
+	}
+	if info.uses_heap {
+		strings.write_string(&sb, " (h : SepHeap)")
+	}
+	for prm in info.params {
+		fmt.sbprintf(&sb, " (%s : %s)", lean_ident(prm.name), lean_type_name(prm.type))
+	}
+	fmt.sbprintf(&sb, " : Prop := %s", prop)
+	return strings.to_string(sb)
 }
 
 @(private)
@@ -1666,6 +1923,62 @@ try_resolve_mut_user_call :: proc(
 }
 
 @(private)
+proc_total_arity :: proc(info: ^Proc_Info) -> int {
+	return len(info.params) + len(info.mono_param_indices)
+}
+
+@(private)
+is_mono_param_idx :: proc(info: ^Proc_Info, orig_idx: int) -> bool {
+	for mi in info.mono_param_indices {
+		if mi == orig_idx { return true }
+	}
+	return false
+}
+
+@(private)
+runtime_to_orig_idx :: proc(info: ^Proc_Info, runtime_idx: int) -> int {
+	ri := 0
+	for oi in 0 ..< proc_total_arity(info) {
+		if is_mono_param_idx(info, oi) { continue }
+		if ri == runtime_idx { return oi }
+		ri += 1
+	}
+	return -1
+}
+
+@(private)
+verify_mono_call_args :: proc(ctx: ^Capture_Ctx, callee: ^Proc_Info, args: []^ast.Expr, pos: tokenizer.Pos) -> string {
+	if len(args) != proc_total_arity(callee) {
+		return pos_err(pos, "wrong argument count in call to '%s'", callee.odin_name)
+	}
+	for mi, k in callee.mono_param_indices {
+		if k >= len(callee.mono_param_names) {
+			return pos_err(pos, "internal: missing monomorphic parameter name for call to '%s'", callee.odin_name)
+		}
+		pname := callee.mono_param_names[k]
+		arg := args[mi]
+		ae := ast.unparen_expr(arg)
+		if bv, is_bool := ctx.mono_bools[pname]; is_bool {
+			if id, is_id := ae.derived.(^ast.Ident); is_id {
+				if id.name == pname { continue }
+				if id.name == "true" && bv { continue }
+				if id.name == "false" && !bv { continue }
+				if ov, is_ob := ctx.mono_bools[id.name]; is_ob && ov == bv { continue }
+			}
+			return pos_err(arg.pos, "compile-time bool argument for '$%s' in call to '%s' must match --mono binding", pname, callee.odin_name)
+		}
+		if bt, is_type := ctx.mono_types[pname]; is_type {
+			if at, aerr := resolve_type_expr(ctx, callee.pkg, ae); aerr == "" && types_equal(at, bt) {
+				continue
+			}
+			return pos_err(arg.pos, "compile-time type argument for '$%s' in call to '%s' must match --mono binding", pname, callee.odin_name)
+		}
+		return pos_err(arg.pos, "unbound polymorphic parameter '$%s' in call to '%s'", pname, callee.odin_name)
+	}
+	return ""
+}
+
+@(private)
 build_user_call_str_pre :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -1674,6 +1987,9 @@ build_user_call_str_pre :: proc(
 	arg_strs: []string,
 	pos: tokenizer.Pos,
 ) -> (string, string) {
+	if len(arg_strs) != len(callee.params) {
+		return "", pos_err(pos, "wrong argument count in call to '%s'", callee.odin_name)
+	}
 	parts: [dynamic]string
 	if callee.needs_fuel {
 		pinfo.needs_fuel = true
@@ -1704,16 +2020,20 @@ build_user_call_str :: proc(
 	args: []^ast.Expr,
 	pos: tokenizer.Pos,
 ) -> (string, string) {
-	if len(args) != len(callee.params) {
-		return "", pos_err(pos, "wrong argument count in call to '%s'", callee.odin_name)
+	if verr := verify_mono_call_args(ctx, callee, args, pos); verr != "" {
+		return "", verr
 	}
-	arg_strs := make([]string, len(args))
-	for arg, i in args {
-		as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[i].type)
+	arg_strs: [dynamic]string
+	ri := 0
+	for orig_idx in 0 ..< len(args) {
+		if is_mono_param_idx(callee, orig_idx) { continue }
+		arg := args[orig_idx]
+		as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[ri].type)
 		if aerr != "" { return "", aerr }
-		arg_strs[i] = as
+		append(&arg_strs, as)
+		ri += 1
 	}
-	return build_user_call_str_pre(ctx, pinfo, locals, callee, arg_strs, pos)
+	return build_user_call_str_pre(ctx, pinfo, locals, callee, arg_strs[:], pos)
 }
 
 @(private)
@@ -1733,10 +2053,11 @@ emit_mut_user_call :: proc(
 	}
 	mut_arg_name := ""
 	if callee.mut_param_name != "" {
-		if callee.mut_param_idx < 0 || callee.mut_param_idx >= len(call.args) {
+		orig_mut_idx := runtime_to_orig_idx(callee, callee.mut_param_idx)
+		if callee.mut_param_idx < 0 || orig_mut_idx < 0 || orig_mut_idx >= len(call.args) {
 			return "", pos_err(call.pos, "mutating procedure '%s' argument must be a mutable local variable", callee.odin_name)
 		}
-		arg_expr := call.args[callee.mut_param_idx]
+		arg_expr := call.args[orig_mut_idx]
 		arg_id, id_ok := ast.unparen_expr(arg_expr).derived.(^ast.Ident)
 		if !id_ok {
 			return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
@@ -1819,16 +2140,20 @@ hoist_mut_expr :: proc(
 		callee, mcall, is_mut, merr := try_resolve_mut_user_call(ctx, pinfo, expr)
 		if merr != "" { return "", Odin_Type{}, merr }
 		if is_mut && !callee.is_void {
-			if len(mcall.args) != len(callee.params) {
-				return "", Odin_Type{}, pos_err(mcall.pos, "wrong argument count in call to '%s'", callee.odin_name)
+			if verr := verify_mono_call_args(ctx, callee, mcall.args, mcall.pos); verr != "" {
+				return "", Odin_Type{}, verr
 			}
-			arg_strs := make([]string, len(mcall.args))
-			for arg, i in mcall.args {
-				hs, _, herr := hoist_mut_expr(ctx, pinfo, locals, arg, callee.params[i].type, indent, sb)
+			arg_strs: [dynamic]string
+			ri := 0
+			for orig_idx in 0 ..< len(mcall.args) {
+				if is_mono_param_idx(callee, orig_idx) { continue }
+				arg := mcall.args[orig_idx]
+				hs, _, herr := hoist_mut_expr(ctx, pinfo, locals, arg, callee.params[ri].type, indent, sb)
 				if herr != "" { return "", Odin_Type{}, herr }
-				arg_strs[i] = hs
+				append(&arg_strs, hs)
+				ri += 1
 			}
-			tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, callee, mcall, indent, sb, "mcall", arg_strs)
+			tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, callee, mcall, indent, sb, "mcall", arg_strs[:])
 			if uerr != "" { return "", Odin_Type{}, uerr }
 			return fmt.tprintf("%s.1", tmp), callee.orig_ret_type, ""
 		}
@@ -2569,6 +2894,9 @@ infer_expr_type :: proc(
 		if li, ok := locals[n.name]; ok {
 			return li.type, true
 		}
+		if _, is_mono_bool := ctx.mono_bools[n.name]; is_mono_bool {
+			return Odin_Type{kind = .BOOL}, true
+		}
 		key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = n.name})
 		if ci, cok := ctx.consts[key]; cok {
 			return ci.type, true
@@ -2940,6 +3268,9 @@ translate_expr :: proc(
 		}
 		if li, ok := locals[n.name]; ok {
 			return lean_ident(n.name), li.type, ""
+		}
+		if bv, is_mono_bool := ctx.mono_bools[n.name]; is_mono_bool {
+			return bv ? "true" : "false", Odin_Type{kind = .BOOL}, ""
 		}
 		key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = n.name})
 		if ci, cok := ctx.consts[key]; cok {
@@ -4371,6 +4702,9 @@ emit_ir_expr :: proc(
 		if n.name == "true" || n.name == "false" {
 			return fmt.tprintf("(.litBool %s)", n.name), Odin_Type{kind = .BOOL}, ""
 		}
+		if bv, is_mono_bool := ctx.mono_bools[n.name]; is_mono_bool {
+			return fmt.tprintf("(.litBool %s)", bv ? "true" : "false"), Odin_Type{kind = .BOOL}, ""
+		}
 		if n.name == "nil" {
 			return "", Odin_Type{}, "unsupported"
 		}
@@ -4444,6 +4778,14 @@ emit_ir_expr :: proc(
 				return "", Odin_Type{}, ierr
 			}
 			return fmt.tprintf("(.unNot %s)", inner_s), Odin_Type{kind = .BOOL}, ""
+		}
+		if n.op.kind == .Xor {
+			// Bitwise-not on U64: `x ^^^ 0xFFFF...` is exact (~x == x xor all-ones).
+			inner_s, inner_t, ierr := emit_ir_expr(ctx, pinfo, types, subst, n.expr, Odin_Type{kind = .U64}, depth)
+			if ierr != "" || inner_t.kind != .U64 {
+				return "", Odin_Type{}, "unsupported"
+			}
+			return fmt.tprintf("(.binXorU64 %s (.litU64 18446744073709551615))", inner_s), Odin_Type{kind = .U64}, ""
 		}
 		return "", Odin_Type{}, "unsupported"
 
@@ -4577,15 +4919,27 @@ emit_ir_expr :: proc(
 			if rerr != "" {
 				return "", Odin_Type{}, rerr
 			}
-			if !types_equal(ls_t, rs_t) || ls_t.kind != .U8 {
+			if !types_equal(ls_t, rs_t) {
 				return "", Odin_Type{}, "unsupported"
 			}
 			cmp_ctor := ""
-			#partial switch n.op.kind {
-			case .Cmp_Eq: cmp_ctor = "binEqU8"
-			case .Lt_Eq:  cmp_ctor = "binLeU8"
-			case .Gt_Eq:  cmp_ctor = "binGeU8"
-			case:
+			if ls_t.kind == .U8 {
+				#partial switch n.op.kind {
+				case .Cmp_Eq: cmp_ctor = "binEqU8"
+				case .Lt_Eq:  cmp_ctor = "binLeU8"
+				case .Gt_Eq:  cmp_ctor = "binGeU8"
+				case:
+					return "", Odin_Type{}, "unsupported"
+				}
+			} else if ls_t.kind == .U64 {
+				#partial switch n.op.kind {
+				case .Cmp_Eq: cmp_ctor = "binEqU64"
+				case .Not_Eq: cmp_ctor = "binNeU64"
+				case .Lt:     cmp_ctor = "binLtU64"
+				case:
+					return "", Odin_Type{}, "unsupported"
+				}
+			} else {
 				return "", Odin_Type{}, "unsupported"
 			}
 			return fmt.tprintf("(.%s %s %s)", cmp_ctor, ls_s, rs_s), Odin_Type{kind = .BOOL}, ""
