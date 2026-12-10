@@ -857,6 +857,11 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	if !blk_ok {
 		return pos_err(lit.body.pos, "procedure body must be a block")
 	}
+	// Procedure-level `#no_bounds_check` is stored in `lit.tags` (and
+	// `lit.type.tags`) by the Odin parser, not in a statement's state_flags.
+	if .No_Bounds_Check in lit.state_flags || .No_Bounds_Check in lit.tags || (lit.type != nil && .No_Bounds_Check in lit.type.tags) || .No_Bounds_Check in body_blk.state_flags {
+		record_no_bounds_check_site(ctx, info.file_path, lit.pos.line)
+	}
 
 	sb := strings.builder_make()
 	if info.mut_param_name != "" {
@@ -1085,6 +1090,65 @@ heap_ptr_cast_elem :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, expr: ^ast.Expr
 }
 
 @(private)
+record_no_bounds_check_site :: proc(ctx: ^Capture_Ctx, file_path: string, line: int) {
+	site := fmt.tprintf("%s:%d", file_path, line)
+	for s in ctx.no_bounds_check_sites {
+		if s == site { return }
+	}
+	append(&ctx.no_bounds_check_sites, site)
+}
+
+@(private)
+unwrap_uintptr_call_arg :: proc(e: ^ast.Expr) -> (^ast.Expr, bool) {
+	c, is_call := ast.unparen_expr(e).derived.(^ast.Call_Expr)
+	if !is_call || len(c.args) != 1 { return nil, false }
+	id, is_id := ast.unparen_expr(c.expr).derived.(^ast.Ident)
+	if !is_id || id.name != "uintptr" { return nil, false }
+	return c.args[0], true
+}
+
+@(private)
+raw_data_slice_arg :: proc(e: ^ast.Expr) -> (^ast.Expr, bool) {
+	c, is_call := ast.unparen_expr(e).derived.(^ast.Call_Expr)
+	if !is_call || len(c.args) != 1 { return nil, false }
+	id, is_id := ast.unparen_expr(c.expr).derived.(^ast.Ident)
+	if !is_id || id.name != "raw_data" { return nil, false }
+	return c.args[0], true
+}
+
+@(private)
+is_slice_u8_or_string :: proc(t: Odin_Type) -> bool {
+	if t.kind == .STRING { return true }
+	return t.kind == .SLICE && t.elem != nil && t.elem^.kind == .U8
+}
+
+// Structural match for a read-only unaligned u64 load from a byte slice:
+// `(^u64)(rawptr(uintptr(raw_data(slice)) + uintptr(off)))`.
+@(private)
+slice_unaligned_load_parts :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, arg: ^ast.Expr) -> (^ast.Expr, ^ast.Expr, bool) {
+	elem_t, ptr_inner, cok := heap_ptr_cast_elem(ctx, pinfo, arg)
+	if !cok || elem_t.kind != .U64 { return nil, nil, false }
+	rp_call, is_call := ast.unparen_expr(ptr_inner).derived.(^ast.Call_Expr)
+	if !is_call || len(rp_call.args) != 1 { return nil, nil, false }
+	rp_id, is_id := ast.unparen_expr(rp_call.expr).derived.(^ast.Ident)
+	if !is_id || rp_id.name != "rawptr" { return nil, nil, false }
+	bin, is_bin := ast.unparen_expr(rp_call.args[0]).derived.(^ast.Binary_Expr)
+	if !is_bin || bin.op.kind != .Add { return nil, nil, false }
+	left_inner, lok := unwrap_uintptr_call_arg(bin.left)
+	right_inner, rok := unwrap_uintptr_call_arg(bin.right)
+	if !lok || !rok { return nil, nil, false }
+	if slice_expr, sok := raw_data_slice_arg(left_inner); sok {
+		if _, off_is_raw_data := raw_data_slice_arg(right_inner); off_is_raw_data { return nil, nil, false }
+		return slice_expr, right_inner, true
+	}
+	if slice_expr, sok := raw_data_slice_arg(right_inner); sok {
+		if _, off_is_raw_data := raw_data_slice_arg(left_inner); off_is_raw_data { return nil, nil, false }
+		return slice_expr, left_inner, true
+	}
+	return nil, nil, false
+}
+
+@(private)
 heap_read_fn :: proc(elem_kind: Type_Kind) -> (string, bool) {
 	#partial switch elem_kind {
 	case .U8:  return "readByte", true
@@ -1134,7 +1198,16 @@ scan_heap_expr :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, expr: ^ast.Expr, us
 			}
 		}
 		if is_intrinsics {
-			if intr_field == "unaligned_load" { uses^ = true }
+			if intr_field == "unaligned_load" {
+				// A `raw_data(slice)` load is a read-only slice load, not a SepHeap load.
+				if len(n.args) == 1 {
+					if _, _, pok := slice_unaligned_load_parts(ctx, pinfo, n.args[0]); !pok {
+						uses^ = true
+					}
+				} else {
+					uses^ = true
+				}
+			}
 			if intr_field == "unaligned_store" { uses^ = true; muts^ = true }
 			return ""
 		}
@@ -1377,7 +1450,7 @@ translate_stmt :: proc(
 		return ""
 	}
 	if .No_Bounds_Check in stmt.state_flags {
-		append(&ctx.no_bounds_check_sites, fmt.tprintf("%s:%d", pinfo.file_path, stmt.pos.line))
+		record_no_bounds_check_site(ctx, pinfo.file_path, stmt.pos.line)
 	}
 	#partial switch s in stmt.derived {
 	case ^ast.Empty_Stmt:
@@ -3037,9 +3110,16 @@ infer_expr_type :: proc(
 				if pid.name == "bits" && sel.field.name == "count_ones" {
 					return Odin_Type{kind = .U64}, true
 				}
-				if pid.name == "intrinsics" && sel.field.name == "unaligned_load" && ctx.sep_heap && len(n.args) == 1 {
-					if elem_t, _, cok := heap_ptr_cast_elem(ctx, pinfo, n.args[0]); cok {
-						return elem_t, true
+				if pid.name == "intrinsics" && sel.field.name == "unaligned_load" && len(n.args) == 1 {
+					if slice_expr, _, slice_pok := slice_unaligned_load_parts(ctx, pinfo, n.args[0]); slice_pok {
+						if slice_t, slice_sok := infer_expr_type(ctx, pinfo, locals, slice_expr); slice_sok && is_slice_u8_or_string(slice_t) {
+							return Odin_Type{kind = .U64}, true
+						}
+					}
+					if ctx.sep_heap {
+						if elem_t, _, cok := heap_ptr_cast_elem(ctx, pinfo, n.args[0]); cok {
+							return elem_t, true
+						}
 					}
 				}
 				if pid.name == "intrinsics" && sel.field.name == "saturating_add" {
@@ -3266,7 +3346,7 @@ translate_expr :: proc(
 		return "", Odin_Type{}, "nil expression"
 	}
 	if .No_Bounds_Check in expr.state_flags {
-		append(&ctx.no_bounds_check_sites, fmt.tprintf("%s:%d", pinfo.file_path, expr.pos.line))
+		record_no_bounds_check_site(ctx, pinfo.file_path, expr.pos.line)
 	}
 
 	#partial switch n in expr.derived {
@@ -3866,6 +3946,25 @@ translate_call_expr :: proc(
 			return "", Odin_Type{}, pos_err(n.pos, "unsupported indirect call")
 		}
 		if pid.name == "intrinsics" && sel.field.name == "unaligned_load" {
+			if len(n.args) == 1 {
+				if slice_expr, off_expr, slice_pok := slice_unaligned_load_parts(ctx, pinfo, n.args[0]); slice_pok {
+					if slice_t, slice_sok := infer_expr_type(ctx, pinfo, locals, slice_expr); slice_sok && is_slice_u8_or_string(slice_t) {
+						ss, st, serr := translate_expr(ctx, pinfo, locals, slice_expr, slice_t)
+						if serr != "" { return "", Odin_Type{}, serr }
+						if !is_slice_u8_or_string(st) {
+							return "", Odin_Type{}, pos_err(slice_expr.pos, "intrinsics.unaligned_load raw_data argument must be a []u8 slice or string")
+						}
+						os_, ot, oerr := translate_expr(ctx, pinfo, locals, off_expr, Odin_Type{kind = .I64})
+						if oerr != "" { return "", Odin_Type{}, oerr }
+						if ot.kind != .I64 {
+							casted, cerr := emit_scalar_cast(ot, Odin_Type{kind = .I64}, os_, off_expr.pos)
+							if cerr != "" { return "", Odin_Type{}, cerr }
+							os_ = casted
+						}
+						return fmt.tprintf("(← sliceLoadU64LE (%s) (%s))", ss, os_), Odin_Type{kind = .U64}, ""
+					}
+				}
+			}
 			if !ctx.sep_heap {
 				return "", Odin_Type{}, pos_err(n.pos, "intrinsics.unaligned_load is only supported in sep-heap mode")
 			}

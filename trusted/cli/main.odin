@@ -22,6 +22,8 @@ main :: proc() {
 		os.exit(run_verify(os.args[2:]))
 	case "audit":
 		os.exit(run_audit(os.args[2:]))
+	case "verify-all":
+		os.exit(run_verify_all(os.args[2:]))
 	case:
 		fmt.eprintfln("unknown subcommand: %s", cmd)
 		print_usage()
@@ -34,6 +36,7 @@ print_usage :: proc() {
 	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--mono=K=V,...] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --module=<Mod> --out=<file.lean>")
 	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--mono=K=V,...] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
 	fmt.eprintln("  leadin audit [--receipts=r1.json,r2.json]")
+	fmt.eprintln("  leadin verify-all [--jobs=N] [--receipts=r1.json,r2.json]")
 }
 
 parse_extra :: proc(val: string) -> (capture.Extra_Source, bool) {

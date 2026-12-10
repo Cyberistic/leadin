@@ -70,3 +70,6 @@ import TinyQueryVerified.Stage8.LikePrefixIRProof
 import TinyQueryVerified.Stage8.CopyRunCaptured
 import TinyQueryVerified.Stage8.CopyRunSpec
 import TinyQueryVerified.Stage8.CopyRunProof
+import TinyQueryVerified.Stage9.ReadBitsCaptured
+import TinyQueryVerified.Stage9.ReadBitsSpec
+import TinyQueryVerified.Stage9.ReadBitsProof

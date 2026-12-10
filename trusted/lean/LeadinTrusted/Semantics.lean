@@ -390,4 +390,28 @@ def stepLoopWindow (lo hi window step : Int64) (init : σ)
   else
     .ok (.done init)
 
+def sliceLoadU64LE (s : Array UInt8) (off : Int64) : Result UInt64 :=
+  if off.toInt < 0 then .ub "slice index negative"
+  else
+    let n := off.toInt.toNat
+    if h : n + 8 ≤ s.size then
+      let b0 := s[n]'(by omega)
+      let b1 := s[n + 1]'(by omega)
+      let b2 := s[n + 2]'(by omega)
+      let b3 := s[n + 3]'(by omega)
+      let b4 := s[n + 4]'(by omega)
+      let b5 := s[n + 5]'(by omega)
+      let b6 := s[n + 6]'(by omega)
+      let b7 := s[n + 7]'(by omega)
+      .ok (UInt64.ofNat (
+        b0.toNat +
+        b1.toNat * 256 +
+        b2.toNat * 65536 +
+        b3.toNat * 16777216 +
+        b4.toNat * 4294967296 +
+        b5.toNat * 1099511627776 +
+        b6.toNat * 281474976710656 +
+        b7.toNat * 72057594037927936))
+    else .ub "slice index out of bounds"
+
 end LeadinTrusted

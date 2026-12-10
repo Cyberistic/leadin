@@ -22,3 +22,8 @@ srcDir = "examples/tinyquery"
 [[lean_lib]]
 name = "LeadinNeg"
 srcDir = "tests/negative"
+
+[[lean_exe]]
+name = "leadin-diff"
+srcDir = "tests/differential"
+root = "LeadinDiffMain"
