@@ -195,6 +195,41 @@ def sliceGetU64 (s : Array α) (idx : UInt64) : Result α :=
   if h : idx.toNat < s.size then .ok s[idx.toNat]
   else .ub "slice index out of bounds (u64)"
 
+def sliceSet (s : Array α) (idx : Int64) (val : α) : Result (Array α) :=
+  if idx.toInt < 0 then .ub "slice index negative"
+  else
+    let n := idx.toInt.toNat
+    if h : n < s.size then .ok (s.set n val h)
+    else .ub "slice index out of bounds"
+
+def sliceSetU64 (s : Array α) (idx : UInt64) (val : α) : Result (Array α) :=
+  if h : idx.toNat < s.size then .ok (s.set idx.toNat val h)
+  else .ub "slice index out of bounds (u64)"
+
+def sliceSub (s : Array α) (lo hi : Int64) : Result (Array α) :=
+  if lo.toInt < 0 then .ub "slice low index negative"
+  else if lo.toInt > hi.toInt then .ub "slice low > high"
+  else if hi.toInt.toNat > s.size then .ub "slice high index out of bounds"
+  else .ok (s.extract lo.toInt.toNat hi.toInt.toNat)
+
+def sliceCopyLoop (dst src : Array α) (dstOff srcOff rem : Nat) : Array α :=
+  match rem with
+  | 0 => dst
+  | k + 1 =>
+    if hd : dstOff < dst.size then
+      if hs : srcOff < src.size then
+        sliceCopyLoop (dst.set dstOff src[srcOff] hd) src (dstOff + 1) (srcOff + 1) k
+      else dst
+    else dst
+
+def sliceCopyInto (dst : Array α) (lo hi : Int64) (src : Array α) : Result (Array α) :=
+  if lo.toInt < 0 then .ub "slice low index negative"
+  else if lo.toInt > hi.toInt then .ub "slice low > high"
+  else if hi.toInt.toNat > dst.size then .ub "slice high index out of bounds"
+  else
+    let n := min (hi.toInt.toNat - lo.toInt.toNat) src.size
+    .ok (sliceCopyLoop dst src lo.toInt.toNat 0 n)
+
 def fixedGet {n : Nat} (a : Vector α n) (idx : UInt64) : Result α :=
   if h : idx.toNat < n then .ok a[idx.toNat]
   else .ub "fixed array index out of bounds (u64)"

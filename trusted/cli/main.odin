@@ -250,6 +250,40 @@ run_verify :: proc(args: []string) -> int {
 	odin_ver := run_version_cmd([]string{"odin", "version"})
 	lean_ver := read_trimmed_file("lean-toolchain")
 
+	proof_file, pok := module_to_lean_path(proof_mod)
+	if !pok {
+		fmt.eprintfln("VERIFY FAILED: cannot map proof module '%s' to a Lean file", proof_mod)
+		return 1
+	}
+	proof_sha256, pserr := sha256_file(proof_file)
+	if pserr != "" {
+		fmt.eprintfln("VERIFY FAILED: %s", pserr)
+		return 1
+	}
+
+	spec_sb := strings.builder_make()
+	strings.write_byte(&spec_sb, '[')
+	for sm, i in spec_mods {
+		sp_path, sok := module_to_lean_path(sm)
+		if !sok {
+			fmt.eprintfln("VERIFY FAILED: cannot map spec module '%s' to a Lean file", sm)
+			return 1
+		}
+		sp_sha, sserr := sha256_file(sp_path)
+		if sserr != "" {
+			fmt.eprintfln("VERIFY FAILED: %s", sserr)
+			return 1
+		}
+		if i > 0 { strings.write_byte(&spec_sb, ',') }
+		strings.write_string(&spec_sb, "{\"path\": \"")
+		strings.write_string(&spec_sb, json_escape(sp_path))
+		strings.write_string(&spec_sb, "\", \"sha256\": \"")
+		strings.write_string(&spec_sb, sp_sha)
+		strings.write_string(&spec_sb, "\"}")
+	}
+	strings.write_byte(&spec_sb, ']')
+	spec_files_json := strings.to_string(spec_sb)
+
 	receipt := build_receipt_json(
 		source_path,
 		res,
@@ -257,6 +291,9 @@ run_verify :: proc(args: []string) -> int {
 		captured_out,
 		captured_sha256,
 		proof_mod,
+		proof_file,
+		proof_sha256,
+		spec_files_json,
 		tcb_sha256,
 		tcb_files_json,
 		odin_ver,
@@ -380,6 +417,9 @@ build_receipt_json :: proc(
 	captured_out: string,
 	captured_sha256: string,
 	proof_mod: string,
+	proof_file: string,
+	proof_sha256: string,
+	spec_files_json: string,
 	tcb_sha256: string,
 	tcb_files_json: string,
 	odin_ver: string,
@@ -409,6 +449,9 @@ build_receipt_json :: proc(
 	fmt.sbprintf(&sb, "  \"captured_procs\": %s,\n", json_string_array(res.captured_procs))
 	fmt.sbprintf(&sb, "  \"no_bounds_check_sites\": %s,\n", json_string_array(res.no_bounds_check_sites))
 	fmt.sbprintf(&sb, "  \"proof_module\": \"%s\",\n", json_escape(proof_mod))
+	fmt.sbprintf(&sb, "  \"proof_file\": \"%s\",\n", json_escape(proof_file))
+	fmt.sbprintf(&sb, "  \"proof_sha256\": \"%s\",\n", proof_sha256)
+	fmt.sbprintf(&sb, "  \"spec_files\": %s,\n", spec_files_json)
 	fmt.sbprintf(&sb, "  \"tcb_sha256\": \"%s\",\n", tcb_sha256)
 	fmt.sbprintf(&sb, "  \"tcb_files\": %s,\n", tcb_files_json)
 	fmt.sbprintf(&sb, "  \"odin_version\": \"%s\",\n", json_escape(odin_ver))

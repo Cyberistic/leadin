@@ -289,7 +289,6 @@ audit_tcb_boundaries :: proc() -> string {
 	return ""
 }
 
-@(private)
 sha256_file :: proc(path: string) -> (string, string) {
 	data, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
@@ -364,6 +363,42 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (int, string) {
 		}
 	}
 
+	proof_file, proof_fok := root["proof_file"].(json.String)
+	proof_sha, pfsha_ok := root["proof_sha256"].(json.String)
+	if !proof_fok || !pfsha_ok {
+		return 0, fmt.tprintf("receipt '%s': missing proof_file or proof_sha256", path)
+	}
+	live_proof_sha, lperr := sha256_file(proof_file)
+	if lperr != "" {
+		return 0, fmt.tprintf("receipt '%s': %s", path, lperr)
+	}
+	if live_proof_sha != proof_sha {
+		return 0, fmt.tprintf("receipt '%s': proof_file '%s' hash mismatch (%s != live %s)", path, proof_file, proof_sha, live_proof_sha)
+	}
+
+	spec_files, spf_ok := root["spec_files"].(json.Array)
+	if !spf_ok {
+		return 0, fmt.tprintf("receipt '%s': missing spec_files array", path)
+	}
+	for sf_val in spec_files {
+		sf_obj, sfo_ok := sf_val.(json.Object)
+		if !sfo_ok {
+			return 0, fmt.tprintf("receipt '%s': invalid spec_file entry", path)
+		}
+		sfp, sfp_ok := sf_obj["path"].(json.String)
+		sfsha, sfsha_ok := sf_obj["sha256"].(json.String)
+		if !sfp_ok || !sfsha_ok {
+			return 0, fmt.tprintf("receipt '%s': spec_file entry missing path or sha256", path)
+		}
+		live_sf_sha, lsferr := sha256_file(sfp)
+		if lsferr != "" {
+			return 0, fmt.tprintf("receipt '%s': %s", path, lsferr)
+		}
+		if live_sf_sha != sfsha {
+			return 0, fmt.tprintf("receipt '%s': spec_file '%s' hash mismatch (%s != live %s)", path, sfp, sfsha, live_sf_sha)
+		}
+	}
+
 	audit_obj, aok := root["audit"].(json.Object)
 	if !aok {
 		return 0, fmt.tprintf("receipt '%s': missing audit object", path)
@@ -394,6 +429,35 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (int, string) {
 			if ax_name != "propext" && ax_name != "Classical.choice" && ax_name != "Quot.sound" {
 				return 0, fmt.tprintf("receipt '%s': theorem '%s' uses disallowed axiom '%s'", path, t_name, ax_name)
 			}
+		}
+	}
+
+	audit_proof_mod, apm_ok := audit_obj["proof_module"].(json.String)
+	if !apm_ok {
+		return 0, fmt.tprintf("receipt '%s': missing audit.proof_module", path)
+	}
+	expected_proof_file, epf_ok := module_to_lean_path(audit_proof_mod)
+	if !epf_ok || expected_proof_file != proof_file {
+		return 0, fmt.tprintf("receipt '%s': proof_file '%s' does not match audit.proof_module '%s'", path, proof_file, audit_proof_mod)
+	}
+
+	audit_spec_mods, asm_ok := audit_obj["spec_modules"].(json.Array)
+	if !asm_ok {
+		return 0, fmt.tprintf("receipt '%s': missing audit.spec_modules array", path)
+	}
+	if len(audit_spec_mods) != len(spec_files) {
+		return 0, fmt.tprintf("receipt '%s': audit.spec_modules length (%d) != spec_files length (%d)", path, len(audit_spec_mods), len(spec_files))
+	}
+	for sm_val, idx in audit_spec_mods {
+		sm_name, sm_ok := sm_val.(json.String)
+		if !sm_ok {
+			return 0, fmt.tprintf("receipt '%s': invalid audit.spec_modules entry", path)
+		}
+		exp_sf, esf_ok := module_to_lean_path(sm_name)
+		sf_obj, _ := spec_files[idx].(json.Object)
+		sfp, _ := sf_obj["path"].(json.String)
+		if !esf_ok || exp_sf != sfp {
+			return 0, fmt.tprintf("receipt '%s': spec_files[%d] '%s' does not match audit.spec_modules '%s'", path, idx, sfp, sm_name)
 		}
 	}
 	return len(thms), ""

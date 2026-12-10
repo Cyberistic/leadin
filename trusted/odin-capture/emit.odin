@@ -4,6 +4,15 @@ import "core:fmt"
 import "core:strings"
 
 @(private)
+lean_ident :: proc(name: string) -> string {
+	switch name {
+	case "prefix", "infix", "postfix", "match", "with", "where", "in", "do", "let", "fun", "def", "theorem", "return", "if", "then", "else", "for", "by", "from", "have", "show", "end", "open", "class", "instance", "structure", "inductive", "namespace", "section", "variable", "universe", "import", "export", "private", "protected", "partial", "unsafe", "noncomputable", "abbrev", "opaque", "axiom", "Prop", "Sort", "Type":
+		return fmt.tprintf("%s_", name)
+	}
+	return name
+}
+
+@(private)
 lean_type_name :: proc(t: Odin_Type) -> string {
 	switch t.kind {
 	case .INVALID: return "Unit"
@@ -108,7 +117,7 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 	for sinfo in ctx.ordered_structs {
 		fmt.sbprintf(&sb, "structure %s where\n", sinfo.lean_name)
 		for fld in sinfo.fields {
-			fmt.sbprintf(&sb, "  %s : %s := %s\n", fld.name, lean_type_name(fld.type), zero_value_lean(fld.type))
+			fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
 		}
 		if sinfo.has_f64 {
 			strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
@@ -130,7 +139,7 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 			strings.write_string(&sb, " (fuel : Nat)")
 		}
 		for prm in pinfo.params {
-			fmt.sbprintf(&sb, " (%s : %s)", prm.name, lean_type_name(prm.type))
+			fmt.sbprintf(&sb, " (%s : %s)", lean_ident(prm.name), lean_type_name(prm.type))
 		}
 		fmt.sbprintf(&sb, " : Result %s := do\n", lean_type_name(pinfo.ret_type))
 		strings.write_string(&sb, pinfo.body_lean)

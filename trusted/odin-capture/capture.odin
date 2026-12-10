@@ -165,11 +165,12 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 			case ^ast.Proc_Lit:
 				info := new(Proc_Info)
 				info^ = Proc_Info{
-					pkg       = src.pkg_alias,
-					odin_name = ident.name,
-					lean_name = lean_name,
-					file_path = src.path,
-					lit       = v,
+					pkg            = src.pkg_alias,
+					odin_name      = ident.name,
+					lean_name      = lean_name,
+					file_path      = src.path,
+					mut_param_idx  = -1,
+					lit            = v,
 				}
 				ctx.procs[key] = info
 
@@ -491,6 +492,7 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	locals := make(map[string]Local_Info)
 	mut_ptr_count := 0
 	mut_ptr_name := ""
+	mut_ptr_idx := -1
 	mut_ptr_type := Odin_Type{}
 	for fld in lit.type.params.list {
 		if fld.default_value != nil {
@@ -507,26 +509,53 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 			if pt.kind == .PTR {
 				mut_ptr_count += 1
 				mut_ptr_name = id.name
+				mut_ptr_idx = len(params) - 1
 				mut_ptr_type = pt
 			}
 			locals[id.name] = Local_Info{type = pt, is_mut = false}
 		}
 	}
-	if mut_ptr_count > 1 {
-		return pos_err(lit.pos, "multiple mutable pointer parameters are unsupported (aliasing fail-closed)")
-	}
 	info.params = params[:]
 
+	mutated_slices := scan_mutated_slice_params(lit.body, params[:])
+	mut_count := mut_ptr_count + len(mutated_slices)
+	if mut_count > 1 {
+		return pos_err(lit.pos, "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)")
+	}
+	mut_param_name := ""
+	mut_param_idx := -1
+	mut_param_type := Odin_Type{}
+	if mut_count == 1 {
+		if mut_ptr_count == 1 {
+			mut_param_name = mut_ptr_name
+			mut_param_idx = mut_ptr_idx
+			mut_param_type = mut_ptr_type
+		} else {
+			for prm, pi in params {
+				if prm.name == mutated_slices[0] {
+					mut_param_name = prm.name
+					mut_param_idx = pi
+					mut_param_type = prm.type
+					break
+				}
+			}
+		}
+	}
+
 	is_void := lit.type.results == nil || len(lit.type.results.list) == 0
+	info.is_void = is_void
+	info.mut_param_name = mut_param_name
+	info.mut_param_idx = mut_param_idx
+	info.mut_param_type = mut_param_type
 	named_ret_names: [dynamic]string
 	named_ret_types: [dynamic]Odin_Type
 	if is_void {
-		if mut_ptr_count != 1 {
+		if mut_count != 1 {
 			return pos_err(lit.pos, "procedure '%s' must have an explicit return type", info.odin_name)
 		}
-		info.void_mut_ptr_param = mut_ptr_name
-		info.ret_type = mut_ptr_type
-		locals[mut_ptr_name] = Local_Info{type = mut_ptr_type, is_mut = true}
+		info.orig_ret_type = Odin_Type{}
+		info.ret_type = mut_param_type
+		locals[mut_param_name] = Local_Info{type = mut_param_type, is_mut = true}
 	} else {
 		ret_elems: [dynamic]Odin_Type
 		for rfld in lit.type.results.list {
@@ -539,15 +568,28 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 					id, id_ok := nm.derived.(^ast.Ident)
 					if !id_ok { return pos_err(nm.pos, "unsupported return name") }
 					append(&ret_elems, rt)
-					append(&named_ret_names, id.name)
-					append(&named_ret_types, rt)
+					if id.name != "_" {
+						append(&named_ret_names, id.name)
+						append(&named_ret_types, rt)
+					}
 				}
 			}
 		}
+		orig_ret_type := Odin_Type{}
 		if len(ret_elems) == 1 {
-			info.ret_type = ret_elems[0]
+			orig_ret_type = ret_elems[0]
 		} else {
-			info.ret_type = Odin_Type{kind = .TUPLE, elems = ret_elems[:]}
+			orig_ret_type = Odin_Type{kind = .TUPLE, elems = ret_elems[:]}
+		}
+		info.orig_ret_type = orig_ret_type
+		if mut_count == 1 {
+			locals[mut_param_name] = Local_Info{type = mut_param_type, is_mut = true}
+			elems := make([]Odin_Type, 2)
+			elems[0] = orig_ret_type
+			elems[1] = mut_param_type
+			info.ret_type = Odin_Type{kind = .TUPLE, elems = elems}
+		} else {
+			info.ret_type = orig_ret_type
 		}
 	}
 	info.named_ret_names = named_ret_names[:]
@@ -559,21 +601,21 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	}
 
 	sb := strings.builder_make()
-	if info.void_mut_ptr_param != "" {
+	if info.mut_param_name != "" {
 		write_indent(&sb, 2)
-		fmt.sbprintf(&sb, "let mut %s : %s := %s\n", info.void_mut_ptr_param, lean_type_name(mut_ptr_type), info.void_mut_ptr_param)
+		fmt.sbprintf(&sb, "let mut %s : %s := %s\n", lean_ident(info.mut_param_name), lean_type_name(info.mut_param_type), lean_ident(info.mut_param_name))
 	}
 	for i in 0 ..< len(info.named_ret_names) {
 		rname := info.named_ret_names[i]
 		rtype := info.named_ret_types[i]
 		write_indent(&sb, 2)
-		fmt.sbprintf(&sb, "let mut %s : %s := %s\n", rname, lean_type_name(rtype), zero_value_lean(rtype))
+		fmt.sbprintf(&sb, "let mut %s : %s := %s\n", lean_ident(rname), lean_type_name(rtype), zero_value_lean(rtype))
 		locals[rname] = Local_Info{type = rtype, is_mut = true}
 	}
 	if serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb); serr != "" {
 		return serr
 	}
-	if info.void_mut_ptr_param != "" {
+	if info.is_void && info.mut_param_name != "" {
 		needs_trailing_ret := true
 		if len(body_blk.stmts) > 0 {
 			if _, is_ret := body_blk.stmts[len(body_blk.stmts)-1].derived.(^ast.Return_Stmt); is_ret {
@@ -582,7 +624,7 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		}
 		if needs_trailing_ret {
 			write_indent(&sb, 2)
-			fmt.sbprintf(&sb, "return %s\n", info.void_mut_ptr_param)
+			fmt.sbprintf(&sb, "return %s\n", lean_ident(info.mut_param_name))
 		}
 	}
 	info.body_lean = strings.to_string(sb)
@@ -591,6 +633,82 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	ctx.visited_procs[key] = true
 	append(&ctx.ordered_procs, info)
 	return ""
+}
+
+@(private)
+is_slice_param :: proc(params: []Proc_Param, name: string) -> bool {
+	for prm in params {
+		if prm.name == name && prm.type.kind == .SLICE { return true }
+	}
+	return false
+}
+
+@(private)
+copy_dst_root_name :: proc(expr: ^ast.Expr) -> (string, bool) {
+	e := ast.unparen_expr(expr)
+	if sl, ok := e.derived.(^ast.Slice_Expr); ok {
+		e = ast.unparen_expr(sl.expr)
+	}
+	if id, ok := e.derived.(^ast.Ident); ok {
+		return id.name, true
+	}
+	return "", false
+}
+
+@(private)
+append_mutated_slice :: proc(mutated: ^[dynamic]string, name: string) {
+	for m in mutated^ {
+		if m == name { return }
+	}
+	append(mutated, name)
+}
+
+@(private)
+scan_stmt_mutated :: proc(stmt: ^ast.Stmt, params: []Proc_Param, mutated: ^[dynamic]string) {
+	if stmt == nil { return }
+	#partial switch s in stmt.derived {
+	case ^ast.Block_Stmt:
+		for st in s.stmts { scan_stmt_mutated(st, params, mutated) }
+	case ^ast.If_Stmt:
+		scan_stmt_mutated(s.init, params, mutated)
+		scan_stmt_mutated(s.body, params, mutated)
+		scan_stmt_mutated(s.else_stmt, params, mutated)
+	case ^ast.Switch_Stmt:
+		scan_stmt_mutated(s.init, params, mutated)
+		scan_stmt_mutated(s.body, params, mutated)
+	case ^ast.Case_Clause:
+		for st in s.body { scan_stmt_mutated(st, params, mutated) }
+	case ^ast.For_Stmt:
+		scan_stmt_mutated(s.init, params, mutated)
+		scan_stmt_mutated(s.body, params, mutated)
+		scan_stmt_mutated(s.post, params, mutated)
+	case ^ast.Range_Stmt:
+		scan_stmt_mutated(s.init, params, mutated)
+		scan_stmt_mutated(s.body, params, mutated)
+	case ^ast.Expr_Stmt:
+		e := ast.unparen_expr(s.expr)
+		if call, ok := e.derived.(^ast.Call_Expr); ok && len(call.args) >= 1 {
+			ce := ast.unparen_expr(call.expr)
+			if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "copy" {
+				if root_name, rok := copy_dst_root_name(call.args[0]); rok && is_slice_param(params, root_name) {
+					append_mutated_slice(mutated, root_name)
+				}
+			}
+		}
+	case ^ast.Assign_Stmt:
+		for lhs in s.lhs {
+			if root_name, _, ok := unwrap_place(lhs); ok && is_slice_param(params, root_name) {
+				append_mutated_slice(mutated, root_name)
+			}
+		}
+	}
+}
+
+@(private)
+scan_mutated_slice_params :: proc(body: ^ast.Stmt, params: []Proc_Param) -> []string {
+	mutated: [dynamic]string
+	scan_stmt_mutated(body, params, &mutated)
+	return mutated[:]
 }
 
 @(private)
@@ -630,8 +748,12 @@ sorted_mut_vars :: proc(locals: ^map[string]Local_Info) -> []string {
 @(private)
 tuple_of_vars :: proc(vars: []string) -> string {
 	if len(vars) == 0 { return "()" }
-	if len(vars) == 1 { return vars[0] }
-	return fmt.tprintf("(%s)", strings.join(vars, ", "))
+	mapped := make([]string, len(vars))
+	for v, i in vars {
+		mapped[i] = lean_ident(v)
+	}
+	if len(vars) == 1 { return mapped[0] }
+	return fmt.tprintf("(%s)", strings.join(mapped, ", "))
 }
 
 @(private)
@@ -661,17 +783,17 @@ emit_unpack_state :: proc(sb: ^strings.Builder, indent: int, st_name: string, lo
 		write_indent(sb, indent)
 		switch mode {
 		case .AS_LET_MUT:
-			fmt.sbprintf(sb, "let mut %s : %s := %s\n", v, lean_type_name(locals[v].type), st_name)
+			fmt.sbprintf(sb, "let mut %s : %s := %s\n", lean_ident(v), lean_type_name(locals[v].type), st_name)
 		case .AS_LET:
-			fmt.sbprintf(sb, "let %s : %s := %s\n", v, lean_type_name(locals[v].type), st_name)
+			fmt.sbprintf(sb, "let %s : %s := %s\n", lean_ident(v), lean_type_name(locals[v].type), st_name)
 		case .AS_ASSIGN:
-			fmt.sbprintf(sb, "%s := %s\n", v, st_name)
+			fmt.sbprintf(sb, "%s := %s\n", lean_ident(v), st_name)
 		}
 		return
 	}
 	tmp_names := make([]string, len(vars))
 	for v, i in vars {
-		tmp_names[i] = fmt.tprintf("%s_%s", st_name, v)
+		tmp_names[i] = fmt.tprintf("%s_%s", st_name, lean_ident(v))
 	}
 	write_indent(sb, indent)
 	fmt.sbprintf(sb, "let (%s) := %s\n", strings.join(tmp_names, ", "), st_name)
@@ -679,11 +801,11 @@ emit_unpack_state :: proc(sb: ^strings.Builder, indent: int, st_name: string, lo
 		write_indent(sb, indent)
 		switch mode {
 		case .AS_LET_MUT:
-			fmt.sbprintf(sb, "let mut %s : %s := %s\n", v, lean_type_name(locals[v].type), tmp_names[i])
+			fmt.sbprintf(sb, "let mut %s : %s := %s\n", lean_ident(v), lean_type_name(locals[v].type), tmp_names[i])
 		case .AS_LET:
-			fmt.sbprintf(sb, "let %s : %s := %s\n", v, lean_type_name(locals[v].type), tmp_names[i])
+			fmt.sbprintf(sb, "let %s : %s := %s\n", lean_ident(v), lean_type_name(locals[v].type), tmp_names[i])
 		case .AS_ASSIGN:
-			fmt.sbprintf(sb, "%s := %s\n", v, tmp_names[i])
+			fmt.sbprintf(sb, "%s := %s\n", lean_ident(v), tmp_names[i])
 		}
 	}
 }
@@ -734,28 +856,37 @@ translate_stmt :: proc(
 	case ^ast.Return_Stmt:
 		ret_val := ""
 		if len(s.results) == 0 {
-			if pinfo.void_mut_ptr_param != "" {
-				ret_val = pinfo.void_mut_ptr_param
+			if pinfo.is_void && pinfo.mut_param_name != "" {
+				ret_val = lean_ident(pinfo.mut_param_name)
 			} else if len(pinfo.named_ret_names) > 0 {
 				ret_val = tuple_of_vars(pinfo.named_ret_names)
+				if !pinfo.is_void && pinfo.mut_param_name != "" {
+					ret_val = fmt.tprintf("(%s, %s)", ret_val, lean_ident(pinfo.mut_param_name))
+				}
 			} else {
 				return pos_err(stmt.pos, "bare return requires named return values")
 			}
 		} else if len(s.results) == 1 {
-			expr_lean, _, err := translate_expr(ctx, pinfo, locals, s.results[0], pinfo.ret_type)
+			expr_lean, _, err := translate_expr(ctx, pinfo, locals, s.results[0], pinfo.orig_ret_type)
 			if err != "" { return err }
 			ret_val = expr_lean
+			if !pinfo.is_void && pinfo.mut_param_name != "" {
+				ret_val = fmt.tprintf("(%s, %s)", ret_val, lean_ident(pinfo.mut_param_name))
+			}
 		} else {
-			if pinfo.ret_type.kind != .TUPLE || len(pinfo.ret_type.elems) != len(s.results) {
+			if pinfo.orig_ret_type.kind != .TUPLE || len(pinfo.orig_ret_type.elems) != len(s.results) {
 				return pos_err(stmt.pos, "return value count mismatch")
 			}
 			parts := make([]string, len(s.results))
 			for r, i in s.results {
-				el, _, err := translate_expr(ctx, pinfo, locals, r, pinfo.ret_type.elems[i])
+				el, _, err := translate_expr(ctx, pinfo, locals, r, pinfo.orig_ret_type.elems[i])
 				if err != "" { return err }
 				parts[i] = el
 			}
 			ret_val = fmt.tprintf("(%s)", strings.join(parts, ", "))
+			if !pinfo.is_void && pinfo.mut_param_name != "" {
+				ret_val = fmt.tprintf("(%s, %s)", ret_val, lean_ident(pinfo.mut_param_name))
+			}
 		}
 		write_indent(sb, indent)
 		if loop_depth > 0 {
@@ -820,6 +951,9 @@ translate_stmt :: proc(
 
 	case ^ast.Assign_Stmt:
 		return translate_assign_stmt(ctx, pinfo, locals, s, indent, sb)
+
+	case ^ast.Expr_Stmt:
+		return translate_expr_stmt(ctx, pinfo, locals, s, indent, sb)
 	}
 	return pos_err(stmt.pos, "unsupported statement %T", stmt.derived)
 }
@@ -994,7 +1128,7 @@ translate_range_stmt :: proc(
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "match ← %s (%s) (%s) %s\n", fn_name, lo_s, hi_s, st_init)
 		write_indent(sb, indent + 2)
-		fmt.sbprintf(sb, "(fun (%s : %s) (%s : %s) => do\n", idx_name, lean_type_name(range_t), body_st, st_type)
+		fmt.sbprintf(sb, "(fun (%s : %s) (%s : %s) => do\n", lean_ident(idx_name), lean_type_name(range_t), body_st, st_type)
 		strings.write_string(sb, strings.to_string(body_sb))
 		write_indent(sb, indent + 2)
 		strings.write_string(sb, ") with\n")
@@ -1045,12 +1179,224 @@ translate_range_stmt :: proc(
 	write_indent(sb, indent)
 	fmt.sbprintf(sb, "match ← sliceLoop (%s) %s\n", sl_s, st_init)
 	write_indent(sb, indent + 2)
-	fmt.sbprintf(sb, "(fun (%s : %s) (%s : I64) (%s : %s) => do\n", elem_name, lean_type_name(elem_t), idx_name, body_st, st_type)
+	fmt.sbprintf(sb, "(fun (%s : %s) (%s : I64) (%s : %s) => do\n", lean_ident(elem_name), lean_type_name(elem_t), lean_ident(idx_name), body_st, st_type)
 	strings.write_string(sb, strings.to_string(body_sb))
 	write_indent(sb, indent + 2)
 	strings.write_string(sb, ") with\n")
 	emit_loop_match_tail(ctx, sb, indent, loop_depth, &range_locals, mut_vars)
 	return ""
+}
+
+@(private)
+try_resolve_mut_user_call :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	expr: ^ast.Expr,
+) -> (callee: ^Proc_Info, call: ^ast.Call_Expr, ok: bool, err: string) {
+	e := ast.unparen_expr(expr)
+	call_expr, is_call := e.derived.(^ast.Call_Expr)
+	if !is_call { return nil, nil, false, "" }
+	call = call_expr
+	ce := ast.unparen_expr(call.expr)
+	key := Sym_Key{}
+	found := false
+	if id, id_ok := ce.derived.(^ast.Ident); id_ok {
+		key = canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+		_, found = ctx.procs[key]
+	} else if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok {
+		pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+		if !pok { return nil, call, false, "" }
+		tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+		key = canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+		_, found = ctx.procs[key]
+	}
+	if !found { return nil, call, false, "" }
+	if rerr := resolve_proc(ctx, key); rerr != "" { return nil, call, false, rerr }
+	target := ctx.procs[key]
+	if target.mut_param_name == "" { return nil, call, false, "" }
+	return target, call, true, ""
+}
+
+@(private)
+build_user_call_str :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	callee: ^Proc_Info,
+	args: []^ast.Expr,
+	pos: tokenizer.Pos,
+) -> (string, string) {
+	if len(args) != len(callee.params) {
+		return "", pos_err(pos, "wrong argument count in call to '%s'", callee.odin_name)
+	}
+	arg_strs := make([]string, len(args))
+	for arg, i in args {
+		as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[i].type)
+		if aerr != "" { return "", aerr }
+		arg_strs[i] = fmt.tprintf("(%s)", as)
+	}
+	if callee.needs_fuel {
+		pinfo.needs_fuel = true
+		if len(arg_strs) > 0 {
+			return fmt.tprintf("(← %s fuel %s)", callee.lean_name, strings.join(arg_strs, " ")), ""
+		}
+		return fmt.tprintf("(← %s fuel)", callee.lean_name), ""
+	}
+	joined := strings.join(arg_strs, " ")
+	if joined != "" {
+		return fmt.tprintf("(← %s %s)", callee.lean_name, joined), ""
+	}
+	return fmt.tprintf("(← %s)", callee.lean_name), ""
+}
+
+@(private)
+emit_mut_user_call :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	callee: ^Proc_Info,
+	call: ^ast.Call_Expr,
+	indent: int,
+	sb: ^strings.Builder,
+	tmp_prefix: string,
+) -> (string, string) {
+	if callee.mut_param_idx < 0 || callee.mut_param_idx >= len(call.args) {
+		return "", pos_err(call.pos, "mutating procedure '%s' argument must be a mutable local variable", callee.odin_name)
+	}
+	arg_expr := call.args[callee.mut_param_idx]
+	arg_id, id_ok := ast.unparen_expr(arg_expr).derived.(^ast.Ident)
+	if !id_ok {
+		return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+	}
+	li, lok := locals[arg_id.name]
+	if !lok || !li.is_mut {
+		return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+	}
+	call_lean, cerr := build_user_call_str(ctx, pinfo, locals, callee, call.args, call.pos)
+	if cerr != "" { return "", cerr }
+	tmp := next_tmp(ctx, tmp_prefix)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s := %s\n", tmp, call_lean)
+	write_indent(sb, indent)
+	if callee.is_void {
+		fmt.sbprintf(sb, "%s := %s\n", lean_ident(arg_id.name), tmp)
+	} else {
+		fmt.sbprintf(sb, "%s := %s.2\n", lean_ident(arg_id.name), tmp)
+	}
+	return tmp, ""
+}
+
+@(private)
+translate_copy_call :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	call: ^ast.Call_Expr,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if len(call.args) != 2 {
+		return pos_err(call.pos, "copy() expects 2 arguments")
+	}
+	dst_expr := call.args[0]
+	src_expr := call.args[1]
+	dst_un := ast.unparen_expr(dst_expr)
+	buf_name := ""
+	lo := ""
+	hi := ""
+	dst_slice_t := Odin_Type{}
+	if id, is_id := dst_un.derived.(^ast.Ident); is_id {
+		buf_name = id.name
+		li, lok := locals[buf_name]
+		if !lok || !li.is_mut || li.type.kind != .SLICE {
+			return pos_err(dst_expr.pos, "copy() destination must be a mutable slice local")
+		}
+		dst_slice_t = li.type
+		lo = "(0 : I64)"
+		hi = fmt.tprintf("(← sliceLen (%s))", lean_ident(buf_name))
+	} else if sl, is_slice := dst_un.derived.(^ast.Slice_Expr); is_slice {
+		if sl.interval.kind != .Colon {
+			return pos_err(dst_expr.pos, "copy() destination slice interval is unsupported")
+		}
+		base_id, base_ok := ast.unparen_expr(sl.expr).derived.(^ast.Ident)
+		if !base_ok {
+			return pos_err(dst_expr.pos, "copy() destination must be a mutable slice local")
+		}
+		buf_name = base_id.name
+		li, lok := locals[buf_name]
+		if !lok || !li.is_mut || li.type.kind != .SLICE {
+			return pos_err(dst_expr.pos, "copy() destination must be a mutable slice local")
+		}
+		dst_slice_t = li.type
+		if sl.low == nil {
+			lo = "(0 : I64)"
+		} else {
+			ls, _, lerr := translate_expr(ctx, pinfo, locals, sl.low, Odin_Type{kind = .I64})
+			if lerr != "" { return lerr }
+			lo = ls
+		}
+		if sl.high == nil {
+			hi = fmt.tprintf("(← sliceLen (%s))", lean_ident(buf_name))
+		} else {
+			hs, _, herr := translate_expr(ctx, pinfo, locals, sl.high, Odin_Type{kind = .I64})
+			if herr != "" { return herr }
+			hi = hs
+		}
+	} else {
+		return pos_err(dst_expr.pos, "copy() destination must be a mutable slice local")
+	}
+	if dst_slice_t.elem == nil {
+		return pos_err(dst_expr.pos, "copy() destination must be a mutable slice local")
+	}
+	inferred, iok := infer_expr_type(ctx, pinfo, locals, src_expr)
+	if !iok {
+		return pos_err(src_expr.pos, "cannot infer copy() source type")
+	}
+	src_ok := false
+	if inferred.kind == .SLICE && inferred.elem != nil && types_equal(dst_slice_t.elem^, inferred.elem^) {
+		src_ok = true
+	} else if inferred.kind == .STRING && dst_slice_t.elem^.kind == .U8 {
+		src_ok = true
+	}
+	if !src_ok {
+		return pos_err(src_expr.pos, "copy() source type mismatch")
+	}
+	src_lean, _, serr := translate_expr(ctx, pinfo, locals, src_expr, inferred)
+	if serr != "" { return serr }
+	tmp := next_tmp(ctx, "copy")
+	buf_lean := lean_ident(buf_name)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s : %s := (← sliceCopyInto (%s) (%s) (%s) (%s))\n", tmp, lean_type_name(dst_slice_t), buf_lean, lo, hi, src_lean)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "%s := %s\n", buf_lean, tmp)
+	return ""
+}
+
+@(private)
+translate_expr_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	es: ^ast.Expr_Stmt,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	e := ast.unparen_expr(es.expr)
+	call, is_call := e.derived.(^ast.Call_Expr)
+	if !is_call {
+		return pos_err(es.pos, "unsupported expression statement (only copy() and void mutating procedure calls are supported)")
+	}
+	ce := ast.unparen_expr(call.expr)
+	if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "copy" {
+		return translate_copy_call(ctx, pinfo, locals, call, indent, sb)
+	}
+	callee, mcall, is_mut, merr := try_resolve_mut_user_call(ctx, pinfo, es.expr)
+	if merr != "" { return merr }
+	if is_mut && callee.is_void && callee.mut_param_name != "" {
+		_, uerr := emit_mut_user_call(ctx, pinfo, locals, callee, mcall, indent, sb, "mupd")
+		return uerr
+	}
+	return pos_err(es.pos, "unsupported expression statement call (only copy() and void mutating procedure calls are supported)")
 }
 
 @(private)
@@ -1081,7 +1427,7 @@ translate_local_decl :: proc(
 			id, id_ok := nm.derived.(^ast.Ident)
 			if !id_ok { return pos_err(nm.pos, "unsupported variable name") }
 			write_indent(sb, indent)
-			fmt.sbprintf(sb, "let mut %s : %s := %s\n", id.name, lean_type_name(explicit_t), zero_value_lean(explicit_t))
+			fmt.sbprintf(sb, "let mut %s : %s := %s\n", lean_ident(id.name), lean_type_name(explicit_t), zero_value_lean(explicit_t))
 			locals[id.name] = Local_Info{type = explicit_t, is_mut = true}
 		}
 		return ""
@@ -1089,8 +1435,21 @@ translate_local_decl :: proc(
 
 	// Multi-return destructuring: `res, over := intrinsics.overflow_mul(a, b)`
 	if len(vd.names) > 1 && len(vd.values) == 1 {
-		rhs_lean, rhs_t, rerr := translate_expr(ctx, pinfo, locals, vd.values[0], Odin_Type{})
-		if rerr != "" { return rerr }
+		rhs_lean := ""
+		rhs_t := Odin_Type{}
+		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[0])
+		if merr != "" { return merr }
+		if mis_mut && !mcallee.is_void && mcallee.mut_param_name != "" {
+			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall")
+			if uerr != "" { return uerr }
+			rhs_lean = fmt.tprintf("%s.1", mut_tmp)
+			rhs_t = mcallee.orig_ret_type
+		} else {
+			rl, rt, rerr := translate_expr(ctx, pinfo, locals, vd.values[0], Odin_Type{})
+			if rerr != "" { return rerr }
+			rhs_lean = rl
+			rhs_t = rt
+		}
 		if rhs_t.kind != .TUPLE || len(rhs_t.elems) != len(vd.names) {
 			return pos_err(vd.pos, "multi-value declaration arity mismatch")
 		}
@@ -1107,7 +1466,7 @@ translate_local_decl :: proc(
 					return pos_err(vd.pos, "multi-return > 2 values is unsupported")
 				}
 				write_indent(sb, indent)
-				fmt.sbprintf(sb, "let mut %s : %s := %s\n", id.name, lean_type_name(et), proj)
+				fmt.sbprintf(sb, "let mut %s : %s := %s\n", lean_ident(id.name), lean_type_name(et), proj)
 				locals[id.name] = Local_Info{type = et, is_mut = true}
 			}
 		}
@@ -1121,14 +1480,27 @@ translate_local_decl :: proc(
 	tmps := make([]string, len(vd.names))
 	types := make([]Odin_Type, len(vd.names))
 	for i in 0 ..< len(vd.names) {
-		expected := explicit_t
-		if expected.kind == .INVALID {
-			if inferred, ok := infer_expr_type(ctx, pinfo, locals, vd.values[i]); ok {
-				expected = inferred
+		rhs_lean := ""
+		rhs_t := Odin_Type{}
+		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[i])
+		if merr != "" { return merr }
+		if mis_mut && !mcallee.is_void && mcallee.mut_param_name != "" {
+			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall")
+			if uerr != "" { return uerr }
+			rhs_lean = fmt.tprintf("%s.1", mut_tmp)
+			rhs_t = mcallee.orig_ret_type
+		} else {
+			expected := explicit_t
+			if expected.kind == .INVALID {
+				if inferred, ok := infer_expr_type(ctx, pinfo, locals, vd.values[i]); ok {
+					expected = inferred
+				}
 			}
+			rl, rt, rerr := translate_expr(ctx, pinfo, locals, vd.values[i], expected)
+			if rerr != "" { return rerr }
+			rhs_lean = rl
+			rhs_t = rt
 		}
-		rhs_lean, rhs_t, rerr := translate_expr(ctx, pinfo, locals, vd.values[i], expected)
-		if rerr != "" { return rerr }
 		if explicit_t.kind != .INVALID && !types_equal(explicit_t, rhs_t) {
 			return pos_err(vd.values[i].pos, "type mismatch in local variable initialization")
 		}
@@ -1142,7 +1514,7 @@ translate_local_decl :: proc(
 		if !id_ok { return pos_err(nm.pos, "unsupported variable name") }
 		if id.name != "_" {
 			write_indent(sb, indent)
-			fmt.sbprintf(sb, "let mut %s : %s := %s\n", id.name, lean_type_name(types[i]), tmps[i])
+			fmt.sbprintf(sb, "let mut %s : %s := %s\n", lean_ident(id.name), lean_type_name(types[i]), tmps[i])
 			locals[id.name] = Local_Info{type = types[i], is_mut = true}
 		}
 	}
@@ -1275,15 +1647,15 @@ update_place_frames :: proc(
 		if len(frames) > 1 || op != .Eq {
 			old_fld = next_tmp(ctx, "fld")
 			write_indent(sb, indent)
-			fmt.sbprintf(sb, "let %s : %s := (%s).%s\n", old_fld, lean_type_name(fld_t), cur_expr, fr.field)
+			fmt.sbprintf(sb, "let %s : %s := (%s).%s\n", old_fld, lean_type_name(fld_t), cur_expr, lean_ident(fr.field))
 		}
 		inner_new, err := update_place_frames(ctx, pinfo, locals, old_fld, fld_t, frames[1:], op, rhs_val, indent, pos, sb)
 		if err != "" { return "", err }
-		return fmt.tprintf("(%c %s with %s := %s } : %s)", '{', cur_expr, fr.field, inner_new, sinfo.lean_name), ""
+		return fmt.tprintf("(%c %s with %s := %s } : %s)", '{', cur_expr, lean_ident(fr.field), inner_new, sinfo.lean_name), ""
 
 	case .INDEX:
-		if cur_t.kind != .ARRAY || cur_t.elem == nil {
-			return "", pos_err(pos, "index assignment is only supported on fixed arrays")
+		if (cur_t.kind != .ARRAY && cur_t.kind != .SLICE) || cur_t.elem == nil {
+			return "", pos_err(pos, "index assignment is only supported on fixed arrays and slices")
 		}
 		inferred, iok := infer_expr_type(ctx, pinfo, locals, fr.index_expr)
 		if !iok { inferred = Odin_Type{kind = .I64} }
@@ -1295,8 +1667,15 @@ update_place_frames :: proc(
 		idx_tmp := next_tmp(ctx, "idx")
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "let %s : %s := %s\n", idx_tmp, lean_type_name(actual_idx_t), idx_s)
-		get_fn := actual_idx_t.kind == .U64 ? "fixedGet" : "fixedGetI64"
-		set_fn := actual_idx_t.kind == .U64 ? "fixedSet" : "fixedSetI64"
+		get_fn := ""
+		set_fn := ""
+		if cur_t.kind == .SLICE {
+			get_fn = actual_idx_t.kind == .U64 ? "sliceGetU64" : "sliceGet"
+			set_fn = actual_idx_t.kind == .U64 ? "sliceSetU64" : "sliceSet"
+		} else {
+			get_fn = actual_idx_t.kind == .U64 ? "fixedGet" : "fixedGetI64"
+			set_fn = actual_idx_t.kind == .U64 ? "fixedSet" : "fixedSetI64"
+		}
 
 		old_elem := ""
 		if len(frames) > 1 || op != .Eq {
@@ -1358,10 +1737,10 @@ translate_assign_stmt :: proc(
 		if !ok || !li.is_mut {
 			return pos_err(lhs_e.pos, "cannot assign to immutable parameter or unknown variable '%s'", root_name)
 		}
-		new_root, uerr := update_place_frames(ctx, pinfo, locals, root_name, li.type, frames, asgn.op.kind, rhs_tmps[i], indent, lhs_e.pos, sb)
+		new_root, uerr := update_place_frames(ctx, pinfo, locals, lean_ident(root_name), li.type, frames, asgn.op.kind, rhs_tmps[i], indent, lhs_e.pos, sb)
 		if uerr != "" { return uerr }
 		write_indent(sb, indent)
-		fmt.sbprintf(sb, "%s := %s\n", root_name, new_root)
+		fmt.sbprintf(sb, "%s := %s\n", lean_ident(root_name), new_root)
 	}
 	return ""
 }
@@ -1584,6 +1963,17 @@ infer_expr_type :: proc(
 		t, err := resolve_type_expr(ctx, pinfo.pkg, n.type)
 		if err == "" { return t, true }
 
+	case ^ast.Basic_Lit:
+		if n.tok.kind == .String {
+			return Odin_Type{kind = .STRING}, true
+		}
+
+	case ^ast.Slice_Expr:
+		bt, bok := infer_expr_type(ctx, pinfo, locals, n.expr)
+		if bok && (bt.kind == .SLICE || bt.kind == .STRING) {
+			return bt, true
+		}
+
 	case ^ast.Ternary_If_Expr:
 		if xt, xok := infer_expr_type(ctx, pinfo, locals, n.x); xok { return xt, true }
 		return infer_expr_type(ctx, pinfo, locals, n.y)
@@ -1600,6 +1990,7 @@ infer_expr_type :: proc(
 			case "i64", "int":  return Odin_Type{kind = .I64}, true
 			case "u64", "uint": return Odin_Type{kind = .U64}, true
 			case "f64":         return Odin_Type{kind = .F64}, true
+			case "string":      return Odin_Type{kind = .STRING}, true
 			case "len":         return Odin_Type{kind = .I64}, true
 			case "min", "max":
 				if len(n.args) == 1 {
@@ -1813,7 +2204,7 @@ translate_expr :: proc(
 			return n.name, Odin_Type{kind = .BOOL}, ""
 		}
 		if li, ok := locals[n.name]; ok {
-			return n.name, li.type, ""
+			return lean_ident(n.name), li.type, ""
 		}
 		key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = n.name})
 		if ci, cok := ctx.consts[key]; cok {
@@ -1857,7 +2248,7 @@ translate_expr :: proc(
 		}
 		for fld in sinfo.fields {
 			if fld.name == n.field.name {
-				return fmt.tprintf("(%s).%s", bs, fld.name), fld.type, ""
+				return fmt.tprintf("(%s).%s", bs, lean_ident(fld.name)), fld.type, ""
 			}
 		}
 		return "", Odin_Type{}, pos_err(expr.pos, "struct '%s' has no field '%s'", bt.name, n.field.name)
@@ -1916,7 +2307,7 @@ translate_expr :: proc(
 				}
 				vs, _, verr := translate_expr(ctx, pinfo, locals, fv.value, ft)
 				if verr != "" { return "", Odin_Type{}, verr }
-				parts[i] = fmt.tprintf("%s := %s", fid.name, vs)
+				parts[i] = fmt.tprintf("%s := %s", lean_ident(fid.name), vs)
 			}
 			return fmt.tprintf("(%c %s } : %s)", '{', strings.join(parts, ", "), sinfo.lean_name), lit_t, ""
 		} else {
@@ -1928,7 +2319,7 @@ translate_expr :: proc(
 				fld := sinfo.fields[i]
 				vs, _, verr := translate_expr(ctx, pinfo, locals, elem, fld.type)
 				if verr != "" { return "", Odin_Type{}, verr }
-				parts[i] = fmt.tprintf("%s := %s", fld.name, vs)
+				parts[i] = fmt.tprintf("%s := %s", lean_ident(fld.name), vs)
 			}
 			return fmt.tprintf("(%c %s } : %s)", '{', strings.join(parts, ", "), sinfo.lean_name), lit_t, ""
 		}
@@ -1971,6 +2362,33 @@ translate_expr :: proc(
 		}
 		return "", Odin_Type{}, pos_err(expr.pos, "indexing non-array/non-slice type")
 
+	case ^ast.Slice_Expr:
+		if n.interval.kind != .Colon {
+			return "", Odin_Type{}, pos_err(expr.pos, "slice interval (:) expressions are unsupported")
+		}
+		bs, bt, berr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
+		if berr != "" { return "", Odin_Type{}, berr }
+		if bt.kind != .SLICE && bt.kind != .STRING {
+			return "", Odin_Type{}, pos_err(expr.pos, "sub-slicing is only supported on slices and strings")
+		}
+		lo := ""
+		if n.low == nil {
+			lo = "(0 : I64)"
+		} else {
+			ls, _, lerr := translate_expr(ctx, pinfo, locals, n.low, Odin_Type{kind = .I64})
+			if lerr != "" { return "", Odin_Type{}, lerr }
+			lo = ls
+		}
+		hi := ""
+		if n.high == nil {
+			hi = fmt.tprintf("(← sliceLen (%s))", bs)
+		} else {
+			hs, _, herr := translate_expr(ctx, pinfo, locals, n.high, Odin_Type{kind = .I64})
+			if herr != "" { return "", Odin_Type{}, herr }
+			hi = hs
+		}
+		return fmt.tprintf("(← sliceSub (%s) (%s) (%s))", bs, lo, hi), bt, ""
+
 	case ^ast.Basic_Lit:
 		#partial switch n.tok.kind {
 		case .Integer:
@@ -1996,6 +2414,20 @@ translate_expr :: proc(
 
 		case .Float:
 			return fmt.tprintf("(%s : OdinFloat64)", n.tok.text), Odin_Type{kind = .F64}, ""
+
+		case .String:
+			bytes, pok := parse_string_bytes(n.tok.text)
+			if !pok {
+				return "", Odin_Type{}, pos_err(expr.pos, "unsupported string literal %s", n.tok.text)
+			}
+			if len(bytes) == 0 {
+				return "(#[] : OdinString)", Odin_Type{kind = .STRING}, ""
+			}
+			parts := make([]string, len(bytes))
+			for b, i in bytes {
+				parts[i] = fmt.tprintf("(%d : U8)", b)
+			}
+			return fmt.tprintf("(#[%s] : OdinString)", strings.join(parts, ", ")), Odin_Type{kind = .STRING}, ""
 
 		case .Rune:
 			ch, ok := parse_rune_byte(n.tok.text)
@@ -2212,6 +2644,18 @@ translate_call_expr :: proc(
 			if cerr != "" { return "", Odin_Type{}, cerr }
 			return casted, to_t, ""
 
+		case "string":
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, pos_err(n.pos, "string() expects 1 argument")
+			}
+			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+			inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : Odin_Type{})
+			if ierr != "" { return "", Odin_Type{}, ierr }
+			if from_t.kind != .STRING && !(from_t.kind == .SLICE && from_t.elem != nil && from_t.elem^.kind == .U8) {
+				return "", Odin_Type{}, pos_err(n.pos, "string() argument must be a string or []u8")
+			}
+			return fmt.tprintf("(%s : OdinString)", inner), Odin_Type{kind = .STRING}, ""
+
 		case "len":
 			if len(n.args) != 1 {
 				return "", Odin_Type{}, pos_err(n.pos, "len() expects 1 argument")
@@ -2344,27 +2788,12 @@ emit_user_call :: proc(
 		return "", Odin_Type{}, err
 	}
 	callee := ctx.procs[callee_key]
-	if len(args) != len(callee.params) {
-		return "", Odin_Type{}, pos_err(pos, "wrong argument count in call to '%s'", callee.odin_name)
+	if callee.mut_param_name != "" {
+		return "", Odin_Type{}, pos_err(pos, "call to mutating procedure '%s' is only supported as a statement or declaration RHS", callee.odin_name)
 	}
-	arg_strs := make([]string, len(args))
-	for arg, i in args {
-		as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[i].type)
-		if aerr != "" { return "", Odin_Type{}, aerr }
-		arg_strs[i] = fmt.tprintf("(%s)", as)
-	}
-	if callee.needs_fuel {
-		pinfo.needs_fuel = true
-		if len(arg_strs) > 0 {
-			return fmt.tprintf("(← %s fuel %s)", callee.lean_name, strings.join(arg_strs, " ")), callee.ret_type, ""
-		}
-		return fmt.tprintf("(← %s fuel)", callee.lean_name), callee.ret_type, ""
-	}
-	joined := strings.join(arg_strs, " ")
-	if joined != "" {
-		return fmt.tprintf("(← %s %s)", callee.lean_name, joined), callee.ret_type, ""
-	}
-	return fmt.tprintf("(← %s)", callee.lean_name), callee.ret_type, ""
+	call_lean, cerr := build_user_call_str(ctx, pinfo, locals, callee, args, pos)
+	if cerr != "" { return "", Odin_Type{}, cerr }
+	return call_lean, callee.ret_type, ""
 }
 
 @(private)
@@ -2387,4 +2816,34 @@ parse_rune_byte :: proc(text: string) -> (u8, bool) {
 		}
 	}
 	return 0, false
+}
+
+@(private)
+parse_string_bytes :: proc(text: string) -> ([]u8, bool) {
+	if len(text) < 2 || text[0] != '"' || text[len(text) - 1] != '"' {
+		return nil, false
+	}
+	bytes: [dynamic]u8
+	i := 1
+	for i < len(text) - 1 {
+		c := text[i]
+		if c == '\\' {
+			i += 1
+			if i >= len(text) - 1 { return nil, false }
+			switch text[i] {
+			case 'n':  append(&bytes, '\n')
+			case 'r':  append(&bytes, '\r')
+			case 't':  append(&bytes, '\t')
+			case '\\': append(&bytes, '\\')
+			case '"':  append(&bytes, '"')
+			case '0':  append(&bytes, 0)
+			case:      return nil, false
+			}
+			i += 1
+			continue
+		}
+		append(&bytes, c)
+		i += 1
+	}
+	return bytes[:], true
 }

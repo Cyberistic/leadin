@@ -160,4 +160,54 @@ expect_reject "neg_multi_mut_ptr" "aliasing" \
     --proof-mod=LeadinNeg.AliasProof \
     --theorems=LeadinNeg.AliasProof.bad
 
+expect_reject "neg_subslice_oob" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_slice.odin \
+    --procs=bad_subslice \
+    --captured-out=tests/negative/LeadinNeg/SubsliceOobCaptured.lean \
+    --captured-mod=LeadinNeg.SubsliceOobCaptured \
+    --proof-mod=LeadinNeg.SubsliceOobProof \
+    --theorems=LeadinNeg.SubsliceOobProof.bad_subslice_no_ub
+
+expect_reject "neg_copy_oob" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_slice.odin \
+    --procs=bad_copy \
+    --captured-out=tests/negative/LeadinNeg/CopyOobCaptured.lean \
+    --captured-mod=LeadinNeg.CopyOobCaptured \
+    --proof-mod=LeadinNeg.CopyOobProof \
+    --theorems=LeadinNeg.CopyOobProof.bad_copy_no_ub
+
+expect_reject "neg_multi_mut_slice" "aliasing" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_slice.odin \
+    --procs=bad_multi_slice \
+    --captured-out=tests/negative/LeadinNeg/MultiSliceCaptured.lean \
+    --captured-mod=LeadinNeg.MultiSliceCaptured \
+    --proof-mod=LeadinNeg.MultiSliceProof \
+    --theorems=LeadinNeg.MultiSliceProof.bad
+
+expect_reject "neg_mut_ptr_and_slice" "aliasing" \
+  "$LEADIN" verify \
+    --source=tests/negative/neg_slice.odin \
+    --procs=bad_ptr_and_slice \
+    --captured-out=tests/negative/LeadinNeg/PtrSliceCaptured.lean \
+    --captured-mod=LeadinNeg.PtrSliceCaptured \
+    --proof-mod=LeadinNeg.PtrSliceProof \
+    --theorems=LeadinNeg.PtrSliceProof.bad
+
+TAMPERED_RECEIPT="/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/tampered_receipt.json"
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage0_receipt.json") as f:
+    receipt = json.load(f)
+receipt["spec_files"][0]["sha256"] = "0" * 64
+with open(sys.argv[1], "w") as f:
+    json.dump(receipt, f)
+' "$TAMPERED_RECEIPT"
+
+expect_reject "neg_audit_tampered_spec" "hash mismatch" \
+  "$LEADIN" audit --receipts="$TAMPERED_RECEIPT"
+rm -f "$TAMPERED_RECEIPT"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

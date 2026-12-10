@@ -28,3 +28,9 @@ import TinyQueryVerified.Stage3.ShardMaskProof
 import TinyQueryVerified.Stage3.CMMaxCaptured
 import TinyQueryVerified.Stage3.CMMaxSpec
 import TinyQueryVerified.Stage3.CMMaxProof
+import TinyQueryVerified.Stage4.LikePrefixCaptured
+import TinyQueryVerified.Stage4.LikePrefixSpec
+import TinyQueryVerified.Stage4.LikePrefixProof
+import TinyQueryVerified.Stage4.ParquetVarintCaptured
+import TinyQueryVerified.Stage4.ParquetVarintSpec
+import TinyQueryVerified.Stage4.ParquetVarintProof
