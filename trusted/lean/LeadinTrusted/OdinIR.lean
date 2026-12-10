@@ -27,6 +27,8 @@ inductive IRVal where
   | vI64 (v : I64)
   | vU64 (v : U64)
   | vPtr (p : Ptr)
+  | vSlice (arr : Array U8)
+  | vTuple (a b : IRVal)
   deriving DecidableEq, Repr, Inhabited
 
 inductive IRExpr where
@@ -60,6 +62,14 @@ inductive IRExpr where
   | ptrAdd (p off : IRExpr)
   | readU64LE (p : IRExpr)
   | readByte (p : IRExpr)
+  | litBytes (arr : Array U8)
+  | sliceLen (e : IRExpr)
+  | sliceGet (s idx : IRExpr)
+  | sliceSub (s lo hi : IRExpr)
+  | binSubI64 (a b : IRExpr)
+  | binLtI64 (a b : IRExpr)
+  | binLeI64 (a b : IRExpr)
+  | binGeI64 (a b : IRExpr)
   deriving DecidableEq, Repr
 
 inductive IRStmt where
@@ -72,6 +82,8 @@ inductive IRStmt where
   | retVoid
   | writeU64LE (p v : IRExpr)
   | writeByte (p v : IRExpr)
+  | retTuple (a b : IRExpr)
+  | rangeLoop (idxVar : String) (lo hi : IRExpr) (body : IRStmt)
   deriving DecidableEq, Repr
 
 structure IRProc where
@@ -278,6 +290,74 @@ def evalIRExpr (env : IREnv) (h : SepHeap) : IRExpr → Result IRVal
       let v ← readByte h ptr
       .ok (.vU8 v)
     | _ => .ub "type mismatch in readByte"
+  | .litBytes arr => .ok (.vSlice arr)
+  | .sliceLen e => do
+    match ← evalIRExpr env h e with
+    | .vSlice arr => do
+      let n ← sliceLen arr
+      .ok (.vI64 n)
+    | _ => .ub "type mismatch in sliceLen"
+  | .sliceGet s idx => do
+    match ← evalIRExpr env h s with
+    | .vSlice arr =>
+      match ← evalIRExpr env h idx with
+      | .vI64 i => do
+        let b ← sliceGet arr i
+        .ok (.vU8 b)
+      | _ => .ub "type mismatch in sliceGet"
+    | _ => .ub "type mismatch in sliceGet"
+  | .sliceSub s lo hi => do
+    match ← evalIRExpr env h s with
+    | .vSlice arr =>
+      match ← evalIRExpr env h lo with
+      | .vI64 l =>
+        match ← evalIRExpr env h hi with
+        | .vI64 r => do
+          let sub ← sliceSub arr l r
+          .ok (.vSlice sub)
+        | _ => .ub "type mismatch in sliceSub"
+      | _ => .ub "type mismatch in sliceSub"
+    | _ => .ub "type mismatch in sliceSub"
+  | .binSubI64 a b => do
+    match ← evalIRExpr env h a with
+    | .vI64 x =>
+      match ← evalIRExpr env h b with
+      | .vI64 y => .ok (.vI64 (x - y))
+      | _ => .ub "type mismatch in binSubI64"
+    | _ => .ub "type mismatch in binSubI64"
+  | .binLtI64 a b => do
+    match ← evalIRExpr env h a with
+    | .vI64 x =>
+      match ← evalIRExpr env h b with
+      | .vI64 y => .ok (.vBool (x < y))
+      | _ => .ub "type mismatch in binLtI64"
+    | _ => .ub "type mismatch in binLtI64"
+  | .binLeI64 a b => do
+    match ← evalIRExpr env h a with
+    | .vI64 x =>
+      match ← evalIRExpr env h b with
+      | .vI64 y => .ok (.vBool (x <= y))
+      | _ => .ub "type mismatch in binLeI64"
+    | _ => .ub "type mismatch in binLeI64"
+  | .binGeI64 a b => do
+    match ← evalIRExpr env h a with
+    | .vI64 x =>
+      match ← evalIRExpr env h b with
+      | .vI64 y => .ok (.vBool (x >= y))
+      | _ => .ub "type mismatch in binGeI64"
+    | _ => .ub "type mismatch in binGeI64"
+
+/-- Structural recursion for `rangeLoop`: run `stepBody` with `idxVar`
+bound to `cur`, `rem` times, propagating an early `returned` step. -/
+def evalIRRangeLoopNat (stepBody : IREnv → SepHeap → Result IRStep)
+    (idxVar : String) (cur : Int) (rem : Nat) (env : IREnv) (h : SepHeap) :
+    Result IRStep :=
+  match rem with
+  | 0 => .ok (.next env h)
+  | k + 1 => do
+    match ← stepBody (envSet env idxVar (.vI64 (Int64.ofInt cur))) h with
+    | .returned v h' => .ok (.returned v h')
+    | .next env' h' => evalIRRangeLoopNat stepBody idxVar (cur + 1) k env' h'
 
 def evalIRStmt (env : IREnv) (h : SepHeap) : IRStmt → Result IRStep
   | .noop => .ok (.next env h)
@@ -318,6 +398,21 @@ def evalIRStmt (env : IREnv) (h : SepHeap) : IRStmt → Result IRStep
         .ok (.next env h')
       | _ => .ub "type mismatch in writeByte"
     | _ => .ub "type mismatch in writeByte"
+  | .retTuple a b => do
+    let va ← evalIRExpr env h a
+    let vb ← evalIRExpr env h b
+    .ok (.returned (.vTuple va vb) h)
+  | .rangeLoop idxVar lo hi body => do
+    match ← evalIRExpr env h lo with
+    | .vI64 l =>
+      match ← evalIRExpr env h hi with
+      | .vI64 r =>
+        if l.toInt < r.toInt then
+          evalIRRangeLoopNat (fun e hp => evalIRStmt e hp body) idxVar
+            l.toInt (r.toInt - l.toInt).toNat env h
+        else .ok (.next env h)
+      | _ => .ub "type mismatch in rangeLoop"
+    | _ => .ub "type mismatch in rangeLoop"
 
 def bindIRParams : List String → List IRVal → Result IREnv
   | [], [] => .ok []
@@ -629,6 +724,66 @@ theorem evalIRExpr_readByte {env : IREnv} {h : SepHeap} {p : IRExpr}
   simp [evalIRExpr, hp, hr]
 
 @[simp]
+theorem evalIRExpr_litBytes (env : IREnv) (h : SepHeap) (arr : Array U8) :
+    evalIRExpr env h (.litBytes arr) = .ok (.vSlice arr) := by
+  simp [evalIRExpr]
+
+@[simp]
+theorem evalIRExpr_sliceLen {env : IREnv} {h : SepHeap} {e : IRExpr}
+    {arr : Array U8} {n : I64}
+    (he : evalIRExpr env h e = .ok (.vSlice arr))
+    (hn : sliceLen arr = .ok n) :
+    evalIRExpr env h (.sliceLen e) = .ok (.vI64 n) := by
+  simp [evalIRExpr, he, hn]
+
+@[simp]
+theorem evalIRExpr_sliceGet {env : IREnv} {h : SepHeap} {s idx : IRExpr}
+    {arr : Array U8} {i : I64} {b : U8}
+    (hs : evalIRExpr env h s = .ok (.vSlice arr))
+    (hi : evalIRExpr env h idx = .ok (.vI64 i))
+    (hb : sliceGet arr i = .ok b) :
+    evalIRExpr env h (.sliceGet s idx) = .ok (.vU8 b) := by
+  simp [evalIRExpr, hs, hi, hb]
+
+@[simp]
+theorem evalIRExpr_sliceSub {env : IREnv} {h : SepHeap} {s lo hi : IRExpr}
+    {arr sub : Array U8} {l r : I64}
+    (hs : evalIRExpr env h s = .ok (.vSlice arr))
+    (hlo : evalIRExpr env h lo = .ok (.vI64 l))
+    (hhi : evalIRExpr env h hi = .ok (.vI64 r))
+    (hsub : sliceSub arr l r = .ok sub) :
+    evalIRExpr env h (.sliceSub s lo hi) = .ok (.vSlice sub) := by
+  simp [evalIRExpr, hs, hlo, hhi, hsub]
+
+@[simp]
+theorem evalIRExpr_binSubI64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : I64} (ha : evalIRExpr env h a = .ok (.vI64 x))
+    (hb : evalIRExpr env h b = .ok (.vI64 y)) :
+    evalIRExpr env h (.binSubI64 a b) = .ok (.vI64 (x - y)) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
+theorem evalIRExpr_binLtI64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : I64} (ha : evalIRExpr env h a = .ok (.vI64 x))
+    (hb : evalIRExpr env h b = .ok (.vI64 y)) :
+    evalIRExpr env h (.binLtI64 a b) = .ok (.vBool (x < y)) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
+theorem evalIRExpr_binLeI64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : I64} (ha : evalIRExpr env h a = .ok (.vI64 x))
+    (hb : evalIRExpr env h b = .ok (.vI64 y)) :
+    evalIRExpr env h (.binLeI64 a b) = .ok (.vBool (x <= y)) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
+theorem evalIRExpr_binGeI64 {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {x y : I64} (ha : evalIRExpr env h a = .ok (.vI64 x))
+    (hb : evalIRExpr env h b = .ok (.vI64 y)) :
+    evalIRExpr env h (.binGeI64 a b) = .ok (.vBool (x >= y)) := by
+  simp [evalIRExpr, ha, hb]
+
+@[simp]
 theorem evalIRStmt_noop (env : IREnv) (h : SepHeap) :
     evalIRStmt env h .noop = .ok (.next env h) := by
   simp [evalIRStmt]
@@ -700,6 +855,74 @@ theorem evalIRStmt_writeByte {env : IREnv} {h h' : SepHeap}
     (hw : writeByte h ptr val = .ok h') :
     evalIRStmt env h (.writeByte p v) = .ok (.next env h') := by
   simp [evalIRStmt, hp, hv, hw]
+
+@[simp]
+theorem evalIRStmt_retTuple {env : IREnv} {h : SepHeap} {a b : IRExpr}
+    {va vb : IRVal} (ha : evalIRExpr env h a = .ok va)
+    (hb : evalIRExpr env h b = .ok vb) :
+    evalIRStmt env h (.retTuple a b) = .ok (.returned (.vTuple va vb) h) := by
+  simp [evalIRStmt, ha, hb]
+
+@[simp]
+theorem evalIRStmt_rangeLoop_lt {env : IREnv} {h : SepHeap}
+    {idxVar : String} {lo hi : IRExpr} {body : IRStmt} {l r : I64}
+    (hlo : evalIRExpr env h lo = .ok (.vI64 l))
+    (hhi : evalIRExpr env h hi = .ok (.vI64 r))
+    (hlt : l.toInt < r.toInt) :
+    evalIRStmt env h (.rangeLoop idxVar lo hi body) =
+      evalIRRangeLoopNat (fun e hp => evalIRStmt e hp body) idxVar
+        l.toInt (r.toInt - l.toInt).toNat env h := by
+  simp [evalIRStmt, hlo, hhi, hlt]
+
+@[simp]
+theorem evalIRStmt_rangeLoop_not_lt {env : IREnv} {h : SepHeap}
+    {idxVar : String} {lo hi : IRExpr} {body : IRStmt} {l r : I64}
+    (hlo : evalIRExpr env h lo = .ok (.vI64 l))
+    (hhi : evalIRExpr env h hi = .ok (.vI64 r))
+    (hlt : ¬ l.toInt < r.toInt) :
+    evalIRStmt env h (.rangeLoop idxVar lo hi body) = .ok (.next env h) := by
+  simp [evalIRStmt, hlo, hhi, hlt]
+
+@[simp]
+theorem evalIRRangeLoopNat_zero
+    (stepBody : IREnv → SepHeap → Result IRStep)
+    (idxVar : String) (cur : Int) (env : IREnv) (h : SepHeap) :
+    evalIRRangeLoopNat stepBody idxVar cur 0 env h = .ok (.next env h) :=
+  rfl
+
+@[simp]
+theorem evalIRRangeLoopNat_succ
+    (stepBody : IREnv → SepHeap → Result IRStep)
+    (idxVar : String) (cur : Int) (k : Nat) (env : IREnv) (h : SepHeap) :
+    evalIRRangeLoopNat stepBody idxVar cur (k + 1) env h =
+      (stepBody (envSet env idxVar (.vI64 (Int64.ofInt cur))) h >>= fun step =>
+        match step with
+        | .returned v h' => .ok (.returned v h')
+        | .next env' h' =>
+          evalIRRangeLoopNat stepBody idxVar (cur + 1) k env' h') :=
+  rfl
+
+@[simp]
+theorem evalIRRangeLoopNat_succ_next
+    {stepBody : IREnv → SepHeap → Result IRStep}
+    {idxVar : String} {cur : Int} {k : Nat}
+    {env env' : IREnv} {h h' : SepHeap}
+    (hstep : stepBody (envSet env idxVar (.vI64 (Int64.ofInt cur))) h =
+      .ok (.next env' h')) :
+    evalIRRangeLoopNat stepBody idxVar cur (k + 1) env h =
+      evalIRRangeLoopNat stepBody idxVar (cur + 1) k env' h' := by
+  simp [evalIRRangeLoopNat, hstep]
+
+@[simp]
+theorem evalIRRangeLoopNat_succ_returned
+    {stepBody : IREnv → SepHeap → Result IRStep}
+    {idxVar : String} {cur : Int} {k : Nat}
+    {env : IREnv} {h h' : SepHeap} {v : IRVal}
+    (hstep : stepBody (envSet env idxVar (.vI64 (Int64.ofInt cur))) h =
+      .ok (.returned v h')) :
+    evalIRRangeLoopNat stepBody idxVar cur (k + 1) env h =
+      .ok (.returned v h') := by
+  simp [evalIRRangeLoopNat, hstep]
 
 @[simp]
 theorem bindIRParams_nil : bindIRParams [] [] = .ok [] :=

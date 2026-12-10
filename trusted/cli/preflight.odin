@@ -504,9 +504,22 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (Receipt_Summary, str
 		return {}, fmt.tprintf("receipt '%s': missing taint.ir_certified_procs array", path)
 	}
 	for ic_val in ir_cert_procs {
-		_, ic_is_str := ic_val.(json.String)
+		pname, ic_is_str := ic_val.(json.String)
 		if !ic_is_str {
 			return {}, fmt.tprintf("receipt '%s': invalid taint.ir_certified_procs entry", path)
+		}
+		suffix := fmt.tprintf(".%s_ir_correspondence", pname)
+		found := false
+		for t_val in thms {
+			t_obj, _ := t_val.(json.Object)
+			t_name, _ := t_obj["name"].(json.String)
+			if strings.has_suffix(t_name, suffix) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return {}, fmt.tprintf("receipt '%s': ir_certified proc '%s' missing kernel-checked '%s_ir_correspondence' theorem", path, pname, pname)
 		}
 	}
 	inline_specs_arr, is_ok := taint_obj["inline_specs"].(json.Array)

@@ -1,0 +1,29 @@
+{
+  "status": "verified",
+  "preflight": "passed",
+  "source": "/Users/cyberistic/Documents/tinyquery/tinyquery/tinybound/bounds.odin",
+  "sources": [{"path": "/Users/cyberistic/Documents/tinyquery/tinyquery/tinybound/bounds.odin", "sha256": "16a220f8b90237597f27b607ceefbb64a78c22a6c5b775c6d0c8698ec532b9bc"}],
+  "captured_module": "TinyQueryVerified.Stage8.LikePrefixIRCaptured",
+  "captured_file": "examples/tinyquery/TinyQueryVerified/Stage8/LikePrefixIRCaptured.lean",
+  "captured_sha256": "c3862c13009704c16075cf9ab6c845449eeefb5dd593a859ff3b543d0b1d0714",
+  "captured_procs": ["like_static_prefix"],
+  "no_bounds_check_sites": [],
+  "proof_module": "TinyQueryVerified.Stage8.LikePrefixIRProof",
+  "proof_file": "examples/tinyquery/TinyQueryVerified/Stage8/LikePrefixIRProof.lean",
+  "proof_sha256": "3b8aa25f5910ba3283d3b7fb4eb663b565e56318e4f1bb41cf0b216bfe2dd653",
+  "spec_files": [{"path": "examples/tinyquery/TinyQueryVerified/Stage8/LikePrefixIRSpec.lean", "sha256": "99b9d314f03dd7809fe6aada5680bc4d75d0135463d86041d3e299a6db6abd4a"}],
+  "tcb_sha256": "309acdd21e1300824051df6777aa30bfc647805f3ca9d4a599a14362226bd7c8",
+  "tcb_files": [{"path":"trusted/cli/main.odin","sha256":"b25440074048b6915f56f58f347179d90376eedbac96e8d56836d72932ccf2c9"},{"path":"trusted/cli/preflight.odin","sha256":"37f25e28976c883d6b7b76975c6fff147da9738e16e914dadc23d36437b5f689"},{"path":"trusted/cli/sandbox.odin","sha256":"ba6518daee669c54a0eeffb9eff41a9b2cc33dd45e17a9977cd2965454fcd64d"},{"path":"trusted/lean/LeadinAuditMain.lean","sha256":"92f1b6e6eeee1228ad5ae63c2fcc137b3e814c1f5dd516c2f72e4a7c2766f3ba"},{"path":"trusted/lean/LeadinTrusted.lean","sha256":"2adae703620e973e079b93d70901b8abdf33d2f4fa52fdcc314d77929f25eea9"},{"path":"trusted/lean/LeadinTrusted/Audit.lean","sha256":"56e28eebfb0a3d2aab24e1b4205350239d167277809b3d109c667698e546dc49"},{"path":"trusted/lean/LeadinTrusted/IEEE754.lean","sha256":"4c5ac32ef819618de313a1699245dfa69bdfb3e3d80ccefe89c86132ff018d3d"},{"path":"trusted/lean/LeadinTrusted/OdinIR.lean","sha256":"b8a15b9cb7bbe9b9c0deed4922ea6d624ed0ea2d939a628aa218c40ad1be65d3"},{"path":"trusted/lean/LeadinTrusted/Semantics.lean","sha256":"341f26890d22ac16d12d475c3a45f4840a0a88183f837fc9141d93ebb3393904"},{"path":"trusted/lean/LeadinTrusted/SepHeap.lean","sha256":"0c9c85177152b4c9d0c7ce30f9b48e0e0d944ee535cbb506459fd85d0f19efc3"},{"path":"trusted/odin-capture/capture.odin","sha256":"9cccd2fad2774f2a61d010e3e4d065bd0e12c7257bc5507dbf9edbefa5e871a2"},{"path":"trusted/odin-capture/emit.odin","sha256":"9b47cc7f1530ede3eac24d107ed747252a49e3af28b59c9e4197d0fbf81ad00e"},{"path":"trusted/odin-capture/types.odin","sha256":"e07b954b02392f17c7c2348c8129bd550c97e095f20adfef2254e930614e21f5"}],
+  "odin_version": "/opt/homebrew/bin/odin version dev-2026-12:709b1cf51",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
+  "audit": {"captured_modules":["TinyQueryVerified.Stage8.LikePrefixIRCaptured"],"proof_module":"TinyQueryVerified.Stage8.LikePrefixIRProof","spec_modules":["TinyQueryVerified.Stage8.LikePrefixIRSpec"],"status":"ok","theorems":[{"axioms":["Classical.choice","Quot.sound","propext"],"name":"TinyQueryVerified.Stage8.LikePrefixIRProof.like_static_prefix_ir_correspondence","type":"forall (pat : LeadinTrusted.OdinString) (h : LeadinTrusted.SepHeap), Eq.{1} (LeadinTrusted.Result.{0} (Prod.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap)) (LeadinTrusted.evalIRProc TinyQueryVerified.Stage8.LikePrefixIRCaptured.like_static_prefix_ir (List.cons.{0} LeadinTrusted.IRVal (LeadinTrusted.IRVal.vSlice pat) (List.nil.{0} LeadinTrusted.IRVal)) h) (TinyQueryVerified.Stage8.LikePrefixIRSpec.liftStrBoolResult (TinyQueryVerified.Stage8.LikePrefixIRCaptured.like_static_prefix pat) h)"},{"axioms":["Classical.choice","Quot.sound","propext"],"name":"TinyQueryVerified.Stage8.LikePrefixIRProof.like_static_prefix_ir_no_ub","type":"forall (pat : LeadinTrusted.OdinString) (h : LeadinTrusted.SepHeap), (LE.le.{0} Int Int.instLEInt (Nat.cast.{0} Int instNatCastInt (Array.size.{0} UInt8 pat)) LeadinTrusted.i64MaxInt) -> (Exists.{1} (Array.{0} LeadinTrusted.U8) (fun (pfx : Array.{0} LeadinTrusted.U8) => Exists.{1} LeadinTrusted.OdinBool (fun (exact : LeadinTrusted.OdinBool) => Eq.{1} (LeadinTrusted.Result.{0} (Prod.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap)) (LeadinTrusted.evalIRProc TinyQueryVerified.Stage8.LikePrefixIRCaptured.like_static_prefix_ir (List.cons.{0} LeadinTrusted.IRVal (LeadinTrusted.IRVal.vSlice pat) (List.nil.{0} LeadinTrusted.IRVal)) h) (LeadinTrusted.Result.ok.{0} (Prod.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap) (Prod.mk.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap (LeadinTrusted.IRVal.vTuple (LeadinTrusted.IRVal.vSlice pfx) (LeadinTrusted.IRVal.vBool exact)) h)))))"},{"axioms":["Classical.choice","Quot.sound","propext"],"name":"TinyQueryVerified.Stage8.LikePrefixIRProof.like_static_prefix_ir_exact_eq_pat","type":"forall (pat : LeadinTrusted.OdinString) (pfx : LeadinTrusted.OdinString) (h : LeadinTrusted.SepHeap), (LE.le.{0} Int Int.instLEInt (Nat.cast.{0} Int instNatCastInt (Array.size.{0} UInt8 pat)) LeadinTrusted.i64MaxInt) -> (Eq.{1} (LeadinTrusted.Result.{0} (Prod.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap)) (LeadinTrusted.evalIRProc TinyQueryVerified.Stage8.LikePrefixIRCaptured.like_static_prefix_ir (List.cons.{0} LeadinTrusted.IRVal (LeadinTrusted.IRVal.vSlice pat) (List.nil.{0} LeadinTrusted.IRVal)) h) (LeadinTrusted.Result.ok.{0} (Prod.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap) (Prod.mk.{0, 0} LeadinTrusted.IRVal LeadinTrusted.SepHeap (LeadinTrusted.IRVal.vTuple (LeadinTrusted.IRVal.vSlice pfx) (LeadinTrusted.IRVal.vBool Bool.true)) h))) -> (Eq.{1} LeadinTrusted.OdinString pfx pat)"}]},
+  "taint": {
+    "heap_profile": "pure-value",
+    "fuel_bounded_procs": [],
+    "no_bounds_check_sites": [],
+    "ir_certified_procs": ["like_static_prefix"],
+    "inline_specs": [],
+    "opaque_f64_used": false,
+    "sandbox": "macos-seatbelt"
+  }
+}

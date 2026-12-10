@@ -41,11 +41,11 @@ Following [google/anneal](https://github.com/google/anneal), `leadin'` separates
    - Under `--certify-ir`, `leadin'` emits both the lowered Lean definition and its deep-embedded `OdinIR` AST so Lean's kernel checks `<proc>_ir_correspondence` directly; `leadin audit` rejects any receipt claiming IR certification without its kernel-checked correspondence theorem.
 
 3. **Adversarial red-teaming (fail-closed by construction):**
-   - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 30+ hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, forbidden inline specs, and tampered/unsandboxed receipts — all must be rejected.
+   - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 31 hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, unproved IR-cert receipts, forbidden inline specs, and tampered/unsandboxed receipts — all must be rejected.
 
 ## Experimental Results (TinyQuery)
 
-`leadin'` has been evaluated directly against production Odin procedures from TinyQuery (3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops) — proving **157+ theorems** with **0 `sorry`** and **0 custom axioms**, audited end-to-end in **~28 ms**. See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full report and comparison against `google/anneal`.
+`leadin'` has been evaluated directly against production Odin procedures from TinyQuery (3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal` & self-aliasing LZ77 `copy_run`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops) — proving **165 theorems** across **24 verified targets** with **0 `sorry`** and **0 custom axioms**, audited end-to-end in **33 ms**. See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full report and comparison against `google/anneal`.
 
 ## Quickstart
 

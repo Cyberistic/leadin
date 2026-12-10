@@ -64,3 +64,9 @@ import TinyQueryVerified.Stage7.IEEE754IRProof
 import TinyQueryVerified.Stage7.InlineSpecCaptured
 import TinyQueryVerified.Stage7.InlineSpecSpec
 import TinyQueryVerified.Stage7.InlineSpecProof
+import TinyQueryVerified.Stage8.LikePrefixIRCaptured
+import TinyQueryVerified.Stage8.LikePrefixIRSpec
+import TinyQueryVerified.Stage8.LikePrefixIRProof
+import TinyQueryVerified.Stage8.CopyRunCaptured
+import TinyQueryVerified.Stage8.CopyRunSpec
+import TinyQueryVerified.Stage8.CopyRunProof

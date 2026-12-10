@@ -2878,6 +2878,22 @@ find_struct_info :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Struct_Info, bool
 }
 
 @(private)
+load64_stack_array_name :: proc(locals: ^map[string]Local_Info, expr: ^ast.Expr) -> (string, bool) {
+	un, uok := ast.unparen_expr(expr).derived.(^ast.Unary_Expr)
+	if !uok || un.op.kind != .And { return "", false }
+	idx, iok := ast.unparen_expr(un.expr).derived.(^ast.Index_Expr)
+	if !iok { return "", false }
+	id, id_ok := ast.unparen_expr(idx.expr).derived.(^ast.Ident)
+	if !id_ok { return "", false }
+	li, lok := locals[id.name]
+	if !lok || li.type.kind != .ARRAY || li.type.arr_len != 8 || li.type.elem == nil || li.type.elem.kind != .U8 {
+		return "", false
+	}
+	if v, vok := parse_int_literal(idx.index); !vok || v != 0 { return "", false }
+	return id.name, true
+}
+
+@(private)
 infer_expr_type :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -2996,6 +3012,12 @@ infer_expr_type :: proc(
 			case "clamp", "abs":
 				if len(n.args) >= 1 {
 					return infer_expr_type(ctx, pinfo, locals, n.args[0])
+				}
+			case "load64":
+				if ctx.sep_heap && len(n.args) == 1 {
+					if _, is_stack := load64_stack_array_name(locals, n.args[0]); is_stack {
+						return Odin_Type{kind = .U64}, true
+					}
 				}
 			}
 			key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
@@ -3824,6 +3846,16 @@ translate_call_expr :: proc(
 			}
 		}
 
+		if ctx.sep_heap && id.name == "load64" && len(n.args) == 1 {
+			if arr_name, is_stack := load64_stack_array_name(locals, n.args[0]); is_stack {
+				parts := make([]string, 8)
+				for i in 0 ..< 8 {
+					parts[i] = fmt.tprintf("(← fixedGetI64 (%s) ((%d : I64)))", lean_ident(arr_name), i)
+				}
+				return fmt.tprintf("(packU64LE %s)", strings.join(parts, " ")), Odin_Type{kind = .U64}, ""
+			}
+		}
+
 		callee_key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
 		return emit_user_call(ctx, pinfo, locals, callee_key, n.args, n.pos)
 	}
@@ -4048,6 +4080,7 @@ ir_bin_ctor :: proc(op: tokenizer.Token_Kind, t: Odin_Type) -> (string, bool) {
 		}
 	case .Sub:
 		if t.kind == .U8 { ctor = "binSubU8" }
+		if t.kind == .I64 { ctor = "binSubI64" }
 	case .Mul:
 		if t.kind == .U64 { ctor = "binMulU64" }
 	case .And:
@@ -4352,6 +4385,20 @@ emit_ir_stmt :: proc(
 			}
 			return "", "unsupported"
 		}
+		if len(s.results) == 2 {
+			if pinfo.orig_ret_type.kind != .TUPLE || len(pinfo.orig_ret_type.elems) != 2 {
+				return "", "unsupported"
+			}
+			r0_s, r0_t, r0err := emit_ir_expr(ctx, pinfo, types, subst, s.results[0], pinfo.orig_ret_type.elems[0], depth)
+			if r0err != "" || !types_equal(r0_t, pinfo.orig_ret_type.elems[0]) {
+				return "", "unsupported"
+			}
+			r1_s, r1_t, r1err := emit_ir_expr(ctx, pinfo, types, subst, s.results[1], pinfo.orig_ret_type.elems[1], depth)
+			if r1err != "" || !types_equal(r1_t, pinfo.orig_ret_type.elems[1]) {
+				return "", "unsupported"
+			}
+			return fmt.tprintf("(.retTuple %s %s)", r0_s, r1_s), ""
+		}
 		if len(s.results) != 1 {
 			return "", "unsupported"
 		}
@@ -4360,6 +4407,36 @@ emit_ir_stmt :: proc(
 			return "", rerr
 		}
 		return fmt.tprintf("(.ret %s)", rs_s), ""
+
+	case ^ast.Range_Stmt:
+		if s.label != nil || s.reverse || s.init != nil || len(s.vals) != 1 {
+			return "", "unsupported"
+		}
+		be, be_ok := ast.unparen_expr(s.expr).derived.(^ast.Binary_Expr)
+		if !be_ok || be.op.kind != .Range_Half {
+			return "", "unsupported"
+		}
+		id, id_ok := s.vals[0].derived.(^ast.Ident)
+		if !id_ok || id.name == "_" {
+			return "", "unsupported"
+		}
+		lo_s, lo_t, lerr := emit_ir_expr(ctx, pinfo, types, subst, be.left, Odin_Type{kind = .I64}, depth)
+		if lerr != "" || lo_t.kind != .I64 {
+			return "", "unsupported"
+		}
+		hi_s, hi_t, herr := emit_ir_expr(ctx, pinfo, types, subst, be.right, Odin_Type{kind = .I64}, depth)
+		if herr != "" || hi_t.kind != .I64 {
+			return "", "unsupported"
+		}
+		btypes := ir_clone_types(types)
+		bsubst := ir_clone_subst(subst)
+		btypes[id.name] = Odin_Type{kind = .I64}
+		delete_key(&bsubst, id.name)
+		body_s, berr := emit_ir_stmt(ctx, pinfo, &btypes, &bsubst, s.body, ret_t, depth)
+		if berr != "" {
+			return "", berr
+		}
+		return fmt.tprintf("(.rangeLoop %s %s %s %s)", ir_quote(id.name), lo_s, hi_s, body_s), ""
 
 	case ^ast.Expr_Stmt:
 		e := ast.unparen_expr(s.expr)
@@ -4523,6 +4600,21 @@ emit_ir_call_expr :: proc(
 				return emit_ir_expr(ctx, pinfo, types, subst, n.args[0], Odin_Type{kind = .RAWPTR}, depth)
 			}
 			return "", Odin_Type{}, "unsupported"
+		}
+		if id.name == "len" {
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, "unsupported"
+			}
+			loc := ir_locals(types)
+			at, aok := infer_expr_type(ctx, pinfo, &loc, n.args[0])
+			if !aok || (at.kind != .SLICE && at.kind != .STRING) {
+				return "", Odin_Type{}, "unsupported"
+			}
+			s_s, s_t, serr := emit_ir_expr(ctx, pinfo, types, subst, n.args[0], at, depth)
+			if serr != "" || !types_equal(s_t, at) {
+				return "", Odin_Type{}, "unsupported"
+			}
+			return fmt.tprintf("(.sliceLen %s)", s_s), Odin_Type{kind = .I64}, ""
 		}
 		to_t := Odin_Type{}
 		is_cast := false
@@ -4768,6 +4860,19 @@ emit_ir_expr :: proc(
 				return fmt.tprintf("(.litU8 %d)", ch), t, ""
 			}
 			return fmt.tprintf("(.litI64 %d)", i64(ch)), t, ""
+		case .String:
+			bytes, pok := parse_string_bytes(n.tok.text)
+			if !pok {
+				return "", Odin_Type{}, "unsupported"
+			}
+			if len(bytes) == 0 {
+				return "(.litBytes #[])", Odin_Type{kind = .STRING}, ""
+			}
+			parts := make([]string, len(bytes))
+			for b, i in bytes {
+				parts[i] = fmt.tprintf("%d", b)
+			}
+			return fmt.tprintf("(.litBytes #[%s])", strings.join(parts, ", ")), Odin_Type{kind = .STRING}, ""
 		}
 		return "", Odin_Type{}, "unsupported"
 
@@ -4868,6 +4973,56 @@ emit_ir_expr :: proc(
 		}
 		return "", Odin_Type{}, "unsupported"
 
+	case ^ast.Index_Expr:
+		loc := ir_locals(types)
+		bt, bok := infer_expr_type(ctx, pinfo, &loc, n.expr)
+		if !bok || (bt.kind != .SLICE && bt.kind != .STRING) {
+			return "", Odin_Type{}, "unsupported"
+		}
+		if bt.kind == .SLICE && (bt.elem == nil || bt.elem.kind != .U8) {
+			return "", Odin_Type{}, "unsupported"
+		}
+		bs_s, bs_t, berr := emit_ir_expr(ctx, pinfo, types, subst, n.expr, bt, depth)
+		if berr != "" || !types_equal(bs_t, bt) {
+			return "", Odin_Type{}, "unsupported"
+		}
+		is_s, is_t, ierr := emit_ir_expr(ctx, pinfo, types, subst, n.index, Odin_Type{kind = .I64}, depth)
+		if ierr != "" || is_t.kind != .I64 {
+			return "", Odin_Type{}, "unsupported"
+		}
+		return fmt.tprintf("(.sliceGet %s %s)", bs_s, is_s), Odin_Type{kind = .U8}, ""
+
+	case ^ast.Slice_Expr:
+		if n.interval.kind != .Colon {
+			return "", Odin_Type{}, "unsupported"
+		}
+		loc := ir_locals(types)
+		bt, bok := infer_expr_type(ctx, pinfo, &loc, n.expr)
+		if !bok || (bt.kind != .SLICE && bt.kind != .STRING) {
+			return "", Odin_Type{}, "unsupported"
+		}
+		bs_s, bs_t, berr := emit_ir_expr(ctx, pinfo, types, subst, n.expr, bt, depth)
+		if berr != "" || !types_equal(bs_t, bt) {
+			return "", Odin_Type{}, "unsupported"
+		}
+		lo_s := "(.litI64 0)"
+		if n.low != nil {
+			ls_s, ls_t, lerr := emit_ir_expr(ctx, pinfo, types, subst, n.low, Odin_Type{kind = .I64}, depth)
+			if lerr != "" || ls_t.kind != .I64 {
+				return "", Odin_Type{}, "unsupported"
+			}
+			lo_s = ls_s
+		}
+		hi_s := fmt.tprintf("(.sliceLen %s)", bs_s)
+		if n.high != nil {
+			hs_s, hs_t, herr := emit_ir_expr(ctx, pinfo, types, subst, n.high, Odin_Type{kind = .I64}, depth)
+			if herr != "" || hs_t.kind != .I64 {
+				return "", Odin_Type{}, "unsupported"
+			}
+			hi_s = hs_s
+		}
+		return fmt.tprintf("(.sliceSub %s %s %s)", bs_s, lo_s, hi_s), bt, ""
+
 	case ^ast.Binary_Expr:
 		loc := ir_locals(types)
 		lt, lt_ok := infer_expr_type(ctx, pinfo, &loc, n.left)
@@ -4936,6 +5091,14 @@ emit_ir_expr :: proc(
 				case .Cmp_Eq: cmp_ctor = "binEqU64"
 				case .Not_Eq: cmp_ctor = "binNeU64"
 				case .Lt:     cmp_ctor = "binLtU64"
+				case:
+					return "", Odin_Type{}, "unsupported"
+				}
+			} else if ls_t.kind == .I64 {
+				#partial switch n.op.kind {
+				case .Lt:     cmp_ctor = "binLtI64"
+				case .Lt_Eq:  cmp_ctor = "binLeI64"
+				case .Gt_Eq:  cmp_ctor = "binGeI64"
 				case:
 					return "", Odin_Type{}, "unsupported"
 				}

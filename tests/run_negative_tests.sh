@@ -320,4 +320,20 @@ expect_reject "neg_audit_missing_inline_specs" "inline_specs" \
   "$LEADIN" audit --receipts="$NO_INLINE_SPECS_RECEIPT"
 rm -f "$NO_INLINE_SPECS_RECEIPT"
 
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage6_scalarir_receipt.json") as f:
+    d = json.load(f)
+d["audit"]["theorems"] = [
+    t for t in d["audit"]["theorems"]
+    if not t["name"].endswith("splitmix64_ir_correspondence")
+]
+with open(sys.argv[1], "w") as f:
+    json.dump(d, f)
+' /private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/unproved_ir_receipt.json
+
+expect_reject "neg_audit_unproved_ir_cert" "missing kernel-checked" \
+  "$LEADIN" audit --receipts=/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/unproved_ir_receipt.json
+rm -f /private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/unproved_ir_receipt.json
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."
