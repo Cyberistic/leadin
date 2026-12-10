@@ -96,6 +96,14 @@ def i64Shr (a b : Int64) : Result Int64 :=
   if b.toInt < 0 || b.toInt >= 64 then .ub "shift right out of range (i64)"
   else .ok (a >>> Int64.ofInt b.toInt)
 
+def i32Shl (a b : Int32) : Result Int32 :=
+  if b.toInt < 0 || b.toInt >= 32 then .ub "shift left out of range (i32)"
+  else .ok (a <<< Int32.ofInt b.toInt)
+
+def i32Shr (a b : Int32) : Result Int32 :=
+  if b.toInt < 0 || b.toInt >= 32 then .ub "shift right out of range (i32)"
+  else .ok (a >>> Int32.ofInt b.toInt)
+
 def u8Shl (a b : UInt8) : Result UInt8 :=
   if b.toNat >= 8 then .ub "shift left >= 8 (u8)" else .ok (a <<< b)
 
@@ -157,6 +165,8 @@ def i64ToU16 (x : Int64) : UInt16 := x.toUInt64.toUInt16
 def u32ToU16 (x : UInt32) : UInt16 := x.toUInt16
 def u64ToU16 (x : UInt64) : UInt16 := x.toUInt16
 def u8ToU16 (x : UInt8) : UInt16 := x.toUInt16
+def u8ToU32 (x : UInt8) : UInt32 := x.toUInt32
+def u32ToU8 (x : UInt32) : UInt8 := x.toUInt8
 def boolToI64 (b : Bool) : Int64 := if b then 1 else 0
 
 def odinStringCompareAux (a b : Array UInt8) (i : Nat) : Int64 :=
@@ -179,6 +189,14 @@ def u64CountOnesAux (x : UInt64) : Nat → UInt64
   | n + 1 => (if (x &&& 1) != 0 then (1 : UInt64) else 0) + u64CountOnesAux (x >>> 1) n
 
 def u64CountOnes (x : UInt64) : UInt64 := u64CountOnesAux x 64
+
+def u32RotateLeft (x : UInt32) (k : Int64) : UInt32 :=
+  let s := UInt32.ofNat (Int.emod k.toInt 32).toNat
+  if s == 0 then x else (x <<< s) ||| (x >>> ((32 : UInt32) - s))
+
+def u64RotateLeft (x : UInt64) (k : Int64) : UInt64 :=
+  let s := UInt64.ofNat (Int.emod k.toInt 64).toNat
+  if s == 0 then x else (x <<< s) ||| (x >>> ((64 : UInt64) - s))
 
 def sliceLen (s : Array α) : Result Int64 :=
   if (s.size : Int) > i64MaxInt then .ub "slice length overflows i64"

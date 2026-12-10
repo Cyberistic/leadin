@@ -43,9 +43,15 @@ Following [google/anneal](https://github.com/google/anneal), `leadin'` separates
 3. **Adversarial red-teaming (fail-closed by construction):**
    - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 31 hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, unproved IR-cert receipts, forbidden inline specs, and tampered/unsandboxed receipts — all must be rejected.
 
-## Experimental Results (TinyQuery)
+## Experimental Results (TinyQuery, Odin Stdlib Crypto & ZKP)
 
-`leadin'` has been evaluated directly against production Odin procedures from TinyQuery (3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal` & self-aliasing LZ77 `copy_run`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops) — proving **165 theorems** across **24 verified targets** with **0 `sorry`** and **0 custom axioms**, audited end-to-end in **33 ms**. See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full report and comparison against `google/anneal`.
+`leadin'` currently verifies **192 audited theorems** across **29 targets** (0 `sorry`, 0 custom axioms), backed by **1,107 differential compiler grounding cases** (`odin -o:none` vs. `odin -o:speed` vs. Lean `Captured` vs. `OdinIR`) and **31 adversarial negative tests**:
+
+- **TinyQuery (`examples/tinyquery/`, 25 targets, 171 theorems):** 3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag, bit-unpacking (`read_bits_u64` + `raw_data` unaligned load) & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal` & self-aliasing LZ77 `copy_run`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops.
+- **Odin Stdlib Crypto (`examples/crypto/`, 3 targets, 13 theorems):** Direct verification of Odin's official `core:crypto/` — **ChaCha20** `quarter_round` ($2^{128}$ bijectivity + RFC 8439 §2.1.1 vector), **NIST FIPS-204 post-quantum ML-DSA (Dilithium)** `montgomery_reduce`/`reduce32`/`caddq` (congruence mod $Q = 8380417$ and sharp bounds), and **`_subtle`** constant-time equality (`byte_eq`/`u32_eq`/`u64_eq`).
+- **ZKP Prime Field & Poseidon2 (`examples/zkp/`, 1 target, 8 theorems):** BabyBear prime field ($P = 2013265921$) ring axioms, degree-7 S-box ($x^7 \bmod P$), and exact 4×4 circulant MDS permutation invertibility over $\mathbb{F}_P^4$.
+
+See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full comparison against `google/anneal` and [`docs/benchmarks.md`](docs/benchmarks.md) for formal speed benchmarks (**14–16 ms** capture, **2.48 s** parallel Seatbelt `verify-all --jobs=8` across all 29 targets, **40 ms** full `leadin audit`).
 
 ## Quickstart
 

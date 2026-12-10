@@ -885,7 +885,26 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 			fmt.sbprintf(&sb, "let mut h : SepHeap := h\n")
 		}
 	}
-	if serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb); serr != "" {
+	// Local `::` integer constants are registered in `ctx.consts` for the
+	// duration of this procedure's translation only; restore afterwards so
+	// they cannot leak into other procedures (nested resolves snapshot the
+	// consts visible at their entry, including an outer proc's locals).
+	saved_consts := make(map[Sym_Key]^Const_Info)
+	for k, v in ctx.consts {
+		saved_consts[k] = v
+	}
+	serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb)
+	extra_const_keys: [dynamic]Sym_Key
+	for k in ctx.consts {
+		if _, kept := saved_consts[k]; !kept { append(&extra_const_keys, k) }
+	}
+	for k in extra_const_keys {
+		delete_key(&ctx.consts, k)
+	}
+	for k, v in saved_consts {
+		ctx.consts[k] = v
+	}
+	if serr != "" {
 		return serr
 	}
 	if info.is_void && (info.mut_param_name != "" || info.mutates_heap) {
@@ -2423,6 +2442,35 @@ translate_local_decl :: proc(
 	sb: ^strings.Builder,
 ) -> string {
 	if !vd.is_mutable {
+		if len(vd.names) == 1 && len(vd.values) == 1 {
+			if id, id_ok := vd.names[0].derived.(^ast.Ident); id_ok && id.name != "_" {
+				if _, shadowed := locals[id.name]; shadowed {
+					return pos_err(vd.names[0].pos, "local constant '%s' shadows a local variable (unsupported)", id.name)
+				}
+				ct, uv, iv, hu, hi, cok := parse_const_int_expr(vd.values[0])
+				if cok {
+					if vd.type != nil {
+						vt, verr := resolve_type_expr(ctx, pinfo.pkg, vd.type)
+						if verr != "" { return verr }
+						ct = vt
+					}
+					cinfo := new(Const_Info)
+					cinfo^ = Const_Info{
+						pkg       = pinfo.pkg,
+						odin_name = id.name,
+						lean_name = id.name,
+						type      = ct,
+						val_u64   = uv,
+						has_u64   = hu,
+						val_i64   = iv,
+						has_i64   = hi,
+						expr      = vd.values[0],
+					}
+					ctx.consts[Sym_Key{pkg = pinfo.pkg, name = id.name}] = cinfo
+					return ""
+				}
+			}
+		}
 		return pos_err(vd.pos, "local constant declarations inside procs are unsupported")
 	}
 	explicit_t := Odin_Type{}
@@ -3110,6 +3158,12 @@ infer_expr_type :: proc(
 				if pid.name == "bits" && sel.field.name == "count_ones" {
 					return Odin_Type{kind = .U64}, true
 				}
+				if pid.name == "bits" && sel.field.name == "rotate_left32" {
+					return Odin_Type{kind = .U32}, true
+				}
+				if pid.name == "bits" && sel.field.name == "rotate_left64" {
+					return Odin_Type{kind = .U64}, true
+				}
 				if pid.name == "intrinsics" && sel.field.name == "unaligned_load" && len(n.args) == 1 {
 					if slice_expr, _, slice_pok := slice_unaligned_load_parts(ctx, pinfo, n.args[0]); slice_pok {
 						if slice_t, slice_sok := infer_expr_type(ctx, pinfo, locals, slice_expr); slice_sok && is_slice_u8_or_string(slice_t) {
@@ -3232,6 +3286,12 @@ emit_scalar_cast :: proc(from_t, to_t: Odin_Type, inner: string, pos: tokenizer.
 	if to_t.kind == .U16 && from_t.kind == .U8 {
 		return fmt.tprintf("(u8ToU16 (%s))", inner), ""
 	}
+	if to_t.kind == .U32 && from_t.kind == .U8 {
+		return fmt.tprintf("(u8ToU32 (%s))", inner), ""
+	}
+	if to_t.kind == .U8 && from_t.kind == .U32 {
+		return fmt.tprintf("(u32ToU8 (%s))", inner), ""
+	}
 	if to_t.kind == .I64 && from_t.kind == .BOOL {
 		return fmt.tprintf("(boolToI64 (%s))", inner), ""
 	}
@@ -3270,9 +3330,10 @@ emit_shift_op :: proc(t: Odin_Type, is_left: bool, ls, rs: string, pos: tokenize
 	case .U64: fn = is_left ? "u64Shl" : "u64Shr"
 	case .I64: fn = is_left ? "i64Shl" : "i64Shr"
 	case .U32: fn = is_left ? "u32Shl" : "u32Shr"
+	case .I32: fn = is_left ? "i32Shl" : "i32Shr"
 	case .U16: fn = is_left ? "u16Shl" : "u16Shr"
 	case .U8:  fn = is_left ? "u8Shl"  : "u8Shr"
-	case .INVALID, .BOOL, .I32, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE, .I16, .RAWPTR, .SEP_HEAP:
+	case .INVALID, .BOOL, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE, .I16, .RAWPTR, .SEP_HEAP:
 		return "", pos_err(pos, "unsupported shift operand type")
 	}
 	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
@@ -4027,6 +4088,24 @@ translate_call_expr :: proc(
 			a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .U64})
 			if e0 != "" { return "", Odin_Type{}, e0 }
 			return fmt.tprintf("(u64CountOnes (%s))", a0), Odin_Type{kind = .U64}, ""
+		}
+		if pid.name == "bits" && sel.field.name == "rotate_left32" && len(n.args) == 2 {
+			a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .U32})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			if t0.kind != .U32 { return "", Odin_Type{}, pos_err(n.args[0].pos, "bits.rotate_left32 first argument must have type u32") }
+			a1, t1, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .I64})
+			if e1 != "" { return "", Odin_Type{}, e1 }
+			if t1.kind != .I64 { return "", Odin_Type{}, pos_err(n.args[1].pos, "bits.rotate_left32 second argument must have type int") }
+			return fmt.tprintf("(u32RotateLeft (%s) (%s))", a0, a1), Odin_Type{kind = .U32}, ""
+		}
+		if pid.name == "bits" && sel.field.name == "rotate_left64" && len(n.args) == 2 {
+			a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .U64})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			if t0.kind != .U64 { return "", Odin_Type{}, pos_err(n.args[0].pos, "bits.rotate_left64 first argument must have type u64") }
+			a1, t1, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .I64})
+			if e1 != "" { return "", Odin_Type{}, e1 }
+			if t1.kind != .I64 { return "", Odin_Type{}, pos_err(n.args[1].pos, "bits.rotate_left64 second argument must have type int") }
+			return fmt.tprintf("(u64RotateLeft (%s) (%s))", a0, a1), Odin_Type{kind = .U64}, ""
 		}
 
 		tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name

@@ -182,6 +182,10 @@ module_to_lean_path :: proc(mod_name: string) -> (string, bool) {
 	src_dir := ""
 	if mod_name == "TinyQueryVerified" || strings.has_prefix(mod_name, "TinyQueryVerified.") {
 		src_dir = "examples/tinyquery"
+	} else if mod_name == "ZkpVerified" || strings.has_prefix(mod_name, "ZkpVerified.") {
+		src_dir = "examples/zkp"
+	} else if mod_name == "CryptoVerified" || strings.has_prefix(mod_name, "CryptoVerified.") {
+		src_dir = "examples/crypto"
 	} else if mod_name == "LeadinTheory" || strings.has_prefix(mod_name, "LeadinTheory.") {
 		src_dir = "theory"
 	} else if mod_name == "LeadinNeg" || strings.has_prefix(mod_name, "LeadinNeg.") {
@@ -193,6 +197,51 @@ module_to_lean_path :: proc(mod_name: string) -> (string, bool) {
 	}
 	rel, _ := strings.replace_all(mod_name, ".", "/")
 	return fmt.tprintf("%s/%s.lean", src_dir, rel), true
+}
+
+@(private)
+collect_default_receipts :: proc(out: ^[dynamic]string) -> string {
+	dirs := [?]string{"examples/tinyquery", "examples/zkp", "examples/crypto"}
+	for d in dirs {
+		if !os.exists(d) { continue }
+		infos, err := os.read_all_directory_by_path(d, context.allocator)
+		if err != nil {
+			return fmt.tprintf("cannot read %s: %v", d, err)
+		}
+		for fi in infos {
+			if fi.type == .Regular && strings.has_suffix(fi.name, "receipt.json") {
+				append(out, fmt.tprintf("%s/%s", d, fi.name))
+			}
+		}
+	}
+	slice.sort(out[:])
+	return ""
+}
+
+@(private)
+collect_workspace_lean_files :: proc(out: ^[dynamic]string) -> string {
+	dirs := [?]string{
+		"theory",
+		"examples/tinyquery/TinyQueryVerified",
+		"examples/zkp/ZkpVerified",
+		"examples/crypto/CryptoVerified",
+	}
+	for d in dirs {
+		if cerr := collect_lean_files(d, out); cerr != "" {
+			return cerr
+		}
+	}
+	roots := [?]string{
+		"examples/tinyquery/TinyQueryVerified.lean",
+		"examples/zkp/ZkpVerified.lean",
+		"examples/crypto/CryptoVerified.lean",
+	}
+	for r in roots {
+		if os.exists(r) {
+			append(out, r)
+		}
+	}
+	return ""
 }
 
 @(private)
@@ -281,6 +330,8 @@ audit_tcb_boundaries :: proc() -> string {
 				imp := strings.trim_space(trimmed[len("import "):])
 				if strings.contains(imp, "LeadinTheory") ||
 				   strings.contains(imp, "TinyQueryVerified") ||
+				   strings.contains(imp, "ZkpVerified") ||
+				   strings.contains(imp, "CryptoVerified") ||
 				   strings.contains(imp, "LeadinNeg") {
 					return fmt.tprintf("%s:%d: disallowed TCB import '%s'", p, idx+1, trimmed)
 				}
@@ -566,17 +617,10 @@ run_audit :: proc(args: []string) -> int {
 	}
 
 	if len(receipts) == 0 {
-		infos, err := os.read_all_directory_by_path("examples/tinyquery", context.allocator)
-		if err != nil {
-			fmt.eprintfln("AUDIT FAILED: cannot read examples/tinyquery: %v", err)
+		if rerr := collect_default_receipts(&receipts); rerr != "" {
+			fmt.eprintfln("AUDIT FAILED: %s", rerr)
 			return 1
 		}
-		for fi in infos {
-			if fi.type == .Regular && strings.has_suffix(fi.name, "receipt.json") {
-				append(&receipts, fmt.tprintf("examples/tinyquery/%s", fi.name))
-			}
-		}
-		slice.sort(receipts[:])
 	}
 	if len(receipts) == 0 {
 		fmt.eprintln("AUDIT FAILED: no receipt files found")
@@ -589,16 +633,9 @@ run_audit :: proc(args: []string) -> int {
 	}
 
 	scan_paths: [dynamic]string
-	if cerr := collect_lean_files("theory", &scan_paths); cerr != "" {
+	if cerr := collect_workspace_lean_files(&scan_paths); cerr != "" {
 		fmt.eprintfln("AUDIT FAILED (scan): %s", cerr)
 		return 1
-	}
-	if cerr := collect_lean_files("examples/tinyquery/TinyQueryVerified", &scan_paths); cerr != "" {
-		fmt.eprintfln("AUDIT FAILED (scan): %s", cerr)
-		return 1
-	}
-	if os.exists("examples/tinyquery/TinyQueryVerified.lean") {
-		append(&scan_paths, "examples/tinyquery/TinyQueryVerified.lean")
 	}
 	for p in scan_paths {
 		if perr := preflight_lean_file(p); perr != "" {

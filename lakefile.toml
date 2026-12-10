@@ -1,6 +1,6 @@
 name = "leadin"
 version = "0.1.0"
-defaultTargets = ["LeadinTrusted", "leadin-audit", "LeadinTheory", "TinyQueryVerified"]
+defaultTargets = ["LeadinTrusted", "leadin-audit", "LeadinTheory", "TinyQueryVerified", "ZkpVerified", "CryptoVerified"]
 
 [[lean_lib]]
 name = "LeadinTrusted"
@@ -18,6 +18,14 @@ srcDir = "theory"
 [[lean_lib]]
 name = "TinyQueryVerified"
 srcDir = "examples/tinyquery"
+
+[[lean_lib]]
+name = "ZkpVerified"
+srcDir = "examples/zkp"
+
+[[lean_lib]]
+name = "CryptoVerified"
+srcDir = "examples/crypto"
 
 [[lean_lib]]
 name = "LeadinNeg"

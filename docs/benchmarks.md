@@ -1,0 +1,42 @@
+# `leadin'` Speed Benchmarks vs. Raw Lean 4
+
+Every measurement below was collected by [`benchmarks/bench_vs_lean4.sh`](../benchmarks/bench_vs_lean4.sh) following [`AGENTS.md`](../AGENTS.md) §5: **one fresh process per timed run**, gated before every measurement on available memory and load average, under a per-command wall-clock watchdog, with an A/B noise-floor check first.
+
+## System & Gate Numbers
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-10T13:08:37Z` |
+| OS | macOS 26.3 (25D125) |
+| CPU | Apple M2 Pro (12 cores) |
+| Total / Available RAM at start | 16,384 MB / 6,540 MB (gate refuses `< 2048 MB`) |
+| Load average (1 min, start) | `1.50` (gate refuses `> 24`) |
+| Odin | `/opt/homebrew/bin/odin version dev-2026-12:709b1cf51` |
+| Lean 4 | `Lean 4.36.0` (`arm64-apple-darwin24.6.0`, `leanprover/lean4:v4.36.0`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor | `leadin audit` median A `40 ms` vs. median B `40 ms` (`\|Δ\| = 0 ms`) |
+
+## Measured Results (29 Verified Targets, 192 Theorems)
+
+| Benchmark | min (ms) | median (ms) | max (ms) | samples (ms) |
+| :--- | ---: | ---: | ---: | :--- |
+| A/B noise floor A: `./build/leadin audit` | 39 | **40** | 40 | `40, 40, 39` |
+| A/B noise floor B: `./build/leadin audit` (identical) | 40 | **40** | 40 | `40, 40, 40` |
+| `leadin capture`: `eval.odin` (`tri_and,tri_or,tri_not,ascii_fold`) | 16 | **16** | 17 | `16, 17, 16` |
+| `leadin capture`: `snappy.odin copy_run` (`--profile=sep-heap --total-folds`) | 14 | **14** | 14 | `14, 14, 14` |
+| Raw `lake env lean`: `Stage0/Proof.lean` | 290 | **293** | 293 | `293, 293, 290` |
+| `leadin verify` (warm Lake + Seatbelt + audit): `Stage0.Proof` | 435 | **435** | 444 | `435, 444, 435` |
+| Raw `lake env lean`: `Stage6/ScalarIRProof.lean` | 568 | **576** | 587 | `568, 576, 587` |
+| `leadin verify`: `Stage6.ScalarIRProof` (`--certify-ir`) | 509 | **512** | 516 | `509, 512, 516` |
+| Raw `lake env lean`: `Stage7/IEEE754IRProof.lean` | 1,498 | **1,538** | 1,554 | `1498, 1554, 1538` |
+| `leadin verify`: `Stage7.IEEE754IRProof` (`--certify-ir`) | 546 | **553** | 567 | `546, 567, 553` |
+| `./build/leadin audit` (94 files preflighted + 29 receipts SHA-256) | 40 | **40** | 41 | `40, 41, 40` |
+| `./build/leadin verify-all --jobs=8` (parallel Seatbelt build + kernel audit) | 2,472 | **2,479** | 2,504 | `2504, 2479, 2472` |
+| `./build/leadin verify-all --jobs=1` (sequential baseline) | 10,146 | **10,294** | 10,316 | `10316, 10294, 10146` |
+
+## Key Takeaways
+
+- **Sub-20 ms frontend extraction:** `leadin capture` parses real Odin ASTs and emits deterministic Lean 4 in **14–16 ms**, orders of magnitude faster than full `rustc` + Charon + Aeneas pipelines.
+- **4.15× multi-core verification speedup:** `leadin verify-all --jobs=8` builds and freshly kernel-audits all **29 receipts / 192 theorems** inside macOS Seatbelt in **2.48 s** vs. **10.29 s** single-threaded.
+- **40 ms cryptographic CI audit:** `./build/leadin audit` re-preflights all 94 Lean files, checks TCB import boundaries, and verifies every live source/captured/proof/spec/IR-cert/sandbox/TCB SHA-256 digest in **40 ms**.
+- **Honest scope note:** `raw lake env lean` re-elaborates a `.lean` proof file from scratch, whereas warm-cache `leadin verify` reuses up-to-date `.olean` artifacts and replays `leadin-audit` inside Seatbelt — demonstrating how SHA-256-pinned incremental verification beats re-elaborating untouched proofs while preserving `{propext, Classical.choice, Quot.sound}` kernel soundness.

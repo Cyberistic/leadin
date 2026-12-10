@@ -3,7 +3,6 @@ package main
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:thread"
@@ -158,17 +157,10 @@ run_verify_all :: proc(args: []string) -> int {
 	}
 
 	if !has_receipts_arg {
-		infos, err := os.read_all_directory_by_path("examples/tinyquery", context.allocator)
-		if err != nil {
-			fmt.eprintfln("VERIFY-ALL FAILED: cannot read examples/tinyquery: %v", err)
+		if rerr := collect_default_receipts(&receipts); rerr != "" {
+			fmt.eprintfln("VERIFY-ALL FAILED: %s", rerr)
 			return 1
 		}
-		for fi in infos {
-			if fi.type == .Regular && strings.has_suffix(fi.name, "receipt.json") {
-				append(&receipts, fmt.tprintf("examples/tinyquery/%s", fi.name))
-			}
-		}
-		slice.sort(receipts[:])
 	}
 	if len(receipts) == 0 {
 		fmt.eprintln("VERIFY-ALL FAILED: no receipt files found")
@@ -181,16 +173,9 @@ run_verify_all :: proc(args: []string) -> int {
 		return 1
 	}
 	scan_paths: [dynamic]string
-	if cerr := collect_lean_files("theory", &scan_paths); cerr != "" {
+	if cerr := collect_workspace_lean_files(&scan_paths); cerr != "" {
 		fmt.eprintfln("VERIFY-ALL FAILED (scan): %s", cerr)
 		return 1
-	}
-	if cerr := collect_lean_files("examples/tinyquery/TinyQueryVerified", &scan_paths); cerr != "" {
-		fmt.eprintfln("VERIFY-ALL FAILED (scan): %s", cerr)
-		return 1
-	}
-	if os.exists("examples/tinyquery/TinyQueryVerified.lean") {
-		append(&scan_paths, "examples/tinyquery/TinyQueryVerified.lean")
 	}
 	for p in scan_paths {
 		if perr := preflight_lean_file(p); perr != "" {
@@ -201,9 +186,17 @@ run_verify_all :: proc(args: []string) -> int {
 
 	live_tcb_sha, _ := hash_tcb_files()
 
-	// Step 2: one sandboxed Lake build of all proof modules + the auditor.
+	// Step 2: one sandboxed Lake build of all proof libraries + the auditor.
 	build_start := time.tick_now()
-	build_cmd := wrap_sandboxed_cmd([]string{"lake", "build", "TinyQueryVerified", "leadin-audit"})
+	build_args: [dynamic]string
+	append(&build_args, "lake", "build", "TinyQueryVerified", "leadin-audit")
+	if os.exists("examples/zkp/ZkpVerified.lean") {
+		append(&build_args, "ZkpVerified")
+	}
+	if os.exists("examples/crypto/CryptoVerified.lean") {
+		append(&build_args, "CryptoVerified")
+	}
+	build_cmd := wrap_sandboxed_cmd(build_args[:])
 	bstate, bstdout, bstderr, berr := os.process_exec(os.Process_Desc{command = build_cmd}, context.allocator)
 	build_ms := int(time.tick_since(build_start) / time.Millisecond)
 	if berr != nil || bstate.exit_code != 0 {
