@@ -196,6 +196,9 @@ run_verify_all :: proc(args: []string) -> int {
 	if os.exists("examples/crypto/CryptoVerified.lean") {
 		append(&build_args, "CryptoVerified")
 	}
+	if os.exists("examples/bb5/BB5Verified.lean") {
+		append(&build_args, "BB5Verified")
+	}
 	build_cmd := wrap_sandboxed_cmd(build_args[:])
 	bstate, bstdout, bstderr, berr := os.process_exec(os.Process_Desc{command = build_cmd}, context.allocator)
 	build_ms := int(time.tick_since(build_start) / time.Millisecond)

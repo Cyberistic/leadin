@@ -40,3 +40,28 @@ Every measurement below was collected by [`benchmarks/bench_vs_lean4.sh`](../ben
 - **4.15× multi-core verification speedup:** `leadin verify-all --jobs=8` builds and freshly kernel-audits all **29 receipts / 192 theorems** inside macOS Seatbelt in **2.48 s** vs. **10.29 s** single-threaded.
 - **40 ms cryptographic CI audit:** `./build/leadin audit` re-preflights all 94 Lean files, checks TCB import boundaries, and verifies every live source/captured/proof/spec/IR-cert/sandbox/TCB SHA-256 digest in **40 ms**.
 - **Honest scope note:** `raw lake env lean` re-elaborates a `.lean` proof file from scratch, whereas warm-cache `leadin verify` reuses up-to-date `.olean` artifacts and replays `leadin-audit` inside Seatbelt — demonstrating how SHA-256-pinned incremental verification beats re-elaborating untouched proofs while preserving `{propext, Classical.choice, Quot.sound}` kernel soundness.
+
+---
+
+## Busy Beaver BB(5) 47,176,870-Step Speed Showdown
+
+Collected by [`benchmarks/bench_bb5_speed.sh`](../benchmarks/bench_bb5_speed.sh) on Marxen & Buntrock's 1989 BB(5) Champion (`1RB1LC_1RC1RB_1RD0LE_1LA1LD_1RZ0LA`: halts from the blank tape in **47,176,870 steps**, leaving **4,098 ones**).
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-10T13:22:18Z` |
+| CPU / Available RAM / Load1 | Apple M2 Pro (12 cores) / 5,981 MB / `2.10` |
+| Rounds / A/B noise floor | 3 fresh processes each / `57 ms` vs `57 ms` (`\|Δ\| = 0 ms`) |
+
+| Approach | Trust Model | min (ms) | median (ms) | max (ms) | samples (ms) |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| Native Odin sim (`-o:speed`, `bb5_odin_sim`) | Unverified native execution | 58 | **58** | 61 | `61, 58, 58` |
+| Compiled Lean 4 zipper sim (`bb5-lean-sim`) | Compiled Lean C runtime (`native_decide` cost floor) | 334 | **335** | 339 | `335, 339, 334` |
+| Pure Lean 4 kernel macro-step proof (`BB5Verified/ChampionProof.lean`) | **Pure kernel (`[Quot.sound, propext]`, 0 `native_decide`)** | 420 | **421** | 445 | `445, 421, 420` |
+| Full `leadin verify` (`BB5Verified.ChampionProof`) | **Pure kernel + Seatbelt + Odin AST capture + receipt** | 443 | **445** | 451 | `451, 443, 445` |
+| `leadin audit` (`bb5_champion_receipt.json`) | Cryptographic receipt + preflight + TCB check | 35 | **35** | 35 | `35, 35, 35` |
+
+### Key BB(5) Showdown Findings
+- **Native Odin vs. Compiled Lean 4 simulation:** Odin (`-o:speed`) executes all 47,176,870 steps in **58 ms** vs. compiled Lean 4's **335 ms** (**5.78× faster**).
+- **Pure kernel macro-step acceleration vs. `native_decide`:** Proving all 47,176,870 steps & 4,098 ones via our 15-step Collatz macro-acceleration in Lean's **pure kernel** takes **421 ms** (and **445 ms** end-to-end via `leadin verify`) — practically matching compiled Lean 4's **335 ms** *execution alone* (before `native_decide`'s C codegen/compilation overhead!) while eliminating `Lean.ofReduceBool` compiler trust completely (`#print axioms`: only `[Quot.sound, propext]`).
+

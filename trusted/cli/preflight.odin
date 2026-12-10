@@ -186,6 +186,8 @@ module_to_lean_path :: proc(mod_name: string) -> (string, bool) {
 		src_dir = "examples/zkp"
 	} else if mod_name == "CryptoVerified" || strings.has_prefix(mod_name, "CryptoVerified.") {
 		src_dir = "examples/crypto"
+	} else if mod_name == "BB5Verified" || strings.has_prefix(mod_name, "BB5Verified.") {
+		src_dir = "examples/bb5"
 	} else if mod_name == "LeadinTheory" || strings.has_prefix(mod_name, "LeadinTheory.") {
 		src_dir = "theory"
 	} else if mod_name == "LeadinNeg" || strings.has_prefix(mod_name, "LeadinNeg.") {
@@ -201,7 +203,7 @@ module_to_lean_path :: proc(mod_name: string) -> (string, bool) {
 
 @(private)
 collect_default_receipts :: proc(out: ^[dynamic]string) -> string {
-	dirs := [?]string{"examples/tinyquery", "examples/zkp", "examples/crypto"}
+	dirs := [?]string{"examples/tinyquery", "examples/zkp", "examples/crypto", "examples/bb5"}
 	for d in dirs {
 		if !os.exists(d) { continue }
 		infos, err := os.read_all_directory_by_path(d, context.allocator)
@@ -225,6 +227,7 @@ collect_workspace_lean_files :: proc(out: ^[dynamic]string) -> string {
 		"examples/tinyquery/TinyQueryVerified",
 		"examples/zkp/ZkpVerified",
 		"examples/crypto/CryptoVerified",
+		"examples/bb5/BB5Verified",
 	}
 	for d in dirs {
 		if cerr := collect_lean_files(d, out); cerr != "" {
@@ -235,6 +238,7 @@ collect_workspace_lean_files :: proc(out: ^[dynamic]string) -> string {
 		"examples/tinyquery/TinyQueryVerified.lean",
 		"examples/zkp/ZkpVerified.lean",
 		"examples/crypto/CryptoVerified.lean",
+		"examples/bb5/BB5Verified.lean",
 	}
 	for r in roots {
 		if os.exists(r) {
@@ -332,6 +336,7 @@ audit_tcb_boundaries :: proc() -> string {
 				   strings.contains(imp, "TinyQueryVerified") ||
 				   strings.contains(imp, "ZkpVerified") ||
 				   strings.contains(imp, "CryptoVerified") ||
+				   strings.contains(imp, "BB5Verified") ||
 				   strings.contains(imp, "LeadinNeg") {
 					return fmt.tprintf("%s:%d: disallowed TCB import '%s'", p, idx+1, trimmed)
 				}

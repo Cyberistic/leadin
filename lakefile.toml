@@ -1,6 +1,6 @@
 name = "leadin"
 version = "0.1.0"
-defaultTargets = ["LeadinTrusted", "leadin-audit", "LeadinTheory", "TinyQueryVerified", "ZkpVerified", "CryptoVerified"]
+defaultTargets = ["LeadinTrusted", "leadin-audit", "LeadinTheory", "TinyQueryVerified", "ZkpVerified", "CryptoVerified", "BB5Verified"]
 
 [[lean_lib]]
 name = "LeadinTrusted"
@@ -26,6 +26,15 @@ srcDir = "examples/zkp"
 [[lean_lib]]
 name = "CryptoVerified"
 srcDir = "examples/crypto"
+
+[[lean_lib]]
+name = "BB5Verified"
+srcDir = "examples/bb5"
+
+[[lean_exe]]
+name = "bb5-lean-sim"
+srcDir = "benchmarks/bb5"
+root = "BB5LeanSimMain"
 
 [[lean_lib]]
 name = "LeadinNeg"
