@@ -30,8 +30,8 @@ main :: proc() {
 
 print_usage :: proc() {
 	fmt.eprintln("usage:")
-	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] --module=<Mod> --out=<file.lean>")
-	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
+	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] --module=<Mod> --out=<file.lean>")
+	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
 	fmt.eprintln("  leadin audit [--receipts=r1.json,r2.json]")
 }
 
@@ -75,6 +75,7 @@ run_capture :: proc(args: []string) -> int {
 	source_path := ""
 	module_name := ""
 	out_path := ""
+	profile := "scalar"
 	procs: [dynamic]string
 	extras: [dynamic]capture.Extra_Source
 
@@ -90,6 +91,8 @@ run_capture :: proc(args: []string) -> int {
 			append(&extras, ex)
 		} else if strings.has_prefix(arg, "--module=") {
 			module_name = arg[len("--module="):]
+		} else if strings.has_prefix(arg, "--profile=") {
+			profile = arg[len("--profile="):]
 		} else if strings.has_prefix(arg, "--out=") {
 			out_path = arg[len("--out="):]
 		} else if !strings.has_prefix(arg, "--") && source_path == "" {
@@ -98,6 +101,11 @@ run_capture :: proc(args: []string) -> int {
 			fmt.eprintfln("error: unknown argument: %s", arg)
 			return 1
 		}
+	}
+
+	if profile != "scalar" && profile != "sep-heap" {
+		fmt.eprintfln("error: invalid --profile value: %s (expected scalar or sep-heap)", profile)
+		return 1
 	}
 
 	if source_path == "" || module_name == "" || out_path == "" || len(procs) == 0 {
@@ -110,6 +118,7 @@ run_capture :: proc(args: []string) -> int {
 		extra_sources = extras[:],
 		procs         = procs[:],
 		module_name   = module_name,
+		sep_heap      = profile == "sep-heap",
 	})
 	if err != "" {
 		fmt.eprintfln("CAPTURE FAILED: %s", err)
@@ -138,6 +147,7 @@ run_verify :: proc(args: []string) -> int {
 	captured_mod := ""
 	proof_mod := ""
 	receipt_path := ""
+	profile := "scalar"
 	procs: [dynamic]string
 	extras: [dynamic]capture.Extra_Source
 	spec_mods: [dynamic]string
@@ -167,10 +177,17 @@ run_verify :: proc(args: []string) -> int {
 			for t in split_csv(arg[len("--theorems="):]) { append(&theorems, t) }
 		} else if strings.has_prefix(arg, "--receipt=") {
 			receipt_path = arg[len("--receipt="):]
+		} else if strings.has_prefix(arg, "--profile=") {
+			profile = arg[len("--profile="):]
 		} else {
 			fmt.eprintfln("error: unknown argument: %s", arg)
 			return 1
 		}
+	}
+
+	if profile != "scalar" && profile != "sep-heap" {
+		fmt.eprintfln("error: invalid --profile value: %s (expected scalar or sep-heap)", profile)
+		return 1
 	}
 
 	if source_path == "" || captured_out == "" || captured_mod == "" || proof_mod == "" || len(procs) == 0 || len(theorems) == 0 {
@@ -183,6 +200,7 @@ run_verify :: proc(args: []string) -> int {
 		extra_sources = extras[:],
 		procs         = procs[:],
 		module_name   = captured_mod,
+		sep_heap      = profile == "sep-heap",
 	})
 	if cerr != "" {
 		fmt.eprintfln("VERIFY FAILED (capture): %s", cerr)
@@ -217,7 +235,7 @@ run_verify :: proc(args: []string) -> int {
 	captured_sha256 := string(hex.encode(cap_digest[:]))
 
 	// Step 2: Run `lake build <proof_mod> leadin-audit`
-	build_cmd := []string{"lake", "build", proof_mod, "leadin-audit"}
+	build_cmd := wrap_sandboxed_cmd([]string{"lake", "build", proof_mod, "leadin-audit"})
 	bstate, bstdout, bstderr, berr := os.process_exec(os.Process_Desc{command = build_cmd}, context.allocator)
 	if berr != nil || bstate.exit_code != 0 {
 		fmt.eprintfln("VERIFY FAILED (lake build): exit=%d err=%v", bstate.exit_code, berr)
@@ -236,7 +254,7 @@ run_verify :: proc(args: []string) -> int {
 	}
 	append(&audit_cmd, fmt.tprintf("--theorems=%s", strings.join(theorems[:], ",")))
 
-	astate, astdout, astderr, aerr := os.process_exec(os.Process_Desc{command = audit_cmd[:]}, context.allocator)
+	astate, astdout, astderr, aerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(audit_cmd[:])}, context.allocator)
 	if aerr != nil || astate.exit_code != 0 {
 		fmt.eprintfln("VERIFY FAILED (leadin-audit): exit=%d err=%v", astate.exit_code, aerr)
 		if len(astdout) > 0 { fmt.eprintln(string(astdout)) }
@@ -299,6 +317,7 @@ run_verify :: proc(args: []string) -> int {
 		odin_ver,
 		lean_ver,
 		audit_json,
+		sandbox_name(),
 	)
 
 	if receipt_path != "" {
@@ -425,6 +444,7 @@ build_receipt_json :: proc(
 	odin_ver: string,
 	lean_ver: string,
 	audit_json: string,
+	sandbox: string,
 ) -> string {
 	sb := strings.builder_make()
 	strings.write_string(&sb, "{\n")
@@ -456,7 +476,14 @@ build_receipt_json :: proc(
 	fmt.sbprintf(&sb, "  \"tcb_files\": %s,\n", tcb_files_json)
 	fmt.sbprintf(&sb, "  \"odin_version\": \"%s\",\n", json_escape(odin_ver))
 	fmt.sbprintf(&sb, "  \"lean_toolchain\": \"%s\",\n", json_escape(lean_ver))
-	fmt.sbprintf(&sb, "  \"audit\": %s\n", audit_json)
+	fmt.sbprintf(&sb, "  \"audit\": %s,\n", audit_json)
+	strings.write_string(&sb, "  \"taint\": {\n")
+	fmt.sbprintf(&sb, "    \"heap_profile\": \"%s\",\n", json_escape(res.heap_profile))
+	fmt.sbprintf(&sb, "    \"fuel_bounded_procs\": %s,\n", json_string_array(res.fuel_bounded_procs))
+	fmt.sbprintf(&sb, "    \"no_bounds_check_sites\": %s,\n", json_string_array(res.no_bounds_check_sites))
+	fmt.sbprintf(&sb, "    \"opaque_f64_used\": %v,\n", res.opaque_f64_used)
+	fmt.sbprintf(&sb, "    \"sandbox\": \"%s\"\n", json_escape(sandbox))
+	strings.write_string(&sb, "  }\n")
 	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
 }

@@ -34,3 +34,9 @@ import TinyQueryVerified.Stage4.LikePrefixProof
 import TinyQueryVerified.Stage4.ParquetVarintCaptured
 import TinyQueryVerified.Stage4.ParquetVarintSpec
 import TinyQueryVerified.Stage4.ParquetVarintProof
+import TinyQueryVerified.Stage5.SnappyCaptured
+import TinyQueryVerified.Stage5.SnappySpec
+import TinyQueryVerified.Stage5.SnappyProof
+import TinyQueryVerified.Stage5.ThriftCaptured
+import TinyQueryVerified.Stage5.ThriftSpec
+import TinyQueryVerified.Stage5.ThriftProof

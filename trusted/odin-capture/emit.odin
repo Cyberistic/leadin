@@ -19,6 +19,7 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .BOOL:    return "OdinBool"
 	case .U8:      return "U8"
 	case .U16:     return "U16"
+	case .I16:     return "I16"
 	case .I32:     return "I32"
 	case .U32:     return "U32"
 	case .I64:     return "I64"
@@ -42,6 +43,8 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 			return fmt.tprintf("(Option %s)", lean_type_name(t.elem^))
 		}
 		return "Unit"
+	case .RAWPTR:  return "Ptr"
+	case .SEP_HEAP: return "SepHeap"
 	case .TUPLE:
 		if len(t.elems) == 0 { return "Unit" }
 		parts := make([]string, len(t.elems))
@@ -60,6 +63,7 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 	case .BOOL:    return "false"
 	case .U8:      return "(0 : U8)"
 	case .U16:     return "(0 : U16)"
+	case .I16:     return "(0 : I16)"
 	case .I32:     return "(0 : I32)"
 	case .U32:     return "(0 : U32)"
 	case .I64:     return "(0 : I64)"
@@ -77,6 +81,8 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		return fmt.tprintf("(#[] : %s)", lean_type_name(t))
 	case .PTR:
 		return fmt.tprintf("(none : %s)", lean_type_name(t))
+	case .RAWPTR:  return "(Inhabited.default : Ptr)"
+	case .SEP_HEAP: return "(Inhabited.default : SepHeap)"
 	case .TUPLE:
 		parts := make([]string, len(t.elems))
 		for e, i in t.elems {
@@ -98,8 +104,11 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		fmt.sbprintf(&sb, "-- #no_bounds_check sites (verified with full bounds obligations): %s\n",
 			strings.join(ctx.no_bounds_check_sites[:], ", "))
 	}
-	strings.write_string(&sb, "import LeadinTrusted.Semantics\n\n")
-	strings.write_string(&sb, "open LeadinTrusted\n\n")
+	strings.write_string(&sb, "import LeadinTrusted.Semantics\n")
+	if ctx.sep_heap {
+		strings.write_string(&sb, "import LeadinTrusted.SepHeap\n")
+	}
+	strings.write_string(&sb, "\nopen LeadinTrusted\n\n")
 	fmt.sbprintf(&sb, "namespace %s\n\n", module_name)
 
 	if len(ctx.sources) > 0 {
@@ -137,6 +146,9 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		fmt.sbprintf(&sb, "def %s", pinfo.lean_name)
 		if pinfo.needs_fuel {
 			strings.write_string(&sb, " (fuel : Nat)")
+		}
+		if pinfo.uses_heap {
+			strings.write_string(&sb, " (h : SepHeap)")
 		}
 		for prm in pinfo.params {
 			fmt.sbprintf(&sb, " (%s : %s)", lean_ident(prm.name), lean_type_name(prm.type))

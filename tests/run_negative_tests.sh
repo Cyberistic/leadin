@@ -210,4 +210,52 @@ expect_reject "neg_audit_tampered_spec" "hash mismatch" \
   "$LEADIN" audit --receipts="$TAMPERED_RECEIPT"
 rm -f "$TAMPERED_RECEIPT"
 
+expect_reject "neg_sep_dangling" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --profile=sep-heap \
+    --source=/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/parquet/snappy.odin \
+    --procs=load64 \
+    --captured-out=tests/negative/LeadinNeg/SepDanglingCaptured.lean \
+    --captured-mod=LeadinNeg.SepDanglingCaptured \
+    --proof-mod=LeadinNeg.SepDanglingProof \
+    --theorems=LeadinNeg.SepDanglingProof.load64_dangling_no_ub
+
+expect_reject "neg_sep_oob" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --profile=sep-heap \
+    --source=/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/parquet/snappy.odin \
+    --procs=load64 \
+    --captured-out=tests/negative/LeadinNeg/SepOobCaptured.lean \
+    --captured-mod=LeadinNeg.SepOobCaptured \
+    --proof-mod=LeadinNeg.SepOobProof \
+    --theorems=LeadinNeg.SepOobProof.load64_oob_no_ub
+
+UNSANDBOXED_RECEIPT="/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/unsandboxed_receipt.json"
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage0_receipt.json") as f:
+    d = json.load(f)
+d["taint"]["sandbox"] = "none"
+with open(sys.argv[1], "w") as f:
+    json.dump(d, f)
+' "$UNSANDBOXED_RECEIPT"
+
+expect_reject "neg_audit_unsandboxed" "taint.sandbox" \
+  "$LEADIN" audit --receipts="$UNSANDBOXED_RECEIPT"
+rm -f "$UNSANDBOXED_RECEIPT"
+
+NO_TAINT_RECEIPT="/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/no_taint_receipt.json"
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage0_receipt.json") as f:
+    d = json.load(f)
+del d["taint"]
+with open(sys.argv[1], "w") as f:
+    json.dump(d, f)
+' "$NO_TAINT_RECEIPT"
+
+expect_reject "neg_audit_missing_taint" "missing taint object" \
+  "$LEADIN" audit --receipts="$NO_TAINT_RECEIPT"
+rm -f "$NO_TAINT_RECEIPT"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

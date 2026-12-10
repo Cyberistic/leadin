@@ -22,7 +22,7 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 		return res, "capture: at least one procedure name is required"
 	}
 
-	ctx := Capture_Ctx{}
+	ctx := Capture_Ctx{sep_heap = req.sep_heap}
 
 	if err = load_source(&ctx, "", req.source_path, true); err != "" {
 		return res, err
@@ -70,6 +70,36 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 	res.captured_types = ctypes[:]
 
 	res.no_bounds_check_sites = ctx.no_bounds_check_sites[:]
+
+	fuel_procs: [dynamic]string
+	for p in ctx.ordered_procs {
+		if p.needs_fuel { append(&fuel_procs, p.odin_name) }
+	}
+	res.fuel_bounded_procs = fuel_procs[:]
+
+	opaque := false
+	for s in ctx.ordered_structs {
+		if s.has_f64 { opaque = true }
+	}
+	for p in ctx.ordered_procs {
+		if p.uses_f64 { opaque = true }
+		for prm in p.params {
+			if type_contains_f64(&ctx, prm.type) { opaque = true }
+		}
+		if type_contains_f64(&ctx, p.orig_ret_type) || type_contains_f64(&ctx, p.ret_type) {
+			opaque = true
+		}
+	}
+	res.opaque_f64_used = opaque
+
+	if req.sep_heap {
+		res.heap_profile = "sep-heap"
+	} else {
+		res.heap_profile = "pure-value"
+		for p in ctx.ordered_procs {
+			if p.mut_param_name != "" { res.heap_profile = "single-mut-disjoint"; break }
+		}
+	}
 	return res, ""
 }
 
@@ -240,6 +270,7 @@ scalar_int_kind_by_name :: proc(name: string) -> (Type_Kind, bool) {
 	switch name {
 	case "u8", "byte":  return .U8, true
 	case "u16":         return .U16, true
+	case "i16":         return .I16, true
 	case "i32":         return .I32, true
 	case "u32":         return .U32, true
 	case "i64", "int":  return .I64, true
@@ -299,7 +330,7 @@ type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
 			if type_contains_f64(ctx, e) { return true }
 		}
 		return false
-	case .INVALID, .BOOL, .U8, .U16, .I32, .U32, .I64, .U64, .STRING, .ENUM:
+	case .INVALID, .BOOL, .U8, .U16, .I16, .I32, .U32, .I64, .U64, .STRING, .ENUM, .RAWPTR, .SEP_HEAP:
 		return false
 	}
 	return false
@@ -390,12 +421,15 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		case "bool":         return Odin_Type{kind = .BOOL}, ""
 		case "u8", "byte":   return Odin_Type{kind = .U8}, ""
 		case "u16":          return Odin_Type{kind = .U16}, ""
+		case "i16":          return Odin_Type{kind = .I16}, ""
 		case "i32":          return Odin_Type{kind = .I32}, ""
 		case "u32":          return Odin_Type{kind = .U32}, ""
 		case "i64", "int":   return Odin_Type{kind = .I64}, ""
 		case "u64", "uint":  return Odin_Type{kind = .U64}, ""
 		case "f64":          return Odin_Type{kind = .F64}, ""
 		case "string":       return Odin_Type{kind = .STRING}, ""
+		case "rawptr":
+			if ctx.sep_heap { return Odin_Type{kind = .RAWPTR}, "" }
 		}
 		key := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
 		if _, is_e := ctx.enums[key]; is_e {
@@ -542,6 +576,13 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		}
 	}
 
+	if ctx.sep_heap {
+		uses_h, muts_h, serr := scan_heap_usage(ctx, info, lit.body)
+		if serr != "" { return serr }
+		info.uses_heap = uses_h
+		info.mutates_heap = muts_h
+	}
+
 	is_void := lit.type.results == nil || len(lit.type.results.list) == 0
 	info.is_void = is_void
 	info.mut_param_name = mut_param_name
@@ -550,12 +591,22 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	named_ret_names: [dynamic]string
 	named_ret_types: [dynamic]Odin_Type
 	if is_void {
-		if mut_count != 1 {
+		if mut_count != 1 && !info.mutates_heap {
 			return pos_err(lit.pos, "procedure '%s' must have an explicit return type", info.odin_name)
 		}
 		info.orig_ret_type = Odin_Type{}
-		info.ret_type = mut_param_type
-		locals[mut_param_name] = Local_Info{type = mut_param_type, is_mut = true}
+		if mut_count == 1 {
+			info.ret_type = mut_param_type
+			locals[mut_param_name] = Local_Info{type = mut_param_type, is_mut = true}
+			if info.mutates_heap {
+				elems := make([]Odin_Type, 2)
+				elems[0] = mut_param_type
+				elems[1] = Odin_Type{kind = .SEP_HEAP}
+				info.ret_type = Odin_Type{kind = .TUPLE, elems = elems}
+			}
+		} else {
+			info.ret_type = Odin_Type{kind = .SEP_HEAP}
+		}
 	} else {
 		ret_elems: [dynamic]Odin_Type
 		for rfld in lit.type.results.list {
@@ -591,6 +642,12 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		} else {
 			info.ret_type = orig_ret_type
 		}
+		if info.mutates_heap {
+			elems := make([]Odin_Type, 2)
+			elems[0] = info.ret_type
+			elems[1] = Odin_Type{kind = .SEP_HEAP}
+			info.ret_type = Odin_Type{kind = .TUPLE, elems = elems}
+		}
 	}
 	info.named_ret_names = named_ret_names[:]
 	info.named_ret_types = named_ret_types[:]
@@ -612,10 +669,20 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		fmt.sbprintf(&sb, "let mut %s : %s := %s\n", lean_ident(rname), lean_type_name(rtype), zero_value_lean(rtype))
 		locals[rname] = Local_Info{type = rtype, is_mut = true}
 	}
+	if ctx.sep_heap && info.uses_heap {
+		if _, hexists := locals["h"]; hexists {
+			return pos_err(lit.pos, "parameter or named return named 'h' conflicts with the SepHeap parameter")
+		}
+		locals["h"] = Local_Info{type = Odin_Type{kind = .SEP_HEAP}, is_mut = info.mutates_heap}
+		if info.mutates_heap {
+			write_indent(&sb, 2)
+			fmt.sbprintf(&sb, "let mut h : SepHeap := h\n")
+		}
+	}
 	if serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb); serr != "" {
 		return serr
 	}
-	if info.is_void && info.mut_param_name != "" {
+	if info.is_void && (info.mut_param_name != "" || info.mutates_heap) {
 		needs_trailing_ret := true
 		if len(body_blk.stmts) > 0 {
 			if _, is_ret := body_blk.stmts[len(body_blk.stmts)-1].derived.(^ast.Return_Stmt); is_ret {
@@ -624,7 +691,18 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		}
 		if needs_trailing_ret {
 			write_indent(&sb, 2)
-			fmt.sbprintf(&sb, "return %s\n", lean_ident(info.mut_param_name))
+			if info.mut_param_name != "" && info.mutates_heap {
+				fmt.sbprintf(&sb, "return (%s, h)\n", lean_ident(info.mut_param_name))
+			} else if info.mut_param_name != "" {
+				fmt.sbprintf(&sb, "return %s\n", lean_ident(info.mut_param_name))
+			} else {
+				strings.write_string(&sb, "return h\n")
+			}
+		}
+	} else if !info.is_void && len(body_blk.stmts) > 0 {
+		if _, is_for := body_blk.stmts[len(body_blk.stmts)-1].derived.(^ast.For_Stmt); is_for {
+			write_indent(&sb, 2)
+			strings.write_string(&sb, "Result.ub \"unreachable end of procedure\"\n")
 		}
 	}
 	info.body_lean = strings.to_string(sb)
@@ -709,6 +787,188 @@ scan_mutated_slice_params :: proc(body: ^ast.Stmt, params: []Proc_Param) -> []st
 	mutated: [dynamic]string
 	scan_stmt_mutated(body, params, &mutated)
 	return mutated[:]
+}
+
+@(private)
+heap_ptr_cast_elem :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, expr: ^ast.Expr) -> (Odin_Type, ^ast.Expr, bool) {
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Type_Cast:
+		pt, is_ptr := ast.unparen_expr(n.type).derived.(^ast.Pointer_Type)
+		if !is_ptr { return Odin_Type{}, nil, false }
+		elem_t, err := resolve_type_expr(ctx, pinfo.pkg, pt.elem)
+		if err != "" { return Odin_Type{}, nil, false }
+		return elem_t, n.expr, true
+	case ^ast.Call_Expr:
+		// Odin parses `(^T)(x)` as a call whose callee is the pointer type.
+		if len(n.args) != 1 { return Odin_Type{}, nil, false }
+		pt, is_ptr := ast.unparen_expr(n.expr).derived.(^ast.Pointer_Type)
+		if !is_ptr { return Odin_Type{}, nil, false }
+		elem_t, err := resolve_type_expr(ctx, pinfo.pkg, pt.elem)
+		if err != "" { return Odin_Type{}, nil, false }
+		return elem_t, n.args[0], true
+	}
+	return Odin_Type{}, nil, false
+}
+
+@(private)
+heap_read_fn :: proc(elem_kind: Type_Kind) -> (string, bool) {
+	#partial switch elem_kind {
+	case .U8:  return "readByte", true
+	case .I64: return "readI64LE", true
+	case .U64: return "readU64LE", true
+	}
+	return "", false
+}
+
+@(private)
+heap_write_fn :: proc(elem_kind: Type_Kind) -> (string, bool) {
+	#partial switch elem_kind {
+	case .U8:  return "writeByte", true
+	case .I64: return "writeI64LE", true
+	case .U64: return "writeU64LE", true
+	}
+	return "", false
+}
+
+@(private)
+scan_heap_expr :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, expr: ^ast.Expr, uses: ^bool, muts: ^bool) -> string {
+	if expr == nil { return "" }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Call_Expr:
+		for a in n.args {
+			if err := scan_heap_expr(ctx, pinfo, a, uses, muts); err != "" { return err }
+		}
+		ce := ast.unparen_expr(n.expr)
+		key := Sym_Key{}
+		found := false
+		is_intrinsics := false
+		intr_field := ""
+		if id, id_ok := ce.derived.(^ast.Ident); id_ok {
+			key = canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+			_, found = ctx.procs[key]
+		} else if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok {
+			if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok {
+				if pid.name == "intrinsics" {
+					is_intrinsics = true
+					intr_field = sel.field.name
+				} else {
+					tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+					key = canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+					_, found = ctx.procs[key]
+				}
+			}
+		}
+		if is_intrinsics {
+			if intr_field == "unaligned_load" { uses^ = true }
+			if intr_field == "unaligned_store" { uses^ = true; muts^ = true }
+			return ""
+		}
+		if found {
+			if rerr := resolve_proc(ctx, key); rerr != "" { return rerr }
+			target := ctx.procs[key]
+			if target.uses_heap { uses^ = true }
+			if target.mutates_heap { uses^ = true; muts^ = true }
+		}
+	case ^ast.Deref_Expr:
+		if _, _, is_heap := heap_ptr_cast_elem(ctx, pinfo, n.expr); is_heap { uses^ = true }
+		if err := scan_heap_expr(ctx, pinfo, n.expr, uses, muts); err != "" { return err }
+	case ^ast.Type_Cast:
+		if err := scan_heap_expr(ctx, pinfo, n.expr, uses, muts); err != "" { return err }
+	case ^ast.Binary_Expr:
+		if err := scan_heap_expr(ctx, pinfo, n.left, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, n.right, uses, muts); err != "" { return err }
+	case ^ast.Unary_Expr:
+		if err := scan_heap_expr(ctx, pinfo, n.expr, uses, muts); err != "" { return err }
+	case ^ast.Selector_Expr:
+		if err := scan_heap_expr(ctx, pinfo, n.expr, uses, muts); err != "" { return err }
+	case ^ast.Index_Expr:
+		if err := scan_heap_expr(ctx, pinfo, n.expr, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, n.index, uses, muts); err != "" { return err }
+	case ^ast.Slice_Expr:
+		if err := scan_heap_expr(ctx, pinfo, n.expr, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, n.low, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, n.high, uses, muts); err != "" { return err }
+	case ^ast.Comp_Lit:
+		for el in n.elems {
+			if err := scan_heap_expr(ctx, pinfo, el, uses, muts); err != "" { return err }
+		}
+	case ^ast.Field_Value:
+		if err := scan_heap_expr(ctx, pinfo, n.value, uses, muts); err != "" { return err }
+	case ^ast.Ternary_If_Expr:
+		if err := scan_heap_expr(ctx, pinfo, n.cond, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, n.x, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, n.y, uses, muts); err != "" { return err }
+	}
+	return ""
+}
+
+@(private)
+scan_heap_stmt :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, stmt: ^ast.Stmt, uses: ^bool, muts: ^bool) -> string {
+	if stmt == nil { return "" }
+	#partial switch s in stmt.derived {
+	case ^ast.Block_Stmt:
+		for st in s.stmts {
+			if err := scan_heap_stmt(ctx, pinfo, st, uses, muts); err != "" { return err }
+		}
+	case ^ast.If_Stmt:
+		if err := scan_heap_stmt(ctx, pinfo, s.init, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, s.cond, uses, muts); err != "" { return err }
+		if err := scan_heap_stmt(ctx, pinfo, s.body, uses, muts); err != "" { return err }
+		if err := scan_heap_stmt(ctx, pinfo, s.else_stmt, uses, muts); err != "" { return err }
+	case ^ast.Switch_Stmt:
+		if err := scan_heap_stmt(ctx, pinfo, s.init, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, s.cond, uses, muts); err != "" { return err }
+		if err := scan_heap_stmt(ctx, pinfo, s.body, uses, muts); err != "" { return err }
+	case ^ast.Case_Clause:
+		for e in s.list {
+			if err := scan_heap_expr(ctx, pinfo, e, uses, muts); err != "" { return err }
+		}
+		for st in s.body {
+			if err := scan_heap_stmt(ctx, pinfo, st, uses, muts); err != "" { return err }
+		}
+	case ^ast.For_Stmt:
+		if err := scan_heap_stmt(ctx, pinfo, s.init, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, s.cond, uses, muts); err != "" { return err }
+		if err := scan_heap_stmt(ctx, pinfo, s.post, uses, muts); err != "" { return err }
+		if err := scan_heap_stmt(ctx, pinfo, s.body, uses, muts); err != "" { return err }
+	case ^ast.Range_Stmt:
+		if err := scan_heap_stmt(ctx, pinfo, s.init, uses, muts); err != "" { return err }
+		if err := scan_heap_expr(ctx, pinfo, s.expr, uses, muts); err != "" { return err }
+		if err := scan_heap_stmt(ctx, pinfo, s.body, uses, muts); err != "" { return err }
+	case ^ast.Value_Decl:
+		for v in s.values {
+			if err := scan_heap_expr(ctx, pinfo, v, uses, muts); err != "" { return err }
+		}
+	case ^ast.Assign_Stmt:
+		for lhs in s.lhs {
+			if d, is_deref := ast.unparen_expr(lhs).derived.(^ast.Deref_Expr); is_deref {
+				if _, _, is_heap := heap_ptr_cast_elem(ctx, pinfo, d.expr); is_heap {
+					uses^ = true; muts^ = true
+				}
+			}
+			if err := scan_heap_expr(ctx, pinfo, lhs, uses, muts); err != "" { return err }
+		}
+		for rhs in s.rhs {
+			if err := scan_heap_expr(ctx, pinfo, rhs, uses, muts); err != "" { return err }
+		}
+	case ^ast.Expr_Stmt:
+		if err := scan_heap_expr(ctx, pinfo, s.expr, uses, muts); err != "" { return err }
+	case ^ast.Return_Stmt:
+		for r in s.results {
+			if err := scan_heap_expr(ctx, pinfo, r, uses, muts); err != "" { return err }
+		}
+	}
+	return ""
+}
+
+@(private)
+scan_heap_usage :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, body: ^ast.Stmt) -> (bool, bool, string) {
+	uses := false
+	muts := false
+	err := scan_heap_stmt(ctx, pinfo, body, &uses, &muts)
+	return uses, muts, err
 }
 
 @(private)
@@ -856,22 +1116,32 @@ translate_stmt :: proc(
 	case ^ast.Return_Stmt:
 		ret_val := ""
 		if len(s.results) == 0 {
-			if pinfo.is_void && pinfo.mut_param_name != "" {
+			if pinfo.is_void && pinfo.mut_param_name != "" && pinfo.mutates_heap {
+				ret_val = fmt.tprintf("(%s, h)", lean_ident(pinfo.mut_param_name))
+			} else if pinfo.is_void && pinfo.mut_param_name != "" {
 				ret_val = lean_ident(pinfo.mut_param_name)
+			} else if pinfo.is_void && pinfo.mutates_heap {
+				ret_val = "h"
 			} else if len(pinfo.named_ret_names) > 0 {
 				ret_val = tuple_of_vars(pinfo.named_ret_names)
 				if !pinfo.is_void && pinfo.mut_param_name != "" {
 					ret_val = fmt.tprintf("(%s, %s)", ret_val, lean_ident(pinfo.mut_param_name))
 				}
+				if pinfo.mutates_heap {
+					ret_val = fmt.tprintf("(%s, h)", ret_val)
+				}
 			} else {
 				return pos_err(stmt.pos, "bare return requires named return values")
 			}
 		} else if len(s.results) == 1 {
-			expr_lean, _, err := translate_expr(ctx, pinfo, locals, s.results[0], pinfo.orig_ret_type)
+			expr_lean, _, err := hoist_mut_expr(ctx, pinfo, locals, s.results[0], pinfo.orig_ret_type, indent, sb)
 			if err != "" { return err }
 			ret_val = expr_lean
 			if !pinfo.is_void && pinfo.mut_param_name != "" {
 				ret_val = fmt.tprintf("(%s, %s)", ret_val, lean_ident(pinfo.mut_param_name))
+			}
+			if pinfo.mutates_heap && !(pinfo.is_void && pinfo.mut_param_name == "") {
+				ret_val = fmt.tprintf("(%s, h)", ret_val)
 			}
 		} else {
 			if pinfo.orig_ret_type.kind != .TUPLE || len(pinfo.orig_ret_type.elems) != len(s.results) {
@@ -879,13 +1149,16 @@ translate_stmt :: proc(
 			}
 			parts := make([]string, len(s.results))
 			for r, i in s.results {
-				el, _, err := translate_expr(ctx, pinfo, locals, r, pinfo.orig_ret_type.elems[i])
+				el, _, err := hoist_mut_expr(ctx, pinfo, locals, r, pinfo.orig_ret_type.elems[i], indent, sb)
 				if err != "" { return err }
 				parts[i] = el
 			}
 			ret_val = fmt.tprintf("(%s)", strings.join(parts, ", "))
 			if !pinfo.is_void && pinfo.mut_param_name != "" {
 				ret_val = fmt.tprintf("(%s, %s)", ret_val, lean_ident(pinfo.mut_param_name))
+			}
+			if pinfo.mutates_heap && !(pinfo.is_void && pinfo.mut_param_name == "") {
+				ret_val = fmt.tprintf("(%s, h)", ret_val)
 			}
 		}
 		write_indent(sb, indent)
@@ -1213,8 +1486,38 @@ try_resolve_mut_user_call :: proc(
 	if !found { return nil, call, false, "" }
 	if rerr := resolve_proc(ctx, key); rerr != "" { return nil, call, false, rerr }
 	target := ctx.procs[key]
-	if target.mut_param_name == "" { return nil, call, false, "" }
+	if target.mut_param_name == "" && !target.mutates_heap { return nil, call, false, "" }
 	return target, call, true, ""
+}
+
+@(private)
+build_user_call_str_pre :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	callee: ^Proc_Info,
+	arg_strs: []string,
+	pos: tokenizer.Pos,
+) -> (string, string) {
+	parts: [dynamic]string
+	if callee.needs_fuel {
+		pinfo.needs_fuel = true
+		append(&parts, "fuel")
+	}
+	if callee.uses_heap {
+		li, lok := locals["h"]
+		if !lok || li.type.kind != .SEP_HEAP {
+			return "", pos_err(pos, "call to heap-using procedure '%s' requires a SepHeap local 'h'", callee.odin_name)
+		}
+		append(&parts, "h")
+	}
+	for a in arg_strs {
+		append(&parts, fmt.tprintf("(%s)", a))
+	}
+	if len(parts) == 0 {
+		return fmt.tprintf("(← %s)", callee.lean_name), ""
+	}
+	return fmt.tprintf("(← %s %s)", callee.lean_name, strings.join(parts[:], " ")), ""
 }
 
 @(private)
@@ -1233,20 +1536,9 @@ build_user_call_str :: proc(
 	for arg, i in args {
 		as, _, aerr := translate_expr(ctx, pinfo, locals, arg, callee.params[i].type)
 		if aerr != "" { return "", aerr }
-		arg_strs[i] = fmt.tprintf("(%s)", as)
+		arg_strs[i] = as
 	}
-	if callee.needs_fuel {
-		pinfo.needs_fuel = true
-		if len(arg_strs) > 0 {
-			return fmt.tprintf("(← %s fuel %s)", callee.lean_name, strings.join(arg_strs, " ")), ""
-		}
-		return fmt.tprintf("(← %s fuel)", callee.lean_name), ""
-	}
-	joined := strings.join(arg_strs, " ")
-	if joined != "" {
-		return fmt.tprintf("(← %s %s)", callee.lean_name, joined), ""
-	}
-	return fmt.tprintf("(← %s)", callee.lean_name), ""
+	return build_user_call_str_pre(ctx, pinfo, locals, callee, arg_strs, pos)
 }
 
 @(private)
@@ -1259,31 +1551,125 @@ emit_mut_user_call :: proc(
 	indent: int,
 	sb: ^strings.Builder,
 	tmp_prefix: string,
+	pre_arg_strs: []string,
 ) -> (string, string) {
-	if callee.mut_param_idx < 0 || callee.mut_param_idx >= len(call.args) {
-		return "", pos_err(call.pos, "mutating procedure '%s' argument must be a mutable local variable", callee.odin_name)
+	if callee.mut_param_name != "" && callee.mutates_heap {
+		return "", pos_err(call.pos, "procedure '%s' with both a mutable parameter and heap mutation is unsupported", callee.odin_name)
 	}
-	arg_expr := call.args[callee.mut_param_idx]
-	arg_id, id_ok := ast.unparen_expr(arg_expr).derived.(^ast.Ident)
-	if !id_ok {
-		return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+	mut_arg_name := ""
+	if callee.mut_param_name != "" {
+		if callee.mut_param_idx < 0 || callee.mut_param_idx >= len(call.args) {
+			return "", pos_err(call.pos, "mutating procedure '%s' argument must be a mutable local variable", callee.odin_name)
+		}
+		arg_expr := call.args[callee.mut_param_idx]
+		arg_id, id_ok := ast.unparen_expr(arg_expr).derived.(^ast.Ident)
+		if !id_ok {
+			return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+		}
+		li, lok := locals[arg_id.name]
+		if !lok || !li.is_mut {
+			return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+		}
+		mut_arg_name = arg_id.name
 	}
-	li, lok := locals[arg_id.name]
-	if !lok || !li.is_mut {
-		return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+	if callee.mutates_heap {
+		li, lok := locals["h"]
+		if !lok || li.type.kind != .SEP_HEAP || !li.is_mut {
+			return "", pos_err(call.pos, "heap-mutating procedure '%s' requires a mutable SepHeap local 'h'", callee.odin_name)
+		}
 	}
-	call_lean, cerr := build_user_call_str(ctx, pinfo, locals, callee, call.args, call.pos)
+	call_lean := ""
+	cerr := ""
+	if pre_arg_strs != nil {
+		call_lean, cerr = build_user_call_str_pre(ctx, pinfo, locals, callee, pre_arg_strs, call.pos)
+	} else {
+		call_lean, cerr = build_user_call_str(ctx, pinfo, locals, callee, call.args, call.pos)
+	}
 	if cerr != "" { return "", cerr }
 	tmp := next_tmp(ctx, tmp_prefix)
 	write_indent(sb, indent)
-	fmt.sbprintf(sb, "let %s := %s\n", tmp, call_lean)
-	write_indent(sb, indent)
-	if callee.is_void {
-		fmt.sbprintf(sb, "%s := %s\n", lean_ident(arg_id.name), tmp)
+	if callee.mutates_heap && callee.is_void {
+		fmt.sbprintf(sb, "let %s : SepHeap := %s\n", tmp, call_lean)
 	} else {
-		fmt.sbprintf(sb, "%s := %s.2\n", lean_ident(arg_id.name), tmp)
+		fmt.sbprintf(sb, "let %s := %s\n", tmp, call_lean)
+	}
+	write_indent(sb, indent)
+	if callee.mutates_heap {
+		if callee.is_void {
+			fmt.sbprintf(sb, "h := %s\n", tmp)
+		} else {
+			fmt.sbprintf(sb, "h := %s.2\n", tmp)
+		}
+	} else if callee.is_void {
+		fmt.sbprintf(sb, "%s := %s\n", lean_ident(mut_arg_name), tmp)
+	} else {
+		fmt.sbprintf(sb, "%s := %s.2\n", lean_ident(mut_arg_name), tmp)
 	}
 	return tmp, ""
+}
+
+@(private)
+hoist_mut_expr :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	expr: ^ast.Expr,
+	expected: Odin_Type,
+	indent: int,
+	sb: ^strings.Builder,
+) -> (string, Odin_Type, string) {
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Call_Expr:
+		ce := ast.unparen_expr(n.expr)
+		if id, id_ok := ce.derived.(^ast.Ident); id_ok {
+			to_t := Odin_Type{}
+			is_cast := false
+			if id.name == "bool" {
+				to_t = Odin_Type{kind = .BOOL}; is_cast = true
+			} else if id.name == "f64" {
+				to_t = Odin_Type{kind = .F64}; is_cast = true
+			} else if kt, kok := scalar_int_kind_by_name(id.name); kok {
+				to_t = Odin_Type{kind = kt}; is_cast = true
+			}
+			if is_cast && len(n.args) == 1 {
+				inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+				inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : to_t, indent, sb)
+				if ierr != "" { return "", Odin_Type{}, ierr }
+				casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
+				if cerr != "" { return "", Odin_Type{}, cerr }
+				return casted, to_t, ""
+			}
+		}
+		callee, mcall, is_mut, merr := try_resolve_mut_user_call(ctx, pinfo, expr)
+		if merr != "" { return "", Odin_Type{}, merr }
+		if is_mut && !callee.is_void {
+			if len(mcall.args) != len(callee.params) {
+				return "", Odin_Type{}, pos_err(mcall.pos, "wrong argument count in call to '%s'", callee.odin_name)
+			}
+			arg_strs := make([]string, len(mcall.args))
+			for arg, i in mcall.args {
+				hs, _, herr := hoist_mut_expr(ctx, pinfo, locals, arg, callee.params[i].type, indent, sb)
+				if herr != "" { return "", Odin_Type{}, herr }
+				arg_strs[i] = hs
+			}
+			tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, callee, mcall, indent, sb, "mcall", arg_strs)
+			if uerr != "" { return "", Odin_Type{}, uerr }
+			return fmt.tprintf("%s.1", tmp), callee.orig_ret_type, ""
+		}
+	case ^ast.Type_Cast:
+		to_t, terr := resolve_type_expr(ctx, pinfo.pkg, n.type)
+		if terr != "" { return "", Odin_Type{}, terr }
+		if is_int_kind(to_t.kind) || to_t.kind == .BOOL || to_t.kind == .F64 {
+			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
+			inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.expr, iok ? inferred : to_t, indent, sb)
+			if ierr != "" { return "", Odin_Type{}, ierr }
+			casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
+			if cerr != "" { return "", Odin_Type{}, cerr }
+			return casted, to_t, ""
+		}
+	}
+	return translate_expr(ctx, pinfo, locals, expr, expected)
 }
 
 @(private)
@@ -1373,6 +1759,56 @@ translate_copy_call :: proc(
 }
 
 @(private)
+emit_unaligned_store_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	call: ^ast.Call_Expr,
+	indent: int,
+	sb: ^strings.Builder,
+) -> (bool, string) {
+	ce := ast.unparen_expr(call.expr)
+	sel, is_sel := ce.derived.(^ast.Selector_Expr)
+	if !is_sel { return false, "" }
+	pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+	if !pok || pid.name != "intrinsics" || sel.field.name != "unaligned_store" { return false, "" }
+	if !ctx.sep_heap {
+		return true, pos_err(call.pos, "intrinsics.unaligned_store is only supported in sep-heap mode")
+	}
+	if len(call.args) != 2 {
+		return true, pos_err(call.pos, "intrinsics.unaligned_store expects 2 arguments")
+	}
+	elem_t, ptr_inner, cok := heap_ptr_cast_elem(ctx, pinfo, call.args[0])
+	if !cok {
+		return true, pos_err(call.args[0].pos, "intrinsics.unaligned_store requires a (^T)(ptr) first argument")
+	}
+	write_fn, wok := heap_write_fn(elem_t.kind)
+	if !wok {
+		return true, pos_err(call.args[0].pos, "unsupported heap store element type %v", elem_t.kind)
+	}
+	li, lok := locals["h"]
+	if !lok || li.type.kind != .SEP_HEAP || !li.is_mut {
+		return true, pos_err(call.pos, "intrinsics.unaligned_store requires a mutable SepHeap local 'h'")
+	}
+	ps, pt, perr := translate_expr(ctx, pinfo, locals, ptr_inner, Odin_Type{kind = .RAWPTR})
+	if perr != "" { return true, perr }
+	if pt.kind != .RAWPTR {
+		return true, pos_err(ptr_inner.pos, "heap store pointer must have type rawptr")
+	}
+	vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], elem_t)
+	if verr != "" { return true, verr }
+	if !types_equal(elem_t, vt) {
+		return true, pos_err(call.args[1].pos, "heap store value type mismatch")
+	}
+	tmp := next_tmp(ctx, "hst")
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s : SepHeap := (← %s h (%s) (%s))\n", tmp, write_fn, ps, vs)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "h := %s\n", tmp)
+	return true, ""
+}
+
+@(private)
 translate_expr_stmt :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -1390,10 +1826,15 @@ translate_expr_stmt :: proc(
 	if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "copy" {
 		return translate_copy_call(ctx, pinfo, locals, call, indent, sb)
 	}
+	if handled, herr := emit_unaligned_store_stmt(ctx, pinfo, locals, call, indent, sb); handled {
+		return herr
+	}
 	callee, mcall, is_mut, merr := try_resolve_mut_user_call(ctx, pinfo, es.expr)
 	if merr != "" { return merr }
-	if is_mut && callee.is_void && callee.mut_param_name != "" {
-		_, uerr := emit_mut_user_call(ctx, pinfo, locals, callee, mcall, indent, sb, "mupd")
+	if is_mut && callee.is_void && (callee.mut_param_name != "" || callee.mutates_heap) {
+		prefix := "mupd"
+		if callee.mutates_heap { prefix = "hupd" }
+		_, uerr := emit_mut_user_call(ctx, pinfo, locals, callee, mcall, indent, sb, prefix, nil)
 		return uerr
 	}
 	return pos_err(es.pos, "unsupported expression statement call (only copy() and void mutating procedure calls are supported)")
@@ -1417,12 +1858,20 @@ translate_local_decl :: proc(
 		if err != "" { return err }
 		explicit_t = t
 	}
+	for nm in vd.names {
+		if id, id_ok := nm.derived.(^ast.Ident); id_ok && id.name == "h" {
+			if li, lok := locals["h"]; lok && li.type.kind == .SEP_HEAP {
+				return pos_err(nm.pos, "local named 'h' shadows the SepHeap parameter")
+			}
+		}
+	}
 
 	// Zero-initialized variable(s): `ord: int`
 	if len(vd.values) == 0 {
 		if explicit_t.kind == .INVALID {
 			return pos_err(vd.pos, "local declaration without value requires explicit type")
 		}
+		if type_contains_f64(ctx, explicit_t) { pinfo.uses_f64 = true }
 		for nm in vd.names {
 			id, id_ok := nm.derived.(^ast.Ident)
 			if !id_ok { return pos_err(nm.pos, "unsupported variable name") }
@@ -1439,8 +1888,8 @@ translate_local_decl :: proc(
 		rhs_t := Odin_Type{}
 		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[0])
 		if merr != "" { return merr }
-		if mis_mut && !mcallee.is_void && mcallee.mut_param_name != "" {
-			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall")
+		if mis_mut && !mcallee.is_void && (mcallee.mut_param_name != "" || mcallee.mutates_heap) {
+			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall", nil)
 			if uerr != "" { return uerr }
 			rhs_lean = fmt.tprintf("%s.1", mut_tmp)
 			rhs_t = mcallee.orig_ret_type
@@ -1484,8 +1933,8 @@ translate_local_decl :: proc(
 		rhs_t := Odin_Type{}
 		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[i])
 		if merr != "" { return merr }
-		if mis_mut && !mcallee.is_void && mcallee.mut_param_name != "" {
-			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall")
+		if mis_mut && !mcallee.is_void && (mcallee.mut_param_name != "" || mcallee.mutates_heap) {
+			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall", nil)
 			if uerr != "" { return uerr }
 			rhs_lean = fmt.tprintf("%s.1", mut_tmp)
 			rhs_t = mcallee.orig_ret_type
@@ -1504,6 +1953,7 @@ translate_local_decl :: proc(
 		if explicit_t.kind != .INVALID && !types_equal(explicit_t, rhs_t) {
 			return pos_err(vd.values[i].pos, "type mismatch in local variable initialization")
 		}
+		if type_contains_f64(ctx, rhs_t) { pinfo.uses_f64 = true }
 		tmps[i] = next_tmp(ctx, "init")
 		types[i] = rhs_t
 		write_indent(sb, indent)
@@ -1710,6 +2160,42 @@ translate_assign_stmt :: proc(
 			return pos_err(asgn.pos, "unsupported assignment operator '%s'", asgn.op.text)
 		}
 	}
+
+	if ctx.sep_heap && len(asgn.lhs) == 1 {
+		lhs_e := ast.unparen_expr(asgn.lhs[0])
+		if deref, is_deref := lhs_e.derived.(^ast.Deref_Expr); is_deref {
+			if elem_t, ptr_inner, is_heap := heap_ptr_cast_elem(ctx, pinfo, deref.expr); is_heap {
+				if asgn.op.kind != .Eq {
+					return pos_err(asgn.pos, "compound heap assignment is unsupported")
+				}
+				write_fn, wok := heap_write_fn(elem_t.kind)
+				if !wok {
+					return pos_err(lhs_e.pos, "unsupported heap store element type %v", elem_t.kind)
+				}
+				li, lok := locals["h"]
+				if !lok || li.type.kind != .SEP_HEAP || !li.is_mut {
+					return pos_err(lhs_e.pos, "heap assignment requires a mutable SepHeap local 'h'")
+				}
+				rhs_lean, rhs_t, rerr := translate_expr(ctx, pinfo, locals, asgn.rhs[0], elem_t)
+				if rerr != "" { return rerr }
+				if !types_equal(elem_t, rhs_t) {
+					return pos_err(asgn.rhs[0].pos, "heap assignment type mismatch")
+				}
+				ps, pt, perr := translate_expr(ctx, pinfo, locals, ptr_inner, Odin_Type{kind = .RAWPTR})
+				if perr != "" { return perr }
+				if pt.kind != .RAWPTR {
+					return pos_err(ptr_inner.pos, "heap assignment pointer must have type rawptr")
+				}
+				tmp := next_tmp(ctx, "hst")
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let %s : SepHeap := (← %s h (%s) (%s))\n", tmp, write_fn, ps, rhs_lean)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "h := %s\n", tmp)
+				return ""
+			}
+		}
+	}
+
 	rhs_tmps := make([]string, len(asgn.lhs))
 	for i in 0 ..< len(asgn.lhs) {
 		lhs_e := ast.unparen_expr(asgn.lhs[i])
@@ -1871,7 +2357,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 			if !types_equal(a.elems[i], b.elems[i]) { return false }
 		}
 		return true
-	case .INVALID, .BOOL, .U8, .U16, .I32, .U32, .I64, .U64, .F64, .STRING:
+	case .INVALID, .BOOL, .U8, .U16, .I16, .I32, .U32, .I64, .U64, .F64, .STRING, .RAWPTR, .SEP_HEAP:
 		return true
 	}
 	return false
@@ -1879,7 +2365,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 
 @(private)
 is_int_kind :: proc(k: Type_Kind) -> bool {
-	return k == .U8 || k == .U16 || k == .I32 || k == .U32 || k == .I64 || k == .U64
+	return k == .U8 || k == .U16 || k == .I16 || k == .I32 || k == .U32 || k == .I64 || k == .U64
 }
 
 @(private)
@@ -1985,11 +2471,15 @@ infer_expr_type :: proc(
 			case "bool":        return Odin_Type{kind = .BOOL}, true
 			case "u8", "byte":  return Odin_Type{kind = .U8}, true
 			case "u16":         return Odin_Type{kind = .U16}, true
+			case "i16":         return Odin_Type{kind = .I16}, true
 			case "i32":         return Odin_Type{kind = .I32}, true
 			case "u32":         return Odin_Type{kind = .U32}, true
 			case "i64", "int":  return Odin_Type{kind = .I64}, true
 			case "u64", "uint": return Odin_Type{kind = .U64}, true
 			case "f64":         return Odin_Type{kind = .F64}, true
+			case "rawptr":
+				if ctx.sep_heap { return Odin_Type{kind = .RAWPTR}, true }
+				return Odin_Type{}, false
 			case "string":      return Odin_Type{kind = .STRING}, true
 			case "len":         return Odin_Type{kind = .I64}, true
 			case "min", "max":
@@ -2021,6 +2511,11 @@ infer_expr_type :: proc(
 				}
 				if pid.name == "bits" && sel.field.name == "count_ones" {
 					return Odin_Type{kind = .U64}, true
+				}
+				if pid.name == "intrinsics" && sel.field.name == "unaligned_load" && ctx.sep_heap && len(n.args) == 1 {
+					if elem_t, _, cok := heap_ptr_cast_elem(ctx, pinfo, n.args[0]); cok {
+						return elem_t, true
+					}
 				}
 				if pid.name == "intrinsics" && sel.field.name == "saturating_add" {
 					return Odin_Type{kind = .I64}, true
@@ -2135,6 +2630,12 @@ emit_scalar_cast :: proc(from_t, to_t: Odin_Type, inner: string, pos: tokenizer.
 	if to_t.kind == .I64 && from_t.kind == .BOOL {
 		return fmt.tprintf("(boolToI64 (%s))", inner), ""
 	}
+	if to_t.kind == .I16 && from_t.kind == .I64 {
+		return fmt.tprintf("(i64ToI16 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .I16 {
+		return fmt.tprintf("(i16ToI64 (%s))", inner), ""
+	}
 	return "", pos_err(pos, "unsupported cast from %v to %v", from_t.kind, to_t.kind)
 }
 
@@ -2151,7 +2652,7 @@ emit_div_op :: proc(t: Odin_Type, is_rem: bool, ls, rs: string, pos: tokenizer.P
 	case .U32: fn = is_rem ? "u32Rem" : "u32Div"
 	case .U16: fn = is_rem ? "u16Rem" : "u16Div"
 	case .U8:  fn = is_rem ? "u8Rem"  : "u8Div"
-	case .INVALID, .BOOL, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE:
+	case .INVALID, .BOOL, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE, .I16, .RAWPTR, .SEP_HEAP:
 		return "", pos_err(pos, "unsupported div/rem operand type")
 	}
 	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
@@ -2166,10 +2667,66 @@ emit_shift_op :: proc(t: Odin_Type, is_left: bool, ls, rs: string, pos: tokenize
 	case .U32: fn = is_left ? "u32Shl" : "u32Shr"
 	case .U16: fn = is_left ? "u16Shl" : "u16Shr"
 	case .U8:  fn = is_left ? "u8Shl"  : "u8Shr"
-	case .INVALID, .BOOL, .I32, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE:
+	case .INVALID, .BOOL, .I32, .F64, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE, .PTR, .TUPLE, .I16, .RAWPTR, .SEP_HEAP:
 		return "", pos_err(pos, "unsupported shift operand type")
 	}
 	return fmt.tprintf("(← %s (%s) (%s))", fn, ls, rs), ""
+}
+
+@(private)
+translate_rawptr_conv :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	arg: ^ast.Expr,
+	pos: tokenizer.Pos,
+) -> (string, Odin_Type, string) {
+	a := ast.unparen_expr(arg)
+	unwrap_uintptr :: proc(e: ^ast.Expr) -> (^ast.Expr, bool) {
+		c, is_call := ast.unparen_expr(e).derived.(^ast.Call_Expr)
+		if !is_call || len(c.args) != 1 { return nil, false }
+		id, is_id := ast.unparen_expr(c.expr).derived.(^ast.Ident)
+		if !is_id || id.name != "uintptr" { return nil, false }
+		return c.args[0], true
+	}
+	if bin, is_bin := a.derived.(^ast.Binary_Expr); is_bin && bin.op.kind == .Add {
+		left_inner, lok := unwrap_uintptr(bin.left)
+		right_inner, rok := unwrap_uintptr(bin.right)
+		if lok && rok {
+			lt, lt_ok := infer_expr_type(ctx, pinfo, locals, left_inner)
+			rt, rt_ok := infer_expr_type(ctx, pinfo, locals, right_inner)
+			ptr_e := left_inner
+			off_e := right_inner
+			if lt_ok && lt.kind == .RAWPTR {
+				ptr_e = left_inner; off_e = right_inner
+			} else if rt_ok && rt.kind == .RAWPTR {
+				ptr_e = right_inner; off_e = left_inner
+			} else {
+				return "", Odin_Type{}, pos_err(pos, "rawptr addition requires a rawptr operand")
+			}
+			ps, pt, perr := translate_expr(ctx, pinfo, locals, ptr_e, Odin_Type{kind = .RAWPTR})
+			if perr != "" { return "", Odin_Type{}, perr }
+			if pt.kind != .RAWPTR {
+				return "", Odin_Type{}, pos_err(ptr_e.pos, "rawptr addition pointer must have type rawptr")
+			}
+			os_, ot, oerr := translate_expr(ctx, pinfo, locals, off_e, Odin_Type{kind = .I64})
+			if oerr != "" { return "", Odin_Type{}, oerr }
+			if ot.kind != .I64 {
+				return "", Odin_Type{}, pos_err(off_e.pos, "rawptr addition offset must have type int/i64")
+			}
+			return fmt.tprintf("(← ptrAdd (%s) (%s))", ps, os_), Odin_Type{kind = .RAWPTR}, ""
+		}
+	}
+	if inner, is_uintptr := unwrap_uintptr(a); is_uintptr {
+		if it, iok := infer_expr_type(ctx, pinfo, locals, inner); iok && it.kind == .RAWPTR {
+			return translate_expr(ctx, pinfo, locals, inner, Odin_Type{kind = .RAWPTR})
+		}
+		return "", Odin_Type{}, pos_err(pos, "unsupported uintptr() conversion")
+	}
+	if it, iok := infer_expr_type(ctx, pinfo, locals, a); iok && it.kind == .RAWPTR {
+		return translate_expr(ctx, pinfo, locals, a, Odin_Type{kind = .RAWPTR})
+	}
+	return "", Odin_Type{}, pos_err(pos, "unsupported rawptr conversion")
 }
 
 @(private)
@@ -2195,6 +2752,9 @@ translate_expr :: proc(
 
 	case ^ast.Ident:
 		if n.name == "nil" {
+			if expected.kind == .SLICE {
+				return fmt.tprintf("(#[] : %s)", lean_type_name(expected)), expected, ""
+			}
 			if expected.kind != .PTR {
 				return "", Odin_Type{}, pos_err(expr.pos, "nil literal without pointer type context")
 			}
@@ -2325,6 +2885,24 @@ translate_expr :: proc(
 		}
 
 	case ^ast.Deref_Expr:
+		if ctx.sep_heap {
+			if elem_t, ptr_inner, is_heap := heap_ptr_cast_elem(ctx, pinfo, n.expr); is_heap {
+				read_fn, rok := heap_read_fn(elem_t.kind)
+				if !rok {
+					return "", Odin_Type{}, pos_err(expr.pos, "unsupported heap load element type %v", elem_t.kind)
+				}
+				li, lok := locals["h"]
+				if !lok || li.type.kind != .SEP_HEAP {
+					return "", Odin_Type{}, pos_err(expr.pos, "heap dereference requires a SepHeap local 'h'")
+				}
+				ps, pt, perr := translate_expr(ctx, pinfo, locals, ptr_inner, Odin_Type{kind = .RAWPTR})
+				if perr != "" { return "", Odin_Type{}, perr }
+				if pt.kind != .RAWPTR {
+					return "", Odin_Type{}, pos_err(ptr_inner.pos, "heap dereference pointer must have type rawptr")
+				}
+				return fmt.tprintf("(← %s h (%s))", read_fn, ps), elem_t, ""
+			}
+		}
 		ps, pt, perr := translate_expr(ctx, pinfo, locals, n.expr, Odin_Type{})
 		if perr != "" { return "", Odin_Type{}, perr }
 		if pt.kind != .PTR || pt.elem == nil {
@@ -2465,6 +3043,12 @@ translate_expr :: proc(
 	case ^ast.Type_Cast:
 		to_t, terr := resolve_type_expr(ctx, pinfo.pkg, n.type)
 		if terr != "" { return "", Odin_Type{}, terr }
+		if to_t.kind == .RAWPTR {
+			if !ctx.sep_heap {
+				return "", Odin_Type{}, pos_err(expr.pos, "rawptr casts are only supported in sep-heap mode")
+			}
+			return translate_rawptr_conv(ctx, pinfo, locals, n.expr, expr.pos)
+		}
 		if _, is_lit := ast.unparen_expr(n.expr).derived.(^ast.Basic_Lit); is_lit {
 			return translate_expr(ctx, pinfo, locals, n.expr, to_t)
 		}
@@ -2627,9 +3211,21 @@ translate_call_expr :: proc(
 ) -> (string, Odin_Type, string) {
 	ce := ast.unparen_expr(n.expr)
 	if id, id_ok := ce.derived.(^ast.Ident); id_ok {
+		if id.name == "rawptr" || id.name == "uintptr" {
+			if !ctx.sep_heap {
+				return "", Odin_Type{}, pos_err(n.pos, "%s conversions are only supported in sep-heap mode", id.name)
+			}
+			if id.name == "uintptr" {
+				return "", Odin_Type{}, pos_err(n.pos, "uintptr() is only supported inside a rawptr addition")
+			}
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, pos_err(n.pos, "rawptr conversion expects 1 argument")
+			}
+			return translate_rawptr_conv(ctx, pinfo, locals, n.args[0], n.pos)
+		}
 		// Scalar type conversions: `u64(x)`, `f64(x)`, `i64(x)`, etc.
 		switch id.name {
-		case "bool", "u8", "byte", "u16", "i32", "u32", "i64", "int", "u64", "uint", "f64":
+		case "bool", "u8", "byte", "u16", "i16", "i32", "u32", "i64", "int", "u64", "uint", "f64":
 			if len(n.args) != 1 {
 				return "", Odin_Type{}, pos_err(n.pos, "type conversion expects 1 argument")
 			}
@@ -2731,6 +3327,35 @@ translate_call_expr :: proc(
 		if !pok {
 			return "", Odin_Type{}, pos_err(n.pos, "unsupported indirect call")
 		}
+		if pid.name == "intrinsics" && sel.field.name == "unaligned_load" {
+			if !ctx.sep_heap {
+				return "", Odin_Type{}, pos_err(n.pos, "intrinsics.unaligned_load is only supported in sep-heap mode")
+			}
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, pos_err(n.pos, "intrinsics.unaligned_load expects 1 argument")
+			}
+			elem_t, ptr_inner, cok := heap_ptr_cast_elem(ctx, pinfo, n.args[0])
+			if !cok {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "intrinsics.unaligned_load requires a (^T)(ptr) argument")
+			}
+			read_fn, rok := heap_read_fn(elem_t.kind)
+			if !rok {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "unsupported heap load element type %v", elem_t.kind)
+			}
+			li, lok := locals["h"]
+			if !lok || li.type.kind != .SEP_HEAP {
+				return "", Odin_Type{}, pos_err(n.pos, "intrinsics.unaligned_load requires a SepHeap local 'h'")
+			}
+			ps, pt, perr := translate_expr(ctx, pinfo, locals, ptr_inner, Odin_Type{kind = .RAWPTR})
+			if perr != "" { return "", Odin_Type{}, perr }
+			if pt.kind != .RAWPTR {
+				return "", Odin_Type{}, pos_err(ptr_inner.pos, "heap load pointer must have type rawptr")
+			}
+			return fmt.tprintf("(← %s h (%s))", read_fn, ps), elem_t, ""
+		}
+		if pid.name == "intrinsics" && sel.field.name == "unaligned_store" {
+			return "", Odin_Type{}, pos_err(n.pos, "intrinsics.unaligned_store is only supported as a statement")
+		}
 		// Whitelisted pure stdlib/intrinsics
 		if pid.name == "intrinsics" && sel.field.name == "saturating_add" && len(n.args) == 2 {
 			a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .I64})
@@ -2790,6 +3415,9 @@ emit_user_call :: proc(
 	callee := ctx.procs[callee_key]
 	if callee.mut_param_name != "" {
 		return "", Odin_Type{}, pos_err(pos, "call to mutating procedure '%s' is only supported as a statement or declaration RHS", callee.odin_name)
+	}
+	if callee.mutates_heap {
+		return "", Odin_Type{}, pos_err(pos, "call to heap-mutating procedure '%s' is only supported as a statement, declaration RHS, or return", callee.odin_name)
 	}
 	call_lean, cerr := build_user_call_str(ctx, pinfo, locals, callee, args, pos)
 	if cerr != "" { return "", Odin_Type{}, cerr }

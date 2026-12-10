@@ -12,6 +12,7 @@ Capture_Request :: struct {
 	extra_sources: []Extra_Source,
 	procs:         []string,
 	module_name:   string,
+	sep_heap:      bool,
 }
 
 Source_Hash :: struct {
@@ -25,6 +26,9 @@ Capture_Result :: struct {
 	captured_procs:        []string,
 	captured_types:        []string,
 	no_bounds_check_sites: []string,
+	fuel_bounded_procs:    []string,
+	opaque_f64_used:       bool,
+	heap_profile:          string,
 }
 
 Type_Kind :: enum {
@@ -32,6 +36,7 @@ Type_Kind :: enum {
 	BOOL,
 	U8,
 	U16,
+	I16,
 	I32,
 	U32,
 	I64,
@@ -43,6 +48,8 @@ Type_Kind :: enum {
 	ARRAY,
 	SLICE,
 	PTR,
+	RAWPTR,
+	SEP_HEAP,
 	TUPLE,
 }
 
@@ -115,6 +122,9 @@ Proc_Info :: struct {
 	named_ret_names:    []string,
 	named_ret_types:    []Odin_Type,
 	needs_fuel:         bool,
+	uses_heap:          bool,
+	mutates_heap:       bool,
+	uses_f64:           bool,
 	lit:              ^ast.Proc_Lit,
 	body_lean:        string,
 }
@@ -137,6 +147,7 @@ Local_Info :: struct {
 }
 
 Capture_Ctx :: struct {
+	sep_heap:              bool,
 	primary_pkg_name:      string,
 	sources:               [dynamic]Parsed_Source,
 	enums:                 map[Sym_Key]^Enum_Info,
