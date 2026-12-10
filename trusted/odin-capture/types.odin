@@ -13,6 +13,8 @@ Capture_Request :: struct {
 	procs:         []string,
 	module_name:   string,
 	sep_heap:      bool,
+	certify_ir:    bool,
+	total_folds:   bool,
 }
 
 Source_Hash :: struct {
@@ -29,6 +31,7 @@ Capture_Result :: struct {
 	fuel_bounded_procs:    []string,
 	opaque_f64_used:       bool,
 	heap_profile:          string,
+	ir_certified_procs:    []string,
 }
 
 Type_Kind :: enum {
@@ -127,6 +130,7 @@ Proc_Info :: struct {
 	uses_f64:           bool,
 	lit:              ^ast.Proc_Lit,
 	body_lean:        string,
+	ir_lean:          string,
 }
 
 Parsed_Source :: struct {
@@ -148,6 +152,8 @@ Local_Info :: struct {
 
 Capture_Ctx :: struct {
 	sep_heap:              bool,
+	certify_ir:            bool,
+	total_folds:           bool,
 	primary_pkg_name:      string,
 	sources:               [dynamic]Parsed_Source,
 	enums:                 map[Sym_Key]^Enum_Info,

@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 import capture "../odin-capture"
 
 main :: proc() {
@@ -30,8 +31,8 @@ main :: proc() {
 
 print_usage :: proc() {
 	fmt.eprintln("usage:")
-	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] --module=<Mod> --out=<file.lean>")
-	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
+	fmt.eprintln("  leadin capture <file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --module=<Mod> --out=<file.lean>")
+	fmt.eprintln("  leadin verify --source=<file.odin> --procs=p1,p2 [--extra=alias:path.odin] [--profile=scalar|sep-heap] [--certify-ir] [--total-folds] --captured-out=<file.lean> --captured-mod=<Mod> [--spec-mod=<Mod>] --proof-mod=<Mod> --theorems=t1,t2 --receipt=<file.json>")
 	fmt.eprintln("  leadin audit [--receipts=r1.json,r2.json]")
 }
 
@@ -76,6 +77,8 @@ run_capture :: proc(args: []string) -> int {
 	module_name := ""
 	out_path := ""
 	profile := "scalar"
+	certify_ir := false
+	total_folds := false
 	procs: [dynamic]string
 	extras: [dynamic]capture.Extra_Source
 
@@ -95,6 +98,10 @@ run_capture :: proc(args: []string) -> int {
 			profile = arg[len("--profile="):]
 		} else if strings.has_prefix(arg, "--out=") {
 			out_path = arg[len("--out="):]
+		} else if arg == "--certify-ir" {
+			certify_ir = true
+		} else if arg == "--total-folds" {
+			total_folds = true
 		} else if !strings.has_prefix(arg, "--") && source_path == "" {
 			source_path = arg
 		} else {
@@ -119,6 +126,8 @@ run_capture :: proc(args: []string) -> int {
 		procs         = procs[:],
 		module_name   = module_name,
 		sep_heap      = profile == "sep-heap",
+		certify_ir    = certify_ir,
+		total_folds   = total_folds,
 	})
 	if err != "" {
 		fmt.eprintfln("CAPTURE FAILED: %s", err)
@@ -142,12 +151,15 @@ run_capture :: proc(args: []string) -> int {
 }
 
 run_verify :: proc(args: []string) -> int {
+	start := time.tick_now()
 	source_path := ""
 	captured_out := ""
 	captured_mod := ""
 	proof_mod := ""
 	receipt_path := ""
 	profile := "scalar"
+	certify_ir := false
+	total_folds := false
 	procs: [dynamic]string
 	extras: [dynamic]capture.Extra_Source
 	spec_mods: [dynamic]string
@@ -179,6 +191,10 @@ run_verify :: proc(args: []string) -> int {
 			receipt_path = arg[len("--receipt="):]
 		} else if strings.has_prefix(arg, "--profile=") {
 			profile = arg[len("--profile="):]
+		} else if arg == "--certify-ir" {
+			certify_ir = true
+		} else if arg == "--total-folds" {
+			total_folds = true
 		} else {
 			fmt.eprintfln("error: unknown argument: %s", arg)
 			return 1
@@ -201,6 +217,8 @@ run_verify :: proc(args: []string) -> int {
 		procs         = procs[:],
 		module_name   = captured_mod,
 		sep_heap      = profile == "sep-heap",
+		certify_ir    = certify_ir,
+		total_folds   = total_folds,
 	})
 	if cerr != "" {
 		fmt.eprintfln("VERIFY FAILED (capture): %s", cerr)
@@ -330,7 +348,8 @@ run_verify :: proc(args: []string) -> int {
 		}
 	}
 
-	fmt.printfln("VERIFIED %s (%d theorem(s), 0 sorry, 0 custom axioms)", proof_mod, len(theorems))
+	elapsed_ms := int(time.tick_since(start) / time.Millisecond)
+	fmt.printfln("VERIFIED %s (%d theorem(s), 0 sorry, 0 custom axioms, %dms)", proof_mod, len(theorems), elapsed_ms)
 	if receipt_path != "" {
 		fmt.printfln("  receipt -> %s", receipt_path)
 	}
@@ -481,6 +500,7 @@ build_receipt_json :: proc(
 	fmt.sbprintf(&sb, "    \"heap_profile\": \"%s\",\n", json_escape(res.heap_profile))
 	fmt.sbprintf(&sb, "    \"fuel_bounded_procs\": %s,\n", json_string_array(res.fuel_bounded_procs))
 	fmt.sbprintf(&sb, "    \"no_bounds_check_sites\": %s,\n", json_string_array(res.no_bounds_check_sites))
+	fmt.sbprintf(&sb, "    \"ir_certified_procs\": %s,\n", json_string_array(res.ir_certified_procs))
 	fmt.sbprintf(&sb, "    \"opaque_f64_used\": %v,\n", res.opaque_f64_used)
 	fmt.sbprintf(&sb, "    \"sandbox\": \"%s\"\n", json_escape(sandbox))
 	strings.write_string(&sb, "  }\n")

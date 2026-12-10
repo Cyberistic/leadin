@@ -108,6 +108,9 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 	if ctx.sep_heap {
 		strings.write_string(&sb, "import LeadinTrusted.SepHeap\n")
 	}
+	if ctx.certify_ir {
+		strings.write_string(&sb, "import LeadinTrusted.OdinIR\n")
+	}
 	strings.write_string(&sb, "\nopen LeadinTrusted\n\n")
 	fmt.sbprintf(&sb, "namespace %s\n\n", module_name)
 
@@ -156,6 +159,12 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		fmt.sbprintf(&sb, " : Result %s := do\n", lean_type_name(pinfo.ret_type))
 		strings.write_string(&sb, pinfo.body_lean)
 		strings.write_byte(&sb, '\n')
+	}
+
+	for pinfo in ctx.ordered_procs {
+		if pinfo.ir_lean != "" {
+			fmt.sbprintf(&sb, "def %s_ir : IRProc :=\n  %s\n\n", pinfo.lean_name, pinfo.ir_lean)
+		}
 	}
 
 	fmt.sbprintf(&sb, "end %s\n", module_name)

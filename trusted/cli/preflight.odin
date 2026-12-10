@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
 @(private)
 FORBIDDEN_EXACT_TOKENS := [?]string{
@@ -300,207 +301,233 @@ sha256_file :: proc(path: string) -> (string, string) {
 }
 
 @(private)
-verify_receipt_file :: proc(path, live_tcb_sha: string) -> (int, int, int, bool, string) {
+Receipt_Summary :: struct {
+	theorems:     int,
+	fuel_procs:   int,
+	nbc_sites:    int,
+	ir_certified: int,
+	opaque_f64:   bool,
+}
+
+@(private)
+verify_receipt_file :: proc(path, live_tcb_sha: string) -> (Receipt_Summary, string) {
 	data, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
-		return 0, 0, 0, false, fmt.tprintf("cannot read receipt '%s': %v", path, err)
+		return {}, fmt.tprintf("cannot read receipt '%s': %v", path, err)
 	}
 	val, perr := json.parse(data)
 	if perr != .None {
-		return 0, 0, 0, false, fmt.tprintf("invalid JSON in receipt '%s': %v", path, perr)
+		return {}, fmt.tprintf("invalid JSON in receipt '%s': %v", path, perr)
 	}
 	root, rok := val.(json.Object)
 	if !rok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': top-level JSON must be object", path)
+		return {}, fmt.tprintf("receipt '%s': top-level JSON must be object", path)
 	}
 
 	status, sok := root["status"].(json.String)
 	if !sok || status != "verified" {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': expected status='verified'", path)
+		return {}, fmt.tprintf("receipt '%s': expected status='verified'", path)
 	}
 	preflight_st, pfok := root["preflight"].(json.String)
 	if !pfok || preflight_st != "passed" {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': expected preflight='passed'", path)
+		return {}, fmt.tprintf("receipt '%s': expected preflight='passed'", path)
 	}
 	tcb_sha, tok := root["tcb_sha256"].(json.String)
 	if !tok || tcb_sha != live_tcb_sha {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': stale tcb_sha256 (%s != live %s)", path, tcb_sha, live_tcb_sha)
+		return {}, fmt.tprintf("receipt '%s': stale tcb_sha256 (%s != live %s)", path, tcb_sha, live_tcb_sha)
 	}
 
 	cap_file, cfok := root["captured_file"].(json.String)
 	cap_sha, csok := root["captured_sha256"].(json.String)
 	if !cfok || !csok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing captured_file or captured_sha256", path)
+		return {}, fmt.tprintf("receipt '%s': missing captured_file or captured_sha256", path)
 	}
 	live_cap_sha, lcerr := sha256_file(cap_file)
 	if lcerr != "" {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': %s", path, lcerr)
+		return {}, fmt.tprintf("receipt '%s': %s", path, lcerr)
 	}
 	if live_cap_sha != cap_sha {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': captured_file '%s' hash mismatch (%s != live %s)", path, cap_file, cap_sha, live_cap_sha)
+		return {}, fmt.tprintf("receipt '%s': captured_file '%s' hash mismatch (%s != live %s)", path, cap_file, cap_sha, live_cap_sha)
 	}
 
 	sources, srcs_ok := root["sources"].(json.Array)
 	if !srcs_ok || len(sources) == 0 {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing sources array", path)
+		return {}, fmt.tprintf("receipt '%s': missing sources array", path)
 	}
 	for s_val in sources {
 		s_obj, so_ok := s_val.(json.Object)
 		if !so_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid source entry", path)
+			return {}, fmt.tprintf("receipt '%s': invalid source entry", path)
 		}
 		sp, spok := s_obj["path"].(json.String)
 		ssha, ssha_ok := s_obj["sha256"].(json.String)
 		if !spok || !ssha_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': source entry missing path or sha256", path)
+			return {}, fmt.tprintf("receipt '%s': source entry missing path or sha256", path)
 		}
 		live_src_sha, lserr := sha256_file(sp)
 		if lserr != "" {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': %s", path, lserr)
+			return {}, fmt.tprintf("receipt '%s': %s", path, lserr)
 		}
 		if live_src_sha != ssha {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': source '%s' hash mismatch (%s != live %s)", path, sp, ssha, live_src_sha)
+			return {}, fmt.tprintf("receipt '%s': source '%s' hash mismatch (%s != live %s)", path, sp, ssha, live_src_sha)
 		}
 	}
 
 	proof_file, proof_fok := root["proof_file"].(json.String)
 	proof_sha, pfsha_ok := root["proof_sha256"].(json.String)
 	if !proof_fok || !pfsha_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing proof_file or proof_sha256", path)
+		return {}, fmt.tprintf("receipt '%s': missing proof_file or proof_sha256", path)
 	}
 	live_proof_sha, lperr := sha256_file(proof_file)
 	if lperr != "" {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': %s", path, lperr)
+		return {}, fmt.tprintf("receipt '%s': %s", path, lperr)
 	}
 	if live_proof_sha != proof_sha {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': proof_file '%s' hash mismatch (%s != live %s)", path, proof_file, proof_sha, live_proof_sha)
+		return {}, fmt.tprintf("receipt '%s': proof_file '%s' hash mismatch (%s != live %s)", path, proof_file, proof_sha, live_proof_sha)
 	}
 
 	spec_files, spf_ok := root["spec_files"].(json.Array)
 	if !spf_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing spec_files array", path)
+		return {}, fmt.tprintf("receipt '%s': missing spec_files array", path)
 	}
 	for sf_val in spec_files {
 		sf_obj, sfo_ok := sf_val.(json.Object)
 		if !sfo_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid spec_file entry", path)
+			return {}, fmt.tprintf("receipt '%s': invalid spec_file entry", path)
 		}
 		sfp, sfp_ok := sf_obj["path"].(json.String)
 		sfsha, sfsha_ok := sf_obj["sha256"].(json.String)
 		if !sfp_ok || !sfsha_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': spec_file entry missing path or sha256", path)
+			return {}, fmt.tprintf("receipt '%s': spec_file entry missing path or sha256", path)
 		}
 		live_sf_sha, lsferr := sha256_file(sfp)
 		if lsferr != "" {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': %s", path, lsferr)
+			return {}, fmt.tprintf("receipt '%s': %s", path, lsferr)
 		}
 		if live_sf_sha != sfsha {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': spec_file '%s' hash mismatch (%s != live %s)", path, sfp, sfsha, live_sf_sha)
+			return {}, fmt.tprintf("receipt '%s': spec_file '%s' hash mismatch (%s != live %s)", path, sfp, sfsha, live_sf_sha)
 		}
 	}
 
 	audit_obj, aok := root["audit"].(json.Object)
 	if !aok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing audit object", path)
+		return {}, fmt.tprintf("receipt '%s': missing audit object", path)
 	}
 	audit_st, ast_ok := audit_obj["status"].(json.String)
 	if !ast_ok || audit_st != "ok" {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': expected audit.status='ok'", path)
+		return {}, fmt.tprintf("receipt '%s': expected audit.status='ok'", path)
 	}
 	thms, thm_ok := audit_obj["theorems"].(json.Array)
 	if !thm_ok || len(thms) == 0 {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing audit.theorems array", path)
+		return {}, fmt.tprintf("receipt '%s': missing audit.theorems array", path)
 	}
 	for t_val in thms {
 		t_obj, to_ok := t_val.(json.Object)
 		if !to_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid theorem entry", path)
+			return {}, fmt.tprintf("receipt '%s': invalid theorem entry", path)
 		}
 		t_name, _ := t_obj["name"].(json.String)
 		axs, ax_ok := t_obj["axioms"].(json.Array)
 		if !ax_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': theorem '%s' missing axioms", path, t_name)
+			return {}, fmt.tprintf("receipt '%s': theorem '%s' missing axioms", path, t_name)
 		}
 		for a_val in axs {
 			ax_name, an_ok := a_val.(json.String)
 			if !an_ok {
-				return 0, 0, 0, false, fmt.tprintf("receipt '%s': theorem '%s' invalid axiom entry", path, t_name)
+				return {}, fmt.tprintf("receipt '%s': theorem '%s' invalid axiom entry", path, t_name)
 			}
 			if ax_name != "propext" && ax_name != "Classical.choice" && ax_name != "Quot.sound" {
-				return 0, 0, 0, false, fmt.tprintf("receipt '%s': theorem '%s' uses disallowed axiom '%s'", path, t_name, ax_name)
+				return {}, fmt.tprintf("receipt '%s': theorem '%s' uses disallowed axiom '%s'", path, t_name, ax_name)
 			}
 		}
 	}
 
 	audit_proof_mod, apm_ok := audit_obj["proof_module"].(json.String)
 	if !apm_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing audit.proof_module", path)
+		return {}, fmt.tprintf("receipt '%s': missing audit.proof_module", path)
 	}
 	expected_proof_file, epf_ok := module_to_lean_path(audit_proof_mod)
 	if !epf_ok || expected_proof_file != proof_file {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': proof_file '%s' does not match audit.proof_module '%s'", path, proof_file, audit_proof_mod)
+		return {}, fmt.tprintf("receipt '%s': proof_file '%s' does not match audit.proof_module '%s'", path, proof_file, audit_proof_mod)
 	}
 
 	audit_spec_mods, asm_ok := audit_obj["spec_modules"].(json.Array)
 	if !asm_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing audit.spec_modules array", path)
+		return {}, fmt.tprintf("receipt '%s': missing audit.spec_modules array", path)
 	}
 	if len(audit_spec_mods) != len(spec_files) {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': audit.spec_modules length (%d) != spec_files length (%d)", path, len(audit_spec_mods), len(spec_files))
+		return {}, fmt.tprintf("receipt '%s': audit.spec_modules length (%d) != spec_files length (%d)", path, len(audit_spec_mods), len(spec_files))
 	}
 	for sm_val, idx in audit_spec_mods {
 		sm_name, sm_ok := sm_val.(json.String)
 		if !sm_ok {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid audit.spec_modules entry", path)
+			return {}, fmt.tprintf("receipt '%s': invalid audit.spec_modules entry", path)
 		}
 		exp_sf, esf_ok := module_to_lean_path(sm_name)
 		sf_obj, _ := spec_files[idx].(json.Object)
 		sfp, _ := sf_obj["path"].(json.String)
 		if !esf_ok || exp_sf != sfp {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': spec_files[%d] '%s' does not match audit.spec_modules '%s'", path, idx, sfp, sm_name)
+			return {}, fmt.tprintf("receipt '%s': spec_files[%d] '%s' does not match audit.spec_modules '%s'", path, idx, sfp, sm_name)
 		}
 	}
 	taint_obj, taint_ok := root["taint"].(json.Object)
 	if !taint_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing taint object", path)
+		return {}, fmt.tprintf("receipt '%s': missing taint object", path)
 	}
 	heap_profile, hp_ok := taint_obj["heap_profile"].(json.String)
 	if !hp_ok || (heap_profile != "pure-value" && heap_profile != "single-mut-disjoint" && heap_profile != "sep-heap") {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid taint.heap_profile '%s'", path, heap_profile)
+		return {}, fmt.tprintf("receipt '%s': invalid taint.heap_profile '%s'", path, heap_profile)
 	}
 	fuel_procs, fuel_ok := taint_obj["fuel_bounded_procs"].(json.Array)
 	if !fuel_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing taint.fuel_bounded_procs array", path)
+		return {}, fmt.tprintf("receipt '%s': missing taint.fuel_bounded_procs array", path)
 	}
 	for fp_val in fuel_procs {
 		_, fp_is_str := fp_val.(json.String)
 		if !fp_is_str {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid taint.fuel_bounded_procs entry", path)
+			return {}, fmt.tprintf("receipt '%s': invalid taint.fuel_bounded_procs entry", path)
 		}
 	}
 	nbc_sites, nbc_ok := taint_obj["no_bounds_check_sites"].(json.Array)
 	if !nbc_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': missing taint.no_bounds_check_sites array", path)
+		return {}, fmt.tprintf("receipt '%s': missing taint.no_bounds_check_sites array", path)
 	}
 	for nbc_val in nbc_sites {
 		_, nbc_is_str := nbc_val.(json.String)
 		if !nbc_is_str {
-			return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid taint.no_bounds_check_sites entry", path)
+			return {}, fmt.tprintf("receipt '%s': invalid taint.no_bounds_check_sites entry", path)
+		}
+	}
+	ir_cert_procs, ir_ok := taint_obj["ir_certified_procs"].(json.Array)
+	if !ir_ok {
+		return {}, fmt.tprintf("receipt '%s': missing taint.ir_certified_procs array", path)
+	}
+	for ic_val in ir_cert_procs {
+		_, ic_is_str := ic_val.(json.String)
+		if !ic_is_str {
+			return {}, fmt.tprintf("receipt '%s': invalid taint.ir_certified_procs entry", path)
 		}
 	}
 	opaque_f64_used, of_ok := taint_obj["opaque_f64_used"].(json.Boolean)
 	if !of_ok {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': invalid taint.opaque_f64_used", path)
+		return {}, fmt.tprintf("receipt '%s': invalid taint.opaque_f64_used", path)
 	}
 	taint_sandbox, tsb_ok := taint_obj["sandbox"].(json.String)
 	expected_sandbox := sandbox_name()
 	if !tsb_ok || taint_sandbox != expected_sandbox {
-		return 0, 0, 0, false, fmt.tprintf("receipt '%s': taint.sandbox '%s' != expected '%s'", path, taint_sandbox, expected_sandbox)
+		return {}, fmt.tprintf("receipt '%s': taint.sandbox '%s' != expected '%s'", path, taint_sandbox, expected_sandbox)
 	}
-	return len(thms), len(fuel_procs), len(nbc_sites), opaque_f64_used, ""
+	return Receipt_Summary{
+		theorems     = len(thms),
+		fuel_procs   = len(fuel_procs),
+		nbc_sites    = len(nbc_sites),
+		ir_certified = len(ir_cert_procs),
+		opaque_f64   = opaque_f64_used,
+	}, ""
 }
 
 run_audit :: proc(args: []string) -> int {
+	start := time.tick_now()
 	receipts: [dynamic]string
 	for arg in args {
 		if strings.has_prefix(arg, "--receipts=") {
@@ -559,22 +586,25 @@ run_audit :: proc(args: []string) -> int {
 	total_thms := 0
 	total_fuel := 0
 	total_nbc := 0
+	total_ir_cert := 0
 	total_f64 := 0
 	for rp in receipts {
-		n, fuel_n, nbc_n, f64_tainted, rerr := verify_receipt_file(rp, live_tcb_sha)
+		summary, rerr := verify_receipt_file(rp, live_tcb_sha)
 		if rerr != "" {
 			fmt.eprintfln("AUDIT FAILED (receipt): %s", rerr)
 			return 1
 		}
-		total_thms += n
-		total_fuel += fuel_n
-		total_nbc += nbc_n
-		if f64_tainted {
+		total_thms += summary.theorems
+		total_fuel += summary.fuel_procs
+		total_nbc += summary.nbc_sites
+		total_ir_cert += summary.ir_certified
+		if summary.opaque_f64 {
 			total_f64 += 1
 		}
 	}
 
-	fmt.printfln("AUDIT OK: %d file(s) preflighted, %d receipt(s) verified (%d theorems, sandbox=%s, fuel_procs=%d, nbc_sites=%d, opaque_f64=%d, tcb_sha256=%s)",
-		len(scan_paths), len(receipts), total_thms, sandbox_name(), total_fuel, total_nbc, total_f64, live_tcb_sha[:12])
+	elapsed_ms := int(time.tick_since(start) / time.Millisecond)
+	fmt.printfln("AUDIT OK: %d file(s) preflighted, %d receipt(s) verified (%d theorems, sandbox=%s, fuel_procs=%d, nbc_sites=%d, ir_certified=%d, opaque_f64=%d, tcb_sha256=%s, %dms)",
+		len(scan_paths), len(receipts), total_thms, sandbox_name(), total_fuel, total_nbc, total_ir_cert, total_f64, live_tcb_sha[:12], elapsed_ms)
 	return 0
 }

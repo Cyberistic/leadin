@@ -258,4 +258,40 @@ expect_reject "neg_audit_missing_taint" "missing taint object" \
   "$LEADIN" audit --receipts="$NO_TAINT_RECEIPT"
 rm -f "$NO_TAINT_RECEIPT"
 
+expect_reject "neg_ir_mismatch" "VERIFY FAILED (lake build)" \
+  "$LEADIN" verify \
+    --profile=sep-heap \
+    --certify-ir \
+    --source=/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/parquet/snappy.odin \
+    --procs=ptr_at \
+    --captured-out=tests/negative/LeadinNeg/IRMismatchCaptured.lean \
+    --captured-mod=LeadinNeg.IRMismatchCaptured \
+    --proof-mod=LeadinNeg.IRMismatchProof \
+    --theorems=LeadinNeg.IRMismatchProof.ptr_at_ir_wrong
+
+expect_reject "neg_certify_ir_unsupported" "certify-ir: unsupported" \
+  "$LEADIN" verify \
+    --profile=sep-heap \
+    --certify-ir \
+    --source=/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/parquet/snappy.odin \
+    --procs=copy_literal \
+    --captured-out=tests/negative/LeadinNeg/IRCopyLiteralCaptured.lean \
+    --captured-mod=LeadinNeg.IRCopyLiteralCaptured \
+    --proof-mod=LeadinNeg.IRCopyLiteralProof \
+    --theorems=LeadinNeg.IRCopyLiteralProof.bad
+
+NO_IR_CERT_RECEIPT="/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/no_ir_cert_receipt.json"
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage0_receipt.json") as f:
+    d = json.load(f)
+del d["taint"]["ir_certified_procs"]
+with open(sys.argv[1], "w") as f:
+    json.dump(d, f)
+' "$NO_IR_CERT_RECEIPT"
+
+expect_reject "neg_audit_missing_ir_cert" "ir_certified_procs" \
+  "$LEADIN" audit --receipts="$NO_IR_CERT_RECEIPT"
+rm -f "$NO_IR_CERT_RECEIPT"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

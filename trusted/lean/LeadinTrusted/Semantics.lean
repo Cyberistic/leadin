@@ -345,4 +345,49 @@ def whileLoop (fuel : Nat) (cond : σ → Result Bool)
       | .brk s' => .ok (.done s')
       | .ret r => .ok (.ret r)
 
+def rangeLoopDownNat (cur : Int) (rem : Nat) (s : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  match rem with
+  | 0 => .ok (.done s)
+  | k + 1 => do
+    match ← body (Int64.ofInt cur) s with
+    | .cont s' => rangeLoopDownNat (cur - 1) k s' body
+    | .brk s' => .ok (.done s')
+    | .ret r => .ok (.ret r)
+
+def rangeLoopDown (hi lo : Int64) (init : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toInt ≤ hi.toInt then
+    rangeLoopDownNat hi.toInt (hi.toInt - lo.toInt + 1).toNat init body
+  else
+    .ok (.done init)
+
+def stepLoopNat (cur : Int) (step : Int) (rem : Nat) (s : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  match rem with
+  | 0 => .ok (.done s)
+  | k + 1 => do
+    match ← body (Int64.ofInt cur) s with
+    | .cont s' => stepLoopNat (cur + step) step k s' body
+    | .brk s' => .ok (.done s')
+    | .ret r => .ok (.ret r)
+
+def stepLoopLt (lo hi step : Int64) (init : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if step.toInt ≤ 0 then .ub "non-positive loop step"
+  else if lo.toInt < hi.toInt then
+    let rem := ((hi.toInt - lo.toInt - 1) / step.toInt + 1).toNat
+    stepLoopNat lo.toInt step.toInt rem init body
+  else
+    .ok (.done init)
+
+def stepLoopWindow (lo hi window step : Int64) (init : σ)
+    (body : Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if step.toInt ≤ 0 then .ub "non-positive loop step"
+  else if lo.toInt + window.toInt ≤ hi.toInt then
+    let rem := ((hi.toInt - window.toInt - lo.toInt) / step.toInt + 1).toNat
+    stepLoopNat lo.toInt step.toInt rem init body
+  else
+    .ok (.done init)
+
 end LeadinTrusted
