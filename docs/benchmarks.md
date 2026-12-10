@@ -65,3 +65,24 @@ Collected by [`benchmarks/bench_bb5_speed.sh`](../benchmarks/bench_bb5_speed.sh)
 - **Native Odin vs. Compiled Lean 4 simulation:** Odin (`-o:speed`) executes all 47,176,870 steps in **58 ms** vs. compiled Lean 4's **335 ms** (**5.78× faster**).
 - **Pure kernel macro-step acceleration vs. `native_decide`:** Proving all 47,176,870 steps & 4,098 ones via our 15-step Collatz macro-acceleration in Lean's **pure kernel** takes **421 ms** (and **445 ms** end-to-end via `leadin verify`) — practically matching compiled Lean 4's **335 ms** *execution alone* (before `native_decide`'s C codegen/compilation overhead!) while eliminating `Lean.ofReduceBool` compiler trust completely (`#print axioms`: only `[Quot.sound, propext]`).
 
+---
+
+## Shor's Algorithm & Quantum Gates Speed Benchmarks (Zero Mathlib)
+
+Collected by [`benchmarks/bench_shor_speed.sh`](../benchmarks/bench_shor_speed.sh) on [`examples/quantum/shor.odin`](../examples/quantum/shor.odin) (9 procedures: `gcd_u64`, zero-fuel 64-step `mod_pow`, `shor_extract_factor`, `cf_find_period`, `hadamard_pair`, `phase_s_gate`, `pauli_z_gate`, `cnot_quad`, `shor_oracle_basis`).
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-10T14:03:07Z` |
+| CPU / Available RAM / Load1 | Apple M2 Pro (12 cores) / 5,511 MB / `3.05` |
+| Rounds / A/B noise floor | 3 fresh processes each / `167 ms` vs `167 ms` (`\|Δ\| = 0 ms`) |
+
+| Benchmark | min (ms) | median (ms) | max (ms) | samples (ms) |
+| :--- | ---: | ---: | ---: | :--- |
+| `leadin capture`: `shor.odin` (9 procs → Lean 4) | 14 | **15** | 15 | `15, 14, 15` |
+| Pure Lean 4 kernel (ZERO Mathlib): `QuantumVerified/ShorProof.lean` (11 theorems) | 842 | **856** | 861 | `856, 861, 842` |
+| Full `leadin verify`: `QuantumVerified.ShorProof` | 582 | **583** | 596 | `582, 583, 596` |
+| `leadin audit`: `examples/quantum/shor_receipt.json` | 38 | **38** | 39 | `39, 38, 38` |
+| Native Odin (`-o:speed`): `shor_odin_bench` (100,000 Shor + gate iterations, `3\|15`, `7\|21`, `7\|35`) | 166 | **167** | 167 | `167, 166, 167` |
+
+

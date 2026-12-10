@@ -43,16 +43,17 @@ Following [google/anneal](https://github.com/google/anneal), `leadin'` separates
 3. **Adversarial red-teaming (fail-closed by construction):**
    - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 31 hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, unproved IR-cert receipts, forbidden inline specs, and tampered/unsandboxed receipts — all must be rejected.
 
-## Experimental Results (TinyQuery, Odin Stdlib Crypto, ZKP & BB(5))
+## Experimental Results (TinyQuery, Odin Stdlib Crypto, ZKP, BB(5) & Quantum/Shor)
 
-`leadin'` currently verifies **198 audited theorems** across **30 targets** (0 `sorry`, 0 custom axioms, 0 `native_decide`), backed by **1,107 differential compiler grounding cases** (`odin -o:none` vs. `odin -o:speed` vs. Lean `Captured` vs. `OdinIR`) and **31 adversarial negative tests**:
+`leadin'` currently verifies **209 audited theorems** across **31 targets** (0 `sorry`, 0 custom axioms, 0 `native_decide`), backed by **1,107 differential compiler grounding cases** (`odin -o:none` vs. `odin -o:speed` vs. Lean `Captured` vs. `OdinIR`) and **31 adversarial negative tests**:
 
 - **TinyQuery (`examples/tinyquery/`, 25 targets, 171 theorems):** 3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag, bit-unpacking (`read_bits_u64` + `raw_data` unaligned load) & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal` & self-aliasing LZ77 `copy_run`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops.
 - **Odin Stdlib Crypto (`examples/crypto/`, 3 targets, 13 theorems):** Direct verification of Odin's official `core:crypto/` — **ChaCha20** `quarter_round` ($2^{128}$ bijectivity + RFC 8439 §2.1.1 vector), **NIST FIPS-204 post-quantum ML-DSA (Dilithium)** `montgomery_reduce`/`reduce32`/`caddq` (congruence mod $Q = 8380417$ and sharp bounds), and **`_subtle`** constant-time equality (`byte_eq`/`u32_eq`/`u64_eq`).
 - **ZKP Prime Field & Poseidon2 (`examples/zkp/`, 1 target, 8 theorems):** BabyBear prime field ($P = 2013265921$) ring axioms, degree-7 S-box ($x^7 \bmod P$), and exact 4×4 circulant MDS permutation invertibility over $\mathbb{F}_P^4$.
 - **Busy Beaver BB(5) Champion (`examples/bb5/`, 1 target, 6 theorems):** Pure Lean kernel macro-step proof (only `[Quot.sound, propext]`, **zero `native_decide`**) that Marxen & Buntrock's 1989 champion (`1RB1LC_1RC1RB_1RD0LE_1LA1LD_1RZ0LA`) captured from Odin halts in **47,176,870 steps** leaving **4,098 ones** — kernel-checked in **421 ms** (`leadin verify`: **445 ms**; native Odin 47.18M-step sim: **58 ms** vs. compiled Lean 4 zipper sim: **335 ms**, **5.78× faster**).
+- **Quantum / Shor's Algorithm (`examples/quantum/`, 1 target, 11 theorems):** Zero-Mathlib pure-kernel proof (`856 ms` cold elaboration, `583 ms` verify) of Odin's `gcd_u64`, zero-fuel 64-step `mod_pow`, `cf_find_period`, `shor_extract_factor`, exact Gaussian-integer Hadamard/`S`/`Z`/`CNOT` unitarity, reversible oracle `U_f² = I`, exact 4-qubit QFT constructive/destructive interference, and end-to-end factoring of 15 and 21 (`3|15`, `7|21`).
 
-See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full comparison against `google/anneal` and [`docs/benchmarks.md`](docs/benchmarks.md) for formal speed benchmarks (**14–16 ms** capture, **2.49 s** parallel Seatbelt `verify-all --jobs=8` across all 30 targets, **27–40 ms** full `leadin audit`).
+See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full comparison against `google/anneal` and [`docs/benchmarks.md`](docs/benchmarks.md) for formal speed benchmarks (**14–16 ms** capture, **2.93 s** parallel Seatbelt `verify-all --jobs=8` across all 31 targets, **30–40 ms** full `leadin audit`).
 
 ## Quickstart
 
