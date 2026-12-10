@@ -4,42 +4,67 @@
 
 # leadin'
 
-**`leadin'`** (*Lean + Odin*) is an experimental formal verifier for the [Odin](https://odin-lang.org/) programming language backed by the [Lean 4](https://lean-lang.org/) theorem prover, directly inspired by [google/anneal](https://github.com/google/anneal).
+**`leadin'`** (*Lean + Odin*) is a formal verifier for [Odin](https://odin-lang.org/) backed by [Lean 4](https://lean-lang.org/). Its architecture, trust-boundary separation, pre-elaboration auditing, and receipt design are directly inspired by Google's [**Anneal**](https://github.com/google/anneal) verifier for Rust — full credit to the Anneal team for pioneering this blueprint.
 
-Where `odin check` enforces Odin's type system, **`leadin'`** proves that Odin procedures are **free of undefined behavior** (division by zero, out-of-bounds slice indexing, invalid shifts, signed overflow where guarded) and **satisfy explicit functional specifications** — checked from first principles by Lean 4's small typechecking kernel.
+`leadin'` takes three ingredients: your **Odin program**, your **specification** of intended behavior (out-of-line in Lean or inline via `// @leadin:ensures`), and your **proof** that the program satisfies it. `leadin'` captures the real Odin AST directly via Odin's own parser, validates proofs inside an OS-sandboxed Lean 4 kernel, and emits a SHA-256-pinned **receipt** recording what was *proven*, what was *assumed* (taint), and the exact human review surface.
 
-> **Experimental Goal (TinyQuery):** Replace hand-transcribed differential Lean oracles (e.g., `tinyquery/lean/TinyQuery/Eval.lean` + randomized differential testing) with **direct, kernel-checked verification of real Odin source procedures** starting with TinyQuery's 3-valued logic evaluator (`tinyquery/runtime/eval/eval.odin`), canonicalizer (`tinyquery/uop/canonical.odin`), and `TinyBound` degree arithmetic (`tinyquery/tinybound/`).
+> [!WARNING]
+> `leadin'` is experimental research software under active development. It fails closed on unsupported Odin constructs rather than silently approximating them.
 
-## Design Principles (Anneal for Odin)
+## Why `odin check` is not enough
 
-1. **Small, Auditable TCB (`trusted/`):**
-   - `trusted/odin-capture/`: Uses Odin's own official stdlib parser (`core:odin/parser` + `core:odin/ast`) to capture Odin procedures directly into a canonical Lean 4 IR (`Leadin.IR`). **Fails closed** on any unsupported construct rather than silently approximating it.
-   - `trusted/lean/`: Minimal foundational semantics for Odin's scalar types (`i8..i64`, `u8..u64`, `bool`, `enum`, fixed structs, slices in Phase 2) and UB predicates.
-   - `trusted/audit/`: Enforces Anneal-style **statement-origin separation** and **axiom auditing** (`#print axioms` — zero `sorry`, zero custom axioms, zero untrusted macro/elaborator overrides).
-   - **Receipt integrity:** Binds source SHA-256 hashes, Odin compiler version, Lean toolchain, specs, and Lean kernel exit status into an auditable verification receipt.
+Odin's compiler enforces types and memory layout, and inserts runtime slice bounds checks — unless suppressed with `#no_bounds_check` or bypassed via `rawptr` arithmetic and `intrinsics.unaligned_load`/`unaligned_store`. Even without raw pointers, Odin's type system cannot rule out division by zero, out-of-range shifts, nil dereferences, out-of-bounds sub-slices, or semantic bugs against a domain contract.
 
-2. **Untrusted Proof & Automation Layer (`theory/`):**
-   - Weakest-precondition (WP) / symbolic execution lemmas and Lean 4 automation (`omega`, `bv_decide`, `decide`, `simp`) live outside the TCB.
-   - Bugs or AI-agent shortcuts in `theory/` can make verification *fail*, but can **never** smuggle a false theorem past Lean's kernel.
+`leadin'` makes those obligations machine-checked from first principles:
 
-3. **Radical Simplicity (`AGENTS.md`):**
-   - Solve the actual verification problem with the least machinery that works; prove end-to-end on real TinyQuery Odin procedures first before generalizing.
+| | Odin | `leadin'` |
+| :--- | :--- | :--- |
+| **Command** | `odin check -vet` | `leadin verify` / `leadin audit` |
+| **Contract surface** | Odin types | Odin types + formal specifications (out-of-line Lean or inline `// @leadin:ensures`) |
+| **Guarantee** | Type-checked Odin | Verified procedures are UB-free (including `#no_bounds_check` & `rawptr`) and obey stated specs[^1] |
+| **Boundary** | `#no_bounds_check`, `rawptr`, FFI are unchecked | Unsupported constructs fail closed; FFI and concurrency remain outside the verified subset |
+| **Human review surface** | Entire implementation + unsafe regions | Specifications + TCB (`trusted/`) + verification receipt |
 
-## Repository Layout
+[^1]: Conditional on an uncompromised toolchain, sound `trusted/` semantics/capture, and valid stated assumptions in each receipt's `taint` ledger.
 
+## How `leadin'` earns your trust
+
+Following [google/anneal](https://github.com/google/anneal), `leadin'` separates **finding a proof** (`theory/`, untrusted proof scripts) from **checking a proof** (`trusted/`, Lean 4's kernel):
+
+1. **Small, auditable TCB (`trusted/`):**
+   - **`trusted/odin-capture/`**: Parses real `.odin` files with Odin's stdlib `core:odin/parser` + `core:odin/ast`, hashes all inputs (SHA-256), and emits deterministic Lean 4 across two profiles: a default scalar/single-mut profile and `--profile=sep-heap` for multi-`rawptr` memory kernels, plus `--mono` for polymorphic `$T`/`$DESC` generics, `--total-folds` for fuel-free monotonic loops, and `--certify-ir` for deep-embedded IR emission.
+   - **`trusted/lean/`**: Minimal Odin abstract-machine semantics (`Semantics.lean`), a proved provenance-tagged Separation-Logic Heap PCM with dynamic `allocBlock`/`freeBlock` (`SepHeap.lean`), bit-exact binary64 floats (`IEEE754.lean`), deep-embedded reference operational semantics (`OdinIR.lean`), and the kernel theorem auditor (`Audit.lean`).
+   - **`trusted/cli/`**: Default-deny syntactic preflight (`preflight.odin` — blocking `sorry`, `axiom`, `unsafe`, `native_decide`, `macro`, `elab`, `#eval`, `IO.FS`, etc. before Lean elaborates), macOS Seatbelt OS process sandboxing (`sandbox.odin` around `lake build` and `leadin-audit`), and tamper-evident JSON receipt verification (`leadin audit`).
+
+2. **Kernel-checked isolation & translation correspondence:**
+   - `Audit.lean` verifies `#print axioms` contains only standard Lean foundations (`propext`, `Classical.choice`, `Quot.sound`) and enforces **statement-origin separation** (theorem types may only mention Lean core, `LeadinTrusted`, captured modules, and explicit spec modules — never `LeadinTheory`).
+   - Under `--certify-ir`, `leadin'` emits both the lowered Lean definition and its deep-embedded `OdinIR` AST so Lean's kernel checks `<proc>_ir_correspondence` directly; `leadin audit` rejects any receipt claiming IR certification without its kernel-checked correspondence theorem.
+
+3. **Adversarial red-teaming (fail-closed by construction):**
+   - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 30+ hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, forbidden inline specs, and tampered/unsandboxed receipts — all must be rejected.
+
+## Experimental Results (TinyQuery)
+
+`leadin'` has been evaluated directly against production Odin procedures from TinyQuery (3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops) — proving **157+ theorems** with **0 `sorry`** and **0 custom axioms**, audited end-to-end in **~28 ms**. See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full report and comparison against `google/anneal`.
+
+## Quickstart
+
+Requires Odin (`core:odin/parser`) and Lean 4 / Lake (pinned in [`lean-toolchain`](lean-toolchain)).
+
+```sh
+# Build the trusted CLI
+odin build trusted/cli -vet -out:build/leadin
+
+# Build Lean libraries & verified examples
+lake build
+
+# Cryptographically audit all receipts, preflight all Lean files, and check TCB hygiene
+./build/leadin audit
+
+# Run the adversarial negative (must-reject) test suite
+bash tests/run_negative_tests.sh
 ```
-leadin/
-├── docs/
-│   ├── images/
-│   │   ├── logo.png        # Generated banner logo
-│   │   └── logo.svg        # Crisp vector banner logo
-│   └── architecture.md     # TCB boundary, IR, and TinyQuery integration plan
-├── trusted/                # Small auditable Trusted Computing Base (TCB)
-│   ├── odin-capture/       # Odin AST -> Lean 4 extractor (using core:odin/parser)
-│   ├── lean/               # Minimal Odin abstract machine semantics in Lean 4
-│   └── audit/              # Statement-origin + axiom + receipt verifier
-├── theory/                 # Untrusted Lean 4 proof automation & WP lemmas
-├── examples/
-│   └── tinyquery/          # Real TinyQuery Odin procedures verified end-to-end
-└── tests/                  # Positive & adversarial negative (must-reject) tests
-```
+
+## License
+
+`leadin'` is licensed under the MIT License — see [`LICENSE`](LICENSE).
