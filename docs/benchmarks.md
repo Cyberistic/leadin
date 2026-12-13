@@ -141,5 +141,30 @@ With the RC=1 in-place LDX1 exporter ([`Export.lean`](../trusted/lean/LeadinTrus
 - **6.5× faster end-to-end dual-kernel `verify-all` (3.94 s median):** Batching all 31 proof modules into one `Lean.importModules`, one O(|env|) `auditBatch`, one RC=1 in-place `LDX1` union export (`15.8 MB` / `8,297` decls), and one parallel `odin-kernel` check cuts full dual-kernel `verify-all` from `25.71 s` (Stage 14) to **`3.94 s`** (`build=149 ms`, `audit_export=1,805 ms`, `odin_kernel=1,897 ms`).
 - **Sub-200 ms parallel replay across all flagship suites:** With `--jobs=12`, hardened `build/odin-kernel` checks Stage0 `LDX1` in **`17 ms`**, ChaCha20 in **`33 ms`** (**1.45M lines/sec**, **31.5× speedup** over 1 thread), BB5 47M (`1,591` decls, `102,448` lines) in **`58 ms`** (**1.77M lines/sec**, `82.7 MiB` peak RSS), Shor (`2,848` decls, `213,194` lines) in **`180 ms`** (**1.18M lines/sec**), and Poseidon ZKP in **`196–214 ms`**.
 
+---
+
+## Stage 16: Official Odin `core:crypto` SHA-256 & Curve25519 Field51 (33 Receipts, 233 Theorems, 9,129 Decls)
+
+Stage 16 adds two unmodified official Odin standard-library cryptographic targets — **Target 32 (`CryptoVerified.SHA256Proof`)** over `core:crypto/sha2/sha2.odin` + `sha256_impl_hw_gen.odin` (10 theorems; `odin-kernel` replays `2,848` decls / `1,363` theorems) and **Target 33 (`CryptoVerified.Curve25519Proof`)** over `core:crypto/_fiat/field_curve25519/field51.odin` + `fiat.odin` under `--profile=sep-heap` with full pointer-aliasing and frame soundness (14 theorems; `odin-kernel` replays `3,890` decls / `2,254` theorems) — bringing the full dual-kernel corpus to **33/33 receipts, 233/233 theorems, and 9,129 union declarations** (`0 sorry`, `0 custom axioms`, `0 native_decide`).
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run wall-clock watchdog, 3 interleaved A/B noise-floor rounds first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-13T10:01Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `9,627–10,202 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `20.55–23.04` (gate refuses `> 24.0`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit`) | med A `46.7 ms` (`55.1, 46.3, 46.7`) vs. med B `46.2 ms` (`46.8, 46.2, 45.6`), `Δ = -0.5 ms (-1.1%)`, peak RSS `14.5 MB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (108 files preflighted + 33 receipts SHA-256; internal audit `39 ms`) | 46.1 | **46.3** | 47.2 | 14.5 | `46.3, 46.1, 47.2` |
+| `./build/leadin verify-all --jobs=12` (33 receipts, 233 theorems, 9,129 union decls; median round: `build=152 ms`, `audit_export=2,633 ms`, `odin_kernel=12,020 ms`) | 14,313.7 | **14,906.7** | 15,309.3 | 2,828.0 | `15309.3, 14906.7, 14313.7` |
+
+- **Per-target dual-kernel receipt stats:** `sha256_receipt.json` replays `2,848` decls / `1,363` theorems; `curve25519_receipt.json` replays `3,890` decls / `2,254` theorems (`leadin verify` cold rebuild + dual-kernel replay: `25,964 ms`). The heavier `odin-kernel` time in the 33-target union (`12.02 s` vs. `1.90 s` in Stage 15) is dominated by Curve25519's 255-bit modular field multiplication/squaring and 32-byte pack/unpack proof terms in `SepHeap`.
+
+
 
 

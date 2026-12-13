@@ -957,4 +957,28 @@ theorem freeBlock_frame {h1 h2 h1' : SepHeap} {id : AllocId}
       simp [SepHeap.union, h1'id, h2id]
     · simp [hk, hne' k hk, SepHeap.union]
 
+def readArrU64LE (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) : Result UInt64 := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (u64)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
+    readU64LE h q
+
+def writeArrU64LE (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) (v : UInt64) : Result SepHeap := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (u64)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
+    writeU64LE h q v
+
+def readArrByte (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) : Result UInt8 := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (u8)"
+  else
+    let q ← ptrAdd p idx
+    readByte h q
+
+def writeArrByte (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) (v : UInt8) : Result SepHeap := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (u8)"
+  else
+    let q ← ptrAdd p idx
+    writeByte h q v
+
 end LeadinTrusted

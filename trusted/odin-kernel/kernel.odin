@@ -18,6 +18,7 @@ import "core:sync"
 import "core:thread"
 
 KERNEL_STEP_LIMIT :: 20_000_000
+KERNEL_DEPTH_LIMIT :: 4096
 MAX_SCRATCH_EXPRS :: 512_000
 MAX_SCRATCH_FVARS :: 250_000
 MAX_BIGNAT_BITS   :: 65536
@@ -1500,7 +1501,7 @@ whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprI
 		return cid, fs, true, ""
 	}
 	nf2, werr2 := whnf(k, e)
-	if werr2 != "" { return NAME_ANON, nil, false, "" }
+	if werr2 != "" { return NAME_ANON, nil, false, werr2 }
 	if nf2 != nf {
 		if cid, fs, matched := match_nf(k, nf2, ind_id, field_buf, allow_large_lit); matched {
 			return cid, fs, true, ""
@@ -1846,7 +1847,7 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 
 whnf_no_delta :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
 	if e_in == EXPR_NIL { return EXPR_NIL, "whnf of nil expression" }
-	if k.depth > 1500 { return EXPR_NIL, "whnf_no_delta recursion depth exceeded" }
+	if k.depth > KERNEL_DEPTH_LIMIT { return EXPR_NIL, "whnf_no_delta recursion depth exceeded" }
 	k.depth += 1
 	defer k.depth -= 1
 	return whnf_no_delta_impl(k, e_in)
@@ -1907,7 +1908,8 @@ whnf_no_delta_impl :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
 				}
 			}
 			sc2, werr2 := whnf(k, ExprId(cn.c))
-			if werr2 == "" && sc2 != sc_nf {
+			if werr2 != "" { return EXPR_NIL, werr2 }
+			if sc2 != sc_nf {
 				if val, ok := proj_extract(k, sc2, NameId(cn.a), cn.b, sbuf[:]); ok {
 					cur = val
 					continue
@@ -1997,7 +1999,7 @@ whnf :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
 	if cacheable {
 		if r, hit := flat_u32_get(&k.whnf_cache, u32(e)); hit { return ExprId(r), "" }
 	}
-	if k.depth > 1500 { return EXPR_NIL, "whnf recursion depth exceeded" }
+	if k.depth > KERNEL_DEPTH_LIMIT { return EXPR_NIL, "whnf recursion depth exceeded" }
 	k.depth += 1
 	r, err := whnf_impl(k, e)
 	k.depth -= 1
@@ -2009,7 +2011,7 @@ whnf :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
 
 whnf_impl :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
 	cur := e
-	for _ in 0 ..< 10000 {
+	for _ in 0 ..< 200000 {
 		if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
 		nf, err := whnf_no_delta(k, cur)
 		if err != "" { return EXPR_NIL, err }
@@ -2051,7 +2053,7 @@ infer_type_core :: proc(k: ^Kernel, e: ExprId, infer_only: bool) -> (ExprId, str
 			if ty, hit := flat_u32_get(&k.infer_cache, u32(e)); hit { return ExprId(ty), "" }
 		}
 	}
-	if k.depth > 1500 { return EXPR_NIL, "infer recursion depth exceeded" }
+	if k.depth > KERNEL_DEPTH_LIMIT { return EXPR_NIL, "infer recursion depth exceeded" }
 	k.depth += 1
 	ty, err := infer_type_impl(k, e, infer_only)
 	k.depth -= 1
@@ -2399,7 +2401,7 @@ is_def_eq :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 	if a_in == EXPR_NIL || b_in == EXPR_NIL { return is_def_eq_impl(k, a_in, b_in) }
 	key := defeq_cache_key(k, a_in, b_in)
 	if eq, hit := flat_u64_get(&k.defeq_cache, key); hit { return eq, "" }
-	if k.depth > 1500 { return false, "defeq recursion depth exceeded" }
+	if k.depth > KERNEL_DEPTH_LIMIT { return false, "defeq recursion depth exceeded" }
 	k.depth += 1
 	eq, err := is_def_eq_impl(k, a_in, b_in)
 	k.depth -= 1

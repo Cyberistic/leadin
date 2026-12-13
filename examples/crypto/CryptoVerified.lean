@@ -7,3 +7,9 @@ import CryptoVerified.SubtleProof
 import CryptoVerified.MLDSACaptured
 import CryptoVerified.MLDSASpec
 import CryptoVerified.MLDSAProof
+import CryptoVerified.SHA256Captured
+import CryptoVerified.SHA256Spec
+import CryptoVerified.SHA256Proof
+import CryptoVerified.Curve25519Captured
+import CryptoVerified.Curve25519Spec
+import CryptoVerified.Curve25519Proof

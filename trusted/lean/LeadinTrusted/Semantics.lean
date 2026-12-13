@@ -24,6 +24,7 @@ abbrev U8 := UInt8
 abbrev U16 := UInt16
 abbrev U32 := UInt32
 abbrev U64 := UInt64
+abbrev I8 := Int8
 abbrev I16 := Int16
 abbrev I32 := Int32
 abbrev I64 := Int64
@@ -167,6 +168,10 @@ def u64ToU16 (x : UInt64) : UInt16 := x.toUInt16
 def u8ToU16 (x : UInt8) : UInt16 := x.toUInt16
 def u8ToU32 (x : UInt8) : UInt32 := x.toUInt32
 def u32ToU8 (x : UInt32) : UInt8 := x.toUInt8
+def i64ToI8 (x : Int64) : Int8 := x.toInt8
+def i8ToU8 (x : Int8) : UInt8 := x.toUInt8
+def i8ToI64 (x : Int8) : Int64 := x.toInt64
+def u8ToI8 (x : UInt8) : Int8 := x.toInt8
 def boolToI64 (b : Bool) : Int64 := if b then 1 else 0
 
 def odinStringCompareAux (a b : Array UInt8) (i : Nat) : Int64 :=
@@ -431,5 +436,23 @@ def sliceLoadU64LE (s : Array UInt8) (off : Int64) : Result UInt64 :=
         b6.toNat * 281474976710656 +
         b7.toNat * 72057594037927936))
     else .ub "slice index out of bounds"
+
+def u64MulHiLo (x y : UInt64) : UInt64 × UInt64 :=
+  let p : Nat := x.toNat * y.toNat
+  (UInt64.ofNat (p / 2 ^ 64), UInt64.ofNat (p % 2 ^ 64))
+
+def u64AddCarry (x y carry : UInt64) : UInt64 × UInt64 :=
+  let s1 : Nat := x.toNat + y.toNat
+  let c1 : Bool := s1 >= 2 ^ 64
+  let sum1 : UInt64 := UInt64.ofNat s1
+  let s2 : Nat := sum1.toNat + carry.toNat
+  let c2 : Bool := s2 >= 2 ^ 64
+  (UInt64.ofNat s2, if c1 || c2 then 1 else 0)
+
+def loadU32BE (b : Array UInt8) : Result UInt32 :=
+  if h : 4 ≤ b.size then
+    .ok ((b[0].toUInt32 <<< 24) ||| (b[1].toUInt32 <<< 16) ||| (b[2].toUInt32 <<< 8) ||| b[3].toUInt32)
+  else
+    .ub "unchecked_get_u32be: slice length < 4"
 
 end LeadinTrusted

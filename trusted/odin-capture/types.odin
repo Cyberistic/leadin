@@ -40,6 +40,7 @@ Type_Kind :: enum {
 	INVALID,
 	BOOL,
 	U8,
+	I8,
 	U16,
 	I16,
 	I32,
@@ -54,6 +55,7 @@ Type_Kind :: enum {
 	SLICE,
 	PTR,
 	RAWPTR,
+	HEAP_ARR_PTR,
 	SEP_HEAP,
 	TUPLE,
 }
@@ -105,6 +107,14 @@ Const_Info :: struct {
 Alias_Info :: struct {
 	target_pkg:  string,
 	target_name: string,
+}
+
+Ro_Array_Info :: struct {
+	pkg:       string,
+	odin_name: string,
+	lean_name: string,
+	type:      Odin_Type,
+	vals:      []u64,
 }
 
 Proc_Param :: struct {
@@ -164,21 +174,26 @@ Capture_Ctx :: struct {
 	enums:                 map[Sym_Key]^Enum_Info,
 	structs:               map[Sym_Key]^Struct_Info,
 	consts:                map[Sym_Key]^Const_Info,
+	type_defs:             map[Sym_Key]^ast.Expr,
+	ro_arrays:             map[Sym_Key]^Ro_Array_Info,
 	aliases:               map[Sym_Key]Alias_Info,
 	procs:                 map[Sym_Key]^Proc_Info,
 	ordered_enums:         [dynamic]^Enum_Info,
 	ordered_structs:       [dynamic]^Struct_Info,
 	ordered_consts:        [dynamic]^Const_Info,
+	ordered_ro_arrays:     [dynamic]^Ro_Array_Info,
 	ordered_procs:         [dynamic]^Proc_Info,
 	visited_enums:         map[Sym_Key]bool,
 	visiting_structs:      map[Sym_Key]bool,
 	visited_structs:       map[Sym_Key]bool,
 	visited_consts:        map[Sym_Key]bool,
+	visited_ro_arrays:     map[Sym_Key]bool,
 	visiting_procs:        map[Sym_Key]bool,
 	visited_procs:         map[Sym_Key]bool,
 	no_bounds_check_sites: [dynamic]string,
 	mono_types:            map[string]Odin_Type,
 	mono_type_names:       map[string]string,
+	mono_deferred:         map[string]string,
 	mono_bools:            map[string]bool,
 	inline_specs:          [dynamic]string,
 	tmp_counter:           int,

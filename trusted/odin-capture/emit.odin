@@ -17,8 +17,9 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	switch t.kind {
 	case .INVALID: return "Unit"
 	case .BOOL:    return "OdinBool"
-	case .U8:      return "U8"
-	case .U16:     return "U16"
+	case .U8:           return "U8"
+	case .I8:           return "I8"
+	case .U16:          return "U16"
 	case .I16:     return "I16"
 	case .I32:     return "I32"
 	case .U32:     return "U32"
@@ -43,8 +44,9 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 			return fmt.tprintf("(Option %s)", lean_type_name(t.elem^))
 		}
 		return "Unit"
-	case .RAWPTR:  return "Ptr"
-	case .SEP_HEAP: return "SepHeap"
+	case .RAWPTR:       return "Ptr"
+	case .HEAP_ARR_PTR: return "Ptr"
+	case .SEP_HEAP:     return "SepHeap"
 	case .TUPLE:
 		if len(t.elems) == 0 { return "Unit" }
 		parts := make([]string, len(t.elems))
@@ -61,8 +63,9 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 	switch t.kind {
 	case .INVALID: return "()"
 	case .BOOL:    return "false"
-	case .U8:      return "(0 : U8)"
-	case .U16:     return "(0 : U16)"
+	case .U8:           return "(0 : U8)"
+	case .I8:           return "(0 : I8)"
+	case .U16:          return "(0 : U16)"
 	case .I16:     return "(0 : I16)"
 	case .I32:     return "(0 : I32)"
 	case .U32:     return "(0 : U32)"
@@ -81,8 +84,9 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		return fmt.tprintf("(#[] : %s)", lean_type_name(t))
 	case .PTR:
 		return fmt.tprintf("(none : %s)", lean_type_name(t))
-	case .RAWPTR:  return "(Inhabited.default : Ptr)"
-	case .SEP_HEAP: return "(Inhabited.default : SepHeap)"
+	case .RAWPTR:       return "(Inhabited.default : Ptr)"
+	case .HEAP_ARR_PTR: return "(Inhabited.default : Ptr)"
+	case .SEP_HEAP:     return "(Inhabited.default : SepHeap)"
 	case .TUPLE:
 		parts := make([]string, len(t.elems))
 		for e, i in t.elems {
@@ -143,6 +147,15 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 			cinfo.lean_name, lean_type_name(cinfo.type),
 			cinfo.has_u64 ? i64(cinfo.val_u64) : cinfo.val_i64,
 			lean_type_name(cinfo.type))
+	}
+
+	for ro in ctx.ordered_ro_arrays {
+		parts := make([]string, len(ro.vals))
+		et := lean_type_name(ro.type.elem^)
+		for v, i in ro.vals {
+			parts[i] = fmt.tprintf("(%d : %s)", v, et)
+		}
+		fmt.sbprintf(&sb, "def %s : %s := #v[%s]\n\n", ro.lean_name, lean_type_name(ro.type), strings.join(parts, ", "))
 	}
 
 	for pinfo in ctx.ordered_procs {
