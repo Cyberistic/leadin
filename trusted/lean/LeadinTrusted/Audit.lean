@@ -117,4 +117,73 @@ def auditEnvironment (env : Environment) (cfg : AuditConfig) : IO (Except String
   let (res, _) ← action.toIO { fileName := "<audit>", fileMap := default } { env := env }
   pure res
 
+private def pushConsts (visited : Std.HashSet Name) (stack : Array Name)
+    (cs : Array Name) : Array Name :=
+  cs.foldl (init := stack) fun st c =>
+    if visited.contains c then st else st.push c
+
+private def pushConstList (visited : Std.HashSet Name) (stack : Array Name)
+    (cs : List Name) : Array Name :=
+  cs.foldl (init := stack) fun st c =>
+    if visited.contains c then st else st.push c
+
+/-- Single-pass batch audit across multiple receipts sharing `env`.
+Checks theorem existence, per-receipt statement-origin separation, and
+transitive axiom soundness in one shared `visited` traversal (O(|env|)). -/
+def auditBatch (env : Environment) (configs : Array AuditConfig) : Except String Nat := do
+  let mut visited : Std.HashSet Name := {}
+  let mut stack : Array Name := #[]
+  let mut totalThms : Nat := 0
+  for cfg in configs do
+    if cfg.theorems.isEmpty then
+      throw s!"no theorems specified for audit ({cfg.proofMod})"
+    for thmName in cfg.theorems do
+      let some cInfo := env.find? thmName
+        | throw s!"theorem '{thmName}' not found in environment"
+      let ConstantInfo.thmInfo info := cInfo
+        | throw s!"'{thmName}' is not a theorem (cannot audit non-theorem declaration)"
+      checkStatementOrigins env cfg thmName info.type
+      if !visited.contains thmName then
+        stack := stack.push thmName
+      while !stack.isEmpty do
+        let c := stack.back!
+        stack := stack.pop
+        if visited.contains c then
+          continue
+        visited := visited.insert c
+        let some ci := env.find? c
+          | throw s!"theorem '{thmName}': unknown constant '{c}'"
+        if let .axiomInfo v := ci then
+          if !allowedAxioms.contains v.name then
+            throw s!"theorem '{thmName}' depends on disallowed axiom: {v.name}"
+        stack := pushConsts visited stack ci.type.getUsedConstants
+        match ci with
+        | .defnInfo v =>
+          stack := pushConsts visited stack v.value.getUsedConstants
+          stack := pushConstList visited stack v.all
+        | .thmInfo v =>
+          stack := pushConsts visited stack v.value.getUsedConstants
+          stack := pushConstList visited stack v.all
+        | .opaqueInfo v =>
+          stack := pushConsts visited stack v.value.getUsedConstants
+          stack := pushConstList visited stack v.all
+        | .inductInfo v =>
+          stack := pushConstList visited stack v.ctors
+          stack := pushConstList visited stack v.all
+        | .ctorInfo v =>
+          if !visited.contains v.induct then
+            stack := stack.push v.induct
+        | .recInfo v =>
+          let maj := v.getMajorInduct
+          if !visited.contains maj then
+            stack := stack.push maj
+          stack := pushConstList visited stack v.all
+          for r in v.rules do
+            if !visited.contains r.ctor then
+              stack := stack.push r.ctor
+            stack := pushConsts visited stack r.rhs.getUsedConstants
+        | .quotInfo _ | .axiomInfo _ => pure ()
+      totalThms := totalThms + 1
+  pure totalThms
+
 end LeadinTrusted.Audit

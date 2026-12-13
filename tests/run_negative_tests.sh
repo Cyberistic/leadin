@@ -392,4 +392,28 @@ expect_reject "neg_audit_missing_dual_kernel" "dual_kernel" \
   "$LEADIN" audit --receipts="$NO_DK_RECEIPT"
 rm -f "$NO_DK_RECEIPT"
 
+FORGED_PROPEXT="$(mktemp "${TMPDIR:-/tmp}/forged_propext.XXXXXX")"
+cat >"$FORGED_PROPEXT" <<'EOF'
+1 #NS 0 False
+2 #NS 0 propext
+1 #EC 1
+#AX 2 1
+EOF
+expect_reject "neg_odin_kernel_forged_propext" "ODIN-KERNEL REJECTED" \
+  "$ROOT/build/odin-kernel" "$FORGED_PROPEXT"
+rm -f "$FORGED_PROPEXT"
+
+CYCLIC_THM="$(mktemp "${TMPDIR:-/tmp}/cyclic_thm.XXXXXX")"
+cat >"$CYCLIC_THM" <<'EOF'
+1 #NS 0 False
+2 #NS 0 test
+3 #NS 2 bad
+1 #EC 1
+2 #EC 3
+#THM 3 1 2
+EOF
+expect_reject "neg_odin_kernel_cyclic_thm" "ODIN-KERNEL REJECTED" \
+  "$ROOT/build/odin-kernel" "$CYCLIC_THM"
+rm -f "$CYCLIC_THM"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

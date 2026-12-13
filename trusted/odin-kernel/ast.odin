@@ -384,6 +384,8 @@ Decl :: struct {
 	level_params:           []NameId,
 	hint_height:            u32,
 	arity:                  u16,    // leading ForallE binder count in type
+	order_idx:              i32,    // -1 for builtins, 0..N-1 for env.order declarations
+	is_core_builtin:        bool,
 	is_nonrec_single_ctor:  bool,
 	// inductive
 	num_params:             u32,
@@ -414,6 +416,7 @@ Builtin_Ids :: struct {
 	and_, and_intro, and_rec:                                     NameId,
 	decidable, decidable_intro, decidable_isTrue, decidable_isFalse: NameId,
 	not_, le_le, instLENat, ite:                                  NameId,
+	iff, nonempty:                                                NameId,
 	quot, quot_mk, quot_lift, quot_ind, quot_sound:               NameId,
 	propext, classical_choice:                                    NameId,
 	u_param, u1_param, v_param:                                   NameId,
@@ -487,16 +490,32 @@ env_get :: proc(env: ^Env, name: string) -> (^Decl, bool) {
 env_put_builtin :: proc(env: ^Env, d: ^Decl) {
 	idx := int(d.name_id)
 	for len(env.decls_by_id) <= idx { append(&env.decls_by_id, nil) }
+	d.order_idx = -1
 	env.decls_by_id[idx] = d
 	env.ver += 1
 }
 
-env_put_checked :: proc(env: ^Env, d: ^Decl) {
+env_put_core_builtin :: proc(env: ^Env, d: ^Decl) {
+	d.is_core_builtin = true
+	env_put_builtin(env, d)
+}
+
+env_put_checked :: proc(env: ^Env, d: ^Decl) -> string {
 	idx := int(d.name_id)
 	for len(env.decls_by_id) <= idx { append(&env.decls_by_id, nil) }
+	if existing := env.decls_by_id[idx]; existing != nil {
+		if existing.is_core_builtin {
+			return fmt.tprintf("cannot shadow core builtin declaration %s", env_name_str(env, d.name_id))
+		}
+		if existing.order_idx >= 0 {
+			return fmt.tprintf("duplicate declaration %s", env_name_str(env, d.name_id))
+		}
+	}
+	d.order_idx = i32(len(env.order))
 	env.decls_by_id[idx] = d
 	env.ver += 1
 	append(&env.order, d)
+	return ""
 }
 
 env_init :: proc() -> ^Env {
@@ -571,6 +590,8 @@ env_init :: proc() -> ^Env {
 	b.le_le = env_intern_name(e, "LE.le")
 	b.instLENat = env_intern_name(e, "instLENat")
 	b.ite = env_intern_name(e, "ite")
+	b.iff = env_intern_name(e, "Iff")
+	b.nonempty = env_intern_name(e, "Nonempty")
 	b.quot = env_intern_name(e, "Quot")
 	b.quot_mk = env_intern_name(e, "Quot.mk")
 	b.quot_lift = env_intern_name(e, "Quot.lift")

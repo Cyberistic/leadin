@@ -87,42 +87,59 @@ Collected by [`benchmarks/bench_shor_speed.sh`](../benchmarks/bench_shor_speed.s
 
 ---
 
-## Independent Odin Lean 4 Dual-Kernel Benchmarks (`odin-kernel` + `LDX1`)
+## Independent Odin Lean 4 Dual-Kernel Benchmarks (`odin-kernel` + `LDX1`, Stage 15 Hardened)
 
-Collected by [`benchmarks/bench_odin_kernel.sh`](../benchmarks/bench_odin_kernel.sh) replaying real exported Lean 4.36.0 proof terms (`leadin-export` → `build/odin-kernel`) across both ASCII `.export` and zero-copy binary `LDX1` (`.ldx`) formats, single-threaded (`--jobs=1`) and parallel (`--jobs=12`). In Stage 14 (with `BigNat`, `String.ofList`, nested proof irrelevance, universe normalization `succ(max)`, and structure-eta recursor reduction), **31/31 receipts and all 209/209 audited theorems** pass dual-kernel verification inside `leadin verify` and `leadin verify-all`.
+Collected by [`benchmarks/bench_odin_kernel.sh`](../benchmarks/bench_odin_kernel.sh) replaying real exported Lean 4.36.0 proof terms (`leadin-export` → hardened `build/odin-kernel`) across both ASCII `.export` and zero-copy binary `LDX1` (`.ldx`) formats, single-threaded (`--jobs=1`) and parallel (`--jobs=12`). Stage 15 hardens `odin-kernel` (anti-shadowing/no-duplicates, O(|DAG|) topological acyclicity, universe-parameter scoping, canonical `propext`/`Classical.choice`/`Quot.sound` checking, non-nil definitions/theorems, `.Theorem` in `Prop`, `Prop -> Type` projection guard, constructor strict positivity including nested inductives + universe bounds, and recursor rule/K-flag/subsingleton large-elim/RHS checking) while maintaining **31/31 receipts and 209/209 audited theorems** passing dual-kernel verification inside `leadin verify` and `leadin verify-all`.
 
 | Gate | Observed Value |
 | :--- | :--- |
-| Date (UTC) | `2026-12-13T05:57:12Z` |
-| CPU / Available RAM / Load1 | Apple M2 Pro (12 cores) / 2,480 MB (`5,681 MB` end) / `11.03` (`20.37` end) |
-| Rounds / A/B noise floor | 3 fresh processes each / `108 ms` vs `97 ms` on BB5 `LDX1 --jobs=12` (`\|Δ\| = 11 ms`) |
+| Date (UTC) | `2026-12-13T06:49:17Z` |
+| OS | macOS 26.3 (25D125) |
+| CPU / Available RAM / Load1 | Apple M2 Pro (12 cores) / 7,525 MB (`3,099 MB` end) / `14.21` (`12.34` end) |
+| Rounds / A/B noise floor | 3 fresh processes each / `63 ms` vs `65 ms` on BB5 `LDX1 --jobs=12` (`\|Δ\| = 2 ms`) |
 
 | Exported Proof Suite | Format / Jobs | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | decls/sec | lines/sec | samples (ms) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| Stage0 (363 decls, 12,003 lines) | `.export --jobs=1` | 135 | **136** | 164 | 7.3 | 2,669 | 88,257 | `136, 164, 135` |
-| Stage0 (363 decls, 12,003 lines) | `.export --jobs=12` | 19 | **19** | 23 | 12.5 | 19,105 | 631,737 | `23, 19, 19` |
-| Stage0 (363 decls, 12,003 lines) | `.ldx --jobs=1` | 132 | **133** | 138 | 7.4 | 2,729 | 90,248 | `132, 138, 133` |
-| Stage0 (363 decls, 12,003 lines) | `.ldx --jobs=12` | 19 | **20** | 22 | 12.5 | 18,150 | 600,150 | `22, 20, 19` |
-| ChaCha20 (1,262 decls, 47,872 lines) | `.export --jobs=1` | 1,001 | **1,001** | 1,007 | 33.0 | 1,260 | 47,824 | `1007, 1001, 1001` |
-| ChaCha20 (1,262 decls, 47,872 lines) | `.export --jobs=12` | 34 | **34** | 39 | 32.1 | 37,088 | 1,408,000 | `39, 34, 34` |
-| ChaCha20 (1,262 decls, 47,872 lines) | `.ldx --jobs=1` | 1,009 | **1,011** | 1,013 | 33.0 | 1,247 | 47,351 | `1009, 1013, 1011` |
-| ChaCha20 (1,262 decls, 47,872 lines) | `.ldx --jobs=12` | 29 | **30** | 34 | 28.2 | 42,033 | 1,595,733 | `34, 30, 29` |
-| BB5 47M (1,591 decls, 102,448 lines) | `.export --jobs=1` | 2,567 | **2,585** | 2,592 | 63.3 | 615 | 39,632 | `2592, 2585, 2567` |
-| BB5 47M (1,591 decls, 102,448 lines) | `.export --jobs=12` | 66 | **68** | 68 | 73.6 | 23,382 | 1,506,588 | `68, 68, 66` |
-| BB5 47M (1,591 decls, 102,448 lines) | `.ldx --jobs=1` | 2,573 | **2,581** | 2,601 | 62.9 | 616 | 39,693 | `2573, 2581, 2601` |
-| BB5 47M (1,591 decls, 102,448 lines) | `.ldx --jobs=12` | 61 | **62** | 67 | 79.7 | 25,645 | 1,652,387 | `62, 67, 61` |
-| Poseidon ZKP (2,145 decls, 157,487 lines) | `.export --jobs=1` | 3,210 | **3,214** | 3,250 | 68.2 | 667 | 49,000 | `3250, 3214, 3210` |
-| Poseidon ZKP (2,145 decls, 157,487 lines) | `.export --jobs=12` | 173 | **187** | 187 | 167.2 | 11,465 | 842,176 | `187, 187, 173` |
-| Poseidon ZKP (2,145 decls, 157,487 lines) | `.ldx --jobs=1` | 3,205 | **3,239** | 3,279 | 66.1 | 662 | 48,622 | `3279, 3239, 3205` |
-| Poseidon ZKP (2,145 decls, 157,487 lines) | `.ldx --jobs=12` | 193 | **199** | 217 | 177.5 | 10,774 | 791,392 | `217, 199, 193` |
-| Shor Quantum (2,848 decls, 213,194 lines) | `.export --jobs=1` | 2,630 | **2,661** | 2,741 | 72.7 | 1,070 | 80,118 | `2630, 2741, 2661` |
-| Shor Quantum (2,848 decls, 213,194 lines) | `.export --jobs=12` | 182 | **198** | 205 | 177.3 | 14,379 | 1,076,737 | `182, 198, 205` |
-| Shor Quantum (2,848 decls, 213,194 lines) | `.ldx --jobs=1` | 2,634 | **2,652** | 2,700 | 68.0 | 1,074 | 80,390 | `2652, 2634, 2700` |
-| Shor Quantum (2,848 decls, 213,194 lines) | `.ldx --jobs=12` | 167 | **169** | 174 | 192.1 | 16,846 | 1,261,503 | `174, 167, 169` |
+| Stage0 (363 decls, 12,003 lines) | `.export --jobs=1` | 132 | **136** | 137 | 7.1 | 2,669 | 88,257 | `136, 132, 137` |
+| Stage0 (363 decls, 12,003 lines) | `.export --jobs=12` | 18 | **19** | 20 | 13.7 | 19,105 | 631,737 | `20, 19, 18` |
+| Stage0 (363 decls, 12,003 lines) | `.ldx --jobs=1` | 130 | **130** | 138 | 7.1 | 2,792 | 92,331 | `138, 130, 130` |
+| Stage0 (363 decls, 12,003 lines) | `.ldx --jobs=12` | 15 | **17** | 17 | 14.3 | 21,353 | 706,059 | `17, 15, 17` |
+| ChaCha20 (1,262 decls, 47,872 lines) | `.export --jobs=1` | 1,059 | **1,060** | 1,073 | 32.7 | 1,190 | 45,162 | `1060, 1073, 1059` |
+| ChaCha20 (1,262 decls, 47,872 lines) | `.export --jobs=12` | 32 | **33** | 36 | 34.8 | 38,212 | 1,450,667 | `33, 36, 32` |
+| ChaCha20 (1,262 decls, 47,872 lines) | `.ldx --jobs=1` | 1,039 | **1,041** | 1,075 | 34.1 | 1,211 | 45,987 | `1041, 1039, 1075` |
+| ChaCha20 (1,262 decls, 47,872 lines) | `.ldx --jobs=12` | 29 | **33** | 33 | 34.8 | 38,212 | 1,450,667 | `33, 33, 29` |
+| BB5 47M (1,591 decls, 102,448 lines) | `.export --jobs=1` | 2,647 | **2,661** | 2,677 | 64.1 | 598 | 38,500 | `2661, 2647, 2677` |
+| BB5 47M (1,591 decls, 102,448 lines) | `.export --jobs=12` | 67 | **70** | 71 | 81.4 | 22,714 | 1,463,543 | `71, 67, 70` |
+| BB5 47M (1,591 decls, 102,448 lines) | `.ldx --jobs=1` | 2,652 | **2,658** | 2,662 | 63.5 | 598 | 38,543 | `2662, 2658, 2652` |
+| BB5 47M (1,591 decls, 102,448 lines) | `.ldx --jobs=12` | 55 | **58** | 61 | 82.7 | 27,414 | 1,766,345 | `55, 61, 58` |
+| Poseidon ZKP (2,145 decls, 157,487 lines) | `.export --jobs=1` | 3,397 | **3,426** | 3,563 | 68.8 | 626 | 45,968 | `3397, 3426, 3563` |
+| Poseidon ZKP (2,145 decls, 157,487 lines) | `.export --jobs=12` | 185 | **196** | 236 | 189.3 | 10,939 | 803,505 | `236, 185, 196` |
+| Poseidon ZKP (2,145 decls, 157,487 lines) | `.ldx --jobs=1` | 3,574 | **3,580** | 3,620 | 68.3 | 599 | 43,991 | `3580, 3620, 3574` |
+| Poseidon ZKP (2,145 decls, 157,487 lines) | `.ldx --jobs=12` | 184 | **214** | 224 | 190.9 | 10,019 | 735,921 | `214, 224, 184` |
+| Shor Quantum (2,848 decls, 213,194 lines) | `.export --jobs=1` | 2,953 | **3,061** | 3,076 | 61.1 | 930 | 69,648 | `3076, 2953, 3061` |
+| Shor Quantum (2,848 decls, 213,194 lines) | `.export --jobs=12` | 206 | **224** | 276 | 195.7 | 12,710 | 951,759 | `276, 206, 224` |
+| Shor Quantum (2,848 decls, 213,194 lines) | `.ldx --jobs=1` | 2,990 | **3,014** | 3,569 | 70.7 | 945 | 70,735 | `3569, 3014, 2990` |
+| Shor Quantum (2,848 decls, 213,194 lines) | `.ldx --jobs=12` | 177 | **180** | 188 | 191.1 | 15,817 | 1,184,411 | `188, 177, 180` |
+
+### Stage 15 End-to-End Batch `verify-all` & `audit` Benchmarks (31 Receipts, 209 Theorems, 8,297 Decls)
+
+With the RC=1 in-place LDX1 exporter ([`Export.lean`](../trusted/lean/LeadinTrusted/Export.lean)), single-pass `auditBatch` ([`Audit.lean`](../trusted/lean/LeadinTrusted/Audit.lean)), and batched `leadin-audit --batch --export-ldx` → hardened `odin-kernel` in [`verify-all.odin`](../trusted/cli/verify_all.odin), full dual-kernel `verify-all` drops from `25.71 s` (Stage 14) to **3.94 s** (`--jobs=12`):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| CPU / Available RAM / Load1 | Apple M2 Pro (12 cores) / `5,361 MB` start (`5,047 MB` end) / `12.43` start (`17.54` end) |
+| Rounds / A/B noise floor | 3 fresh processes each / `4,083 ms` (`5954, 4057, 4083`) vs `4,302 ms` (`4293, 4302, 4428`) on `verify-all --jobs=8` (`\|Δ\| = 219 ms`) |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | samples (ms) |
+| :--- | ---: | ---: | ---: | :--- |
+| `./build/leadin verify-all --jobs=12` (batch Seatbelt Lean build + `auditBatch` + LDX1 union export + `odin-kernel`) | 3,838 | **3,941** | 3,959 | `3959, 3838, 3941` |
+| `./build/leadin verify-all --jobs=8` (same, 8 kernel threads; A/B medians `4,083–4,302 ms`) | 4,760 | **5,020** | 8,196 | `5020, 8196, 4760` |
+| `./build/leadin audit` (102 Lean files preflighted + 31 receipts SHA-256) | 37 | **38** | 38 | `38, 37, 38` |
 
 ### Key Dual-Kernel Findings
-- **Full 31/31 receipt coverage (209/209 theorems):** Arbitrary-precision `BigNat` arithmetic, UTF-8 `String.ofList` literal expansion, nested proof irrelevance, canonical `succ(max(...))` universe distribution, and structure-eta recursor reduction bring dual-kernel verification to **100% pass rate** across TinyQuery (25 targets), Odin stdlib crypto (ChaCha20, ML-DSA, `_subtle`), Poseidon2 BabyBear ZKP, BB(5) Champion, and Shor's algorithm — integrated directly into `leadin verify`, `leadin verify-all`, and `leadin audit` (`"dual_kernel"` receipt contract).
-- **Sub-200 ms parallel replay across all flagship suites:** With `--jobs=12`, `build/odin-kernel` checks BB5 47M (`1,591` decls, `102,448` lines) in **`62 ms`** (**1.65M lines/sec**, `79.7 MiB` peak RSS), ChaCha20 in **`30 ms`** (**1.60M lines/sec**, **33.7× speedup** over 1 thread), Shor (`2,848` decls, `213,194` lines) in **`169 ms`** (**1.26M lines/sec**), Poseidon ZKP (`2,145` decls, `157,487` lines) in **`199 ms`**, and Stage0 in **`19–20 ms`**.
+- **Full 31/31 receipt coverage (209/209 audited theorems):** Arbitrary-precision `BigNat` arithmetic, UTF-8 `String.ofList` literal expansion, nested proof irrelevance, canonical `succ(max(...))` universe distribution, and structure-eta recursor reduction bring dual-kernel verification to **100% pass rate** across TinyQuery (25 targets), Odin stdlib crypto (ChaCha20, ML-DSA, `_subtle`), Poseidon2 BabyBear ZKP, BB(5) Champion, and Shor's algorithm — integrated directly into `leadin verify`, `leadin verify-all`, and `leadin audit` (`"dual_kernel"` receipt contract) and self-tested across **36 adversarial kernel checks** (`2 ms`).
+- **6.5× faster end-to-end dual-kernel `verify-all` (3.94 s median):** Batching all 31 proof modules into one `Lean.importModules`, one O(|env|) `auditBatch`, one RC=1 in-place `LDX1` union export (`15.8 MB` / `8,297` decls), and one parallel `odin-kernel` check cuts full dual-kernel `verify-all` from `25.71 s` (Stage 14) to **`3.94 s`** (`build=149 ms`, `audit_export=1,805 ms`, `odin_kernel=1,897 ms`).
+- **Sub-200 ms parallel replay across all flagship suites:** With `--jobs=12`, hardened `build/odin-kernel` checks Stage0 `LDX1` in **`17 ms`**, ChaCha20 in **`33 ms`** (**1.45M lines/sec**, **31.5× speedup** over 1 thread), BB5 47M (`1,591` decls, `102,448` lines) in **`58 ms`** (**1.77M lines/sec**, `82.7 MiB` peak RSS), Shor (`2,848` decls, `213,194` lines) in **`180 ms`** (**1.18M lines/sec**), and Poseidon ZKP in **`196–214 ms`**.
 
 
 

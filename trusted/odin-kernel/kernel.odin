@@ -44,6 +44,10 @@ Kernel :: struct {
 	steps:            int,
 	depth:            int,
 	in_struct_eta:    bool,
+	cur_decl:         ^Decl,
+	allow_rec_self:   bool,
+	dag_seen_gen:     [dynamic]u32,
+	dag_gen:          u32,
 
 	infer_cache:      Flat_U32_Map,
 	infer_only_cache: Flat_U32_Map,
@@ -77,6 +81,7 @@ kernel_destroy :: proc(k: ^Kernel) {
 	delete(k.scratch_strs)
 	delete(k.scratch_bignat_limbs)
 	delete(k.scratch_bignats)
+	delete(k.dag_seen_gen)
 	delete(k.expr_ht.slots)
 	delete(k.level_ht.slots)
 	delete(k.local.ty)
@@ -115,6 +120,9 @@ kernel_sync_env :: proc(k: ^Kernel) {
 	k.base_lvl_pool_n = u32(len(k.env.base_lvl_pool))
 	k.base_str_n = u32(len(k.env.base_strs))
 	k.base_bignat_n = u32(len(k.env.base_bignats))
+	for len(k.dag_seen_gen) < int(k.base_expr_n) {
+		append(&k.dag_seen_gen, 0)
+	}
 	kernel_reset_scratch(k)
 }
 
@@ -369,6 +377,10 @@ k_level_intern_raw :: proc(k: ^Kernel, n: Level_Node) -> LevelId {
 		}
 		idx = (idx + 1) & k.level_ht.mask
 	}
+}
+
+k_level_param :: #force_inline proc(k: ^Kernel, name_id: NameId) -> LevelId {
+	return k_level_intern_raw(k, Level_Node{kind = .Param, has_param = true, a = u32(name_id)})
 }
 
 k_level_succ :: proc(k: ^Kernel, a: LevelId) -> LevelId {
@@ -2238,11 +2250,15 @@ infer_proj :: proc(k: ^Kernel, n: Expr_Node, infer_only: bool) -> (ExprId, strin
 		}
 		cur = instantiate(k, ExprId(cn.c), sargs[i])
 	}
+	scrut_is_prop := is_prop_type(k, w)
 	var_result := EXPR_NIL
 	for j in 0 ..< ctor.num_fields {
 		cn := expr_get(k, cur)
 		if cn.kind != .ForallE {
 			return EXPR_NIL, fmt.tprintf("projection: constructor %s type malformed (fields)", env_name_str(k.env, ctor.name_id))
+		}
+		if j <= pidx && scrut_is_prop && !is_prop_type(k, ExprId(cn.b)) {
+			return EXPR_NIL, fmt.tprintf("projection %s.%d: cannot project non-Prop field from Prop inductive", struct_name, pidx)
 		}
 		if j == pidx { var_result = ExprId(cn.b) }
 		cur = instantiate(k, ExprId(cn.c), k_mk_proj(k, struct_id, j, scrut))
@@ -2662,6 +2678,494 @@ is_whitelisted_axiom :: proc(ids: ^Builtin_Ids, id: NameId) -> bool {
 	return id == ids.propext || id == ids.classical_choice || id == ids.quot_sound
 }
 
+check_level_params_ok :: proc(k: ^Kernel, l: LevelId, params: []NameId) -> string {
+	n := level_get(k, l)
+	if !n.has_param { return "" }
+	switch n.kind {
+	case .Zero:
+		return ""
+	case .Param:
+		pid := NameId(n.a)
+		for p in params {
+			if p == pid { return "" }
+		}
+		return fmt.tprintf("undeclared universe parameter %s", env_name_str(k.env, pid))
+	case .Succ:
+		return check_level_params_ok(k, LevelId(n.a), params)
+	case .Max, .IMax:
+		if err := check_level_params_ok(k, LevelId(n.a), params); err != "" { return err }
+		return check_level_params_ok(k, LevelId(n.b), params)
+	}
+	return ""
+}
+
+validate_decl_dag :: proc(k: ^Kernel, d: ^Decl, root: ExprId, allow_rec_self: bool) -> string {
+	if root == EXPR_NIL { return "" }
+	k.dag_gen += 1
+	if k.dag_gen == 0 {
+		for &g in k.dag_seen_gen { g = 0 }
+		k.dag_gen = 1
+	}
+
+	walk :: proc(k: ^Kernel, d: ^Decl, id: ExprId, allow_rec_self: bool) -> string {
+		if id == EXPR_NIL { return "" }
+		idx := int(id)
+		if len(k.dag_seen_gen) <= idx {
+			resize(&k.dag_seen_gen, max(idx + 1, len(k.env.base_exprs)))
+		}
+		if k.dag_seen_gen[idx] == k.dag_gen { return "" }
+		k.dag_seen_gen[idx] = k.dag_gen
+
+		n := expr_get(k, id)
+		switch n.kind {
+		case .BVar, .FVar, .LitNat, .LitStr:
+			return ""
+		case .Sort:
+			return check_level_params_ok(k, LevelId(n.a), d.level_params)
+		case .Const:
+			cid := NameId(n.a)
+			for lv in const_lvls_slice(k, n) {
+				if err := check_level_params_ok(k, lv, d.level_params); err != "" { return err }
+			}
+			target, ok := env_get_id(k.env, cid)
+			if !ok {
+				return fmt.tprintf("unknown constant %s", env_name_str(k.env, cid))
+			}
+			if d.order_idx >= 0 && target.order_idx >= 0 {
+				allowed := target.order_idx < d.order_idx
+				if !allowed && d.kind == .Ctor && target.name_id == d.ind_id {
+					allowed = true
+				}
+				if !allowed && d.kind == .Recursor {
+					if target.name_id == d.rec_ind_id ||
+					   (target.kind == .Ctor && target.ind_id == d.rec_ind_id) ||
+					   (allow_rec_self && target.name_id == d.name_id) {
+						allowed = true
+					}
+				}
+				if !allowed {
+					return fmt.tprintf("cyclic or out-of-order reference to %s", env_name_str(k.env, cid))
+				}
+			}
+			return ""
+		case .App:
+			if err := walk(k, d, ExprId(n.a), allow_rec_self); err != "" { return err }
+			return walk(k, d, ExprId(n.b), allow_rec_self)
+		case .Lam, .ForallE:
+			if err := walk(k, d, ExprId(n.b), allow_rec_self); err != "" { return err }
+			return walk(k, d, ExprId(n.c), allow_rec_self)
+		case .LetE:
+			if err := walk(k, d, ExprId(n.b), allow_rec_self); err != "" { return err }
+			if err := walk(k, d, ExprId(n.c), allow_rec_self); err != "" { return err }
+			return walk(k, d, ExprId(n.d), allow_rec_self)
+		case .Proj:
+			sname := NameId(n.a)
+			if target, ok := env_get_id(k.env, sname); ok && d.order_idx >= 0 && target.order_idx >= 0 && target.order_idx >= d.order_idx {
+				return fmt.tprintf("cyclic or out-of-order projection %s", env_name_str(k.env, sname))
+			}
+			return walk(k, d, ExprId(n.c), allow_rec_self)
+		}
+		return ""
+	}
+	return walk(k, d, root, allow_rec_self)
+}
+
+expr_has_const :: proc(k: ^Kernel, e: ExprId, target: NameId) -> bool {
+	if e == EXPR_NIL { return false }
+	n := expr_get(k, e)
+	switch n.kind {
+	case .Const:
+		return NameId(n.a) == target
+	case .App:
+		return expr_has_const(k, ExprId(n.a), target) || expr_has_const(k, ExprId(n.b), target)
+	case .Lam, .ForallE:
+		return expr_has_const(k, ExprId(n.b), target) || expr_has_const(k, ExprId(n.c), target)
+	case .LetE:
+		return expr_has_const(k, ExprId(n.b), target) || expr_has_const(k, ExprId(n.c), target) || expr_has_const(k, ExprId(n.d), target)
+	case .Proj:
+		return expr_has_const(k, ExprId(n.c), target)
+	case .BVar, .FVar, .Sort, .LitNat, .LitStr:
+		return false
+	}
+	return false
+}
+
+expr_has_fvar :: proc(k: ^Kernel, e: ExprId, fid: u32) -> bool {
+	if e == EXPR_NIL { return false }
+	n := expr_get(k, e)
+	if .Has_FVar not_in n.flags { return false }
+	switch n.kind {
+	case .FVar:
+		return n.a == fid
+	case .App:
+		return expr_has_fvar(k, ExprId(n.a), fid) || expr_has_fvar(k, ExprId(n.b), fid)
+	case .Lam, .ForallE:
+		return expr_has_fvar(k, ExprId(n.b), fid) || expr_has_fvar(k, ExprId(n.c), fid)
+	case .LetE:
+		return expr_has_fvar(k, ExprId(n.b), fid) || expr_has_fvar(k, ExprId(n.c), fid) || expr_has_fvar(k, ExprId(n.d), fid)
+	case .Proj:
+		return expr_has_fvar(k, ExprId(n.c), fid)
+	case .BVar, .Sort, .Const, .LitNat, .LitStr:
+		return false
+	}
+	return false
+}
+
+check_strict_positivity :: proc(k: ^Kernel, t: ExprId, ind_id: NameId, active: []NameId = nil) -> bool {
+	if !expr_has_const(k, t, ind_id) { return true }
+	if len(active) > 16 { return false }
+	w, err := whnf(k, t)
+	if err != "" { return false }
+	if !expr_has_const(k, w, ind_id) { return true }
+
+	saved := len(k.local.stack)
+	defer local_pop_to(&k.local, saved)
+
+	cur := w
+	for {
+		cn := expr_get(k, cur)
+		if cn.kind != .ForallE { break }
+		if expr_has_const(k, ExprId(cn.b), ind_id) { return false }
+		dom_w, dwerr := whnf(k, ExprId(cn.b))
+		if dwerr == "" && expr_has_const(k, dom_w, ind_id) { return false }
+		fid := local_push(&k.local, ExprId(cn.b), EXPR_NIL)
+		cur, err = whnf(k, instantiate(k, ExprId(cn.c), k_mk_fvar(k, fid)))
+		if err != "" { return false }
+	}
+	if !expr_has_const(k, cur, ind_id) { return true }
+	sbuf: [64]ExprId
+	head, args := collect_spine(k, cur, sbuf[:])
+	hn := expr_get(k, head)
+	if hn.kind != .Const { return false }
+	hid := NameId(hn.a)
+	if hid == ind_id {
+		for a in args {
+			if expr_has_const(k, a, ind_id) { return false }
+		}
+		return true
+	}
+	jd, jok := env_get_id(k.env, hid)
+	if !jok || jd.kind != .Inductive { return false }
+	if len(args) < int(jd.num_params) { return false }
+	for idx_arg in args[int(jd.num_params):] {
+		if expr_has_const(k, idx_arg, ind_id) { return false }
+	}
+	for prev in active {
+		if prev == hid {
+			for p_arg in args[:int(jd.num_params)] {
+				if !check_strict_positivity(k, p_arg, ind_id, active) { return false }
+			}
+			return true
+		}
+	}
+	next_active := make([]NameId, len(active) + 1, context.temp_allocator)
+	copy(next_active, active)
+	next_active[len(active)] = hid
+	lbuf: [16]LevelId
+	hlvls := copy_const_lvls(k, hn, lbuf[:])
+	for cid in jd.ctor_ids {
+		cd, cok := env_get_id(k.env, cid)
+		if !cok || cd.kind != .Ctor { return false }
+		if len(hlvls) != len(cd.level_params) { return false }
+		saved_c := len(k.local.stack)
+		c_cur := instantiate_level_params(k, cd.type, cd.level_params, hlvls)
+		for p_i in 0 ..< int(jd.num_params) {
+			cn := expr_get(k, c_cur)
+			if cn.kind != .ForallE { local_pop_to(&k.local, saved_c); return false }
+			c_cur = instantiate(k, ExprId(cn.c), args[p_i])
+		}
+		for _ in 0 ..< int(cd.num_fields) {
+			cn := expr_get(k, c_cur)
+			if cn.kind != .ForallE { local_pop_to(&k.local, saved_c); return false }
+			ft := ExprId(cn.b)
+			if !check_strict_positivity(k, ft, ind_id, next_active) {
+				local_pop_to(&k.local, saved_c)
+				return false
+			}
+			fid := local_push(&k.local, ft, EXPR_NIL)
+			c_cur = instantiate(k, ExprId(cn.c), k_mk_fvar(k, fid))
+		}
+		local_pop_to(&k.local, saved_c)
+	}
+	return true
+}
+
+check_whitelisted_axiom_type :: proc(k: ^Kernel, d: ^Decl) -> string {
+	ids := &k.env.ids
+	dname := env_name_str(k.env, d.name_id)
+	sort0 := k_mk_sort(k, LEVEL_ZERO)
+
+	if d.name_id == ids.propext {
+		if len(d.level_params) != 0 {
+			return "axiom propext must have 0 universe parameters"
+		}
+		iff_d, iok := env_get_id(k.env, ids.iff)
+		if !iok || iff_d.kind != .Inductive || len(iff_d.level_params) != 0 || iff_d.num_params != 2 || iff_d.num_indices != 0 || len(iff_d.ctor_ids) != 1 || (d.order_idx >= 0 && iff_d.order_idx >= d.order_idx) {
+			return "axiom propext: invalid or missing canonical Iff inductive"
+		}
+		iff_exp_ty := k_mk_forall(k, env_intern_name(k.env, "a"), sort0, k_mk_forall(k, env_intern_name(k.env, "b"), sort0, sort0))
+		eq_i, derr0 := is_def_eq(k, iff_d.type, iff_exp_ty)
+		if derr0 != "" || !eq_i { return "axiom propext: non-canonical Iff type" }
+
+		iff_ctor, cok := env_get_id(k.env, iff_d.ctor_ids[0])
+		if !cok || iff_ctor.kind != .Ctor || iff_ctor.ind_id != ids.iff || iff_ctor.num_fields != 2 || len(iff_ctor.level_params) != 0 {
+			return "axiom propext: non-canonical Iff constructor"
+		}
+		iff_ab := k_app_spine(k, k_mk_const(k, ids.iff), []ExprId{k_mk_bvar(k, 1), k_mk_bvar(k, 0)})
+		eq_ab := k_app_spine(k, k_mk_const(k, ids.eq, []LevelId{LEVEL_ONE}), []ExprId{sort0, k_mk_bvar(k, 2), k_mk_bvar(k, 1)})
+		exp_ty := k_mk_forall(k, env_intern_name(k.env, "a"), sort0,
+			k_mk_forall(k, env_intern_name(k.env, "b"), sort0,
+				k_mk_forall(k, env_intern_name(k.env, "h"), iff_ab, eq_ab)))
+		eq, derr := is_def_eq(k, d.type, exp_ty)
+		if derr != "" { return derr }
+		if !eq {
+			return fmt.tprintf("axiom propext type mismatch: got %s", expr_repr(k, d.type))
+		}
+		return ""
+	}
+
+	if d.name_id == ids.classical_choice {
+		if len(d.level_params) != 1 {
+			return "axiom Classical.choice must have 1 universe parameter"
+		}
+		u := k_level_param(k, d.level_params[0])
+		ne_d, nok := env_get_id(k.env, ids.nonempty)
+		if !nok || ne_d.kind != .Inductive || len(ne_d.level_params) != 1 || ne_d.num_params != 1 || ne_d.num_indices != 0 || len(ne_d.ctor_ids) != 1 || (d.order_idx >= 0 && ne_d.order_idx >= d.order_idx) {
+			return "axiom Classical.choice: invalid or missing canonical Nonempty inductive"
+		}
+		u_ne := k_level_param(k, ne_d.level_params[0])
+		ne_exp_ty := k_mk_forall(k, env_intern_name(k.env, "α"), k_mk_sort(k, u_ne), sort0)
+		eq_ne, derr0 := is_def_eq(k, ne_d.type, ne_exp_ty)
+		if derr0 != "" || !eq_ne { return "axiom Classical.choice: non-canonical Nonempty type" }
+		ne_ctor, cok := env_get_id(k.env, ne_d.ctor_ids[0])
+		if !cok || ne_ctor.kind != .Ctor || ne_ctor.ind_id != ids.nonempty || ne_ctor.num_fields != 1 || len(ne_ctor.level_params) != 1 {
+			return "axiom Classical.choice: non-canonical Nonempty constructor"
+		}
+
+		ne_a := k_app_spine(k, k_mk_const(k, ids.nonempty, []LevelId{u}), []ExprId{k_mk_bvar(k, 0)})
+		exp_ty := k_mk_forall(k, env_intern_name(k.env, "α"), k_mk_sort(k, u),
+			k_mk_forall(k, env_intern_name(k.env, "h"), ne_a, k_mk_bvar(k, 1)))
+		eq, derr := is_def_eq(k, d.type, exp_ty)
+		if derr != "" { return derr }
+		if !eq {
+			return fmt.tprintf("axiom %s type mismatch: got %s", dname, expr_repr(k, d.type))
+		}
+		return ""
+	}
+
+	if d.name_id == ids.quot_sound {
+		if len(d.level_params) != 1 {
+			return "axiom Quot.sound must have 1 universe parameter"
+		}
+		u := k_level_param(k, d.level_params[0])
+		r_ty := k_mk_forall(k, env_intern_name(k.env, "a"), k_mk_bvar(k, 0),
+			k_mk_forall(k, env_intern_name(k.env, "b"), k_mk_bvar(k, 1), sort0))
+		q_app := k_app_spine(k, k_mk_const(k, ids.quot, []LevelId{u}), []ExprId{k_mk_bvar(k, 4), k_mk_bvar(k, 3)})
+		mka := k_app_spine(k, k_mk_const(k, ids.quot_mk, []LevelId{u}), []ExprId{k_mk_bvar(k, 4), k_mk_bvar(k, 3), k_mk_bvar(k, 2)})
+		mkb := k_app_spine(k, k_mk_const(k, ids.quot_mk, []LevelId{u}), []ExprId{k_mk_bvar(k, 4), k_mk_bvar(k, 3), k_mk_bvar(k, 1)})
+		eq_q := k_app_spine(k, k_mk_const(k, ids.eq, []LevelId{u}), []ExprId{q_app, mka, mkb})
+		r_ab := k_app_spine(k, k_mk_bvar(k, 2), []ExprId{k_mk_bvar(k, 1), k_mk_bvar(k, 0)})
+		exp_ty := k_mk_forall(k, env_intern_name(k.env, "α"), k_mk_sort(k, u),
+			k_mk_forall(k, env_intern_name(k.env, "r"), r_ty,
+				k_mk_forall(k, env_intern_name(k.env, "a"), k_mk_bvar(k, 1),
+					k_mk_forall(k, env_intern_name(k.env, "b"), k_mk_bvar(k, 2),
+						k_mk_forall(k, env_intern_name(k.env, "h"), r_ab, eq_q)))))
+		eq, derr := is_def_eq(k, d.type, exp_ty)
+		if derr != "" { return derr }
+		if !eq {
+			return fmt.tprintf("axiom Quot.sound type mismatch: got %s", expr_repr(k, d.type))
+		}
+		return ""
+	}
+	return fmt.tprintf("disallowed axiom %s", dname)
+}
+
+recursor_cd_lvls :: proc(k: ^Kernel, d, cd: ^Decl) -> ([]LevelId, bool) {
+	if len(cd.level_params) == 0 { return nil, true }
+	off := len(d.level_params) - len(cd.level_params)
+	if off < 0 { return nil, false }
+	out := make([]LevelId, len(cd.level_params), context.temp_allocator)
+	for ci in 0 ..< len(cd.level_params) {
+		out[ci] = k_level_param(k, d.level_params[off + ci])
+	}
+	return out, true
+}
+
+check_recursor_rules :: proc(k: ^Kernel, d, ind: ^Decl) -> string {
+	dname := env_name_str(k.env, d.name_id)
+	ind_rest, serr := strip_binders(k, ind.type, ind.num_params + ind.num_indices)
+	if serr != "" && ind.num_params + ind.num_indices > 0 { return serr }
+	ind_sort, isort_err := ensure_sort(k, ind_rest)
+	if isort_err != "" { return isort_err }
+
+	if len(d.rules) != len(ind.ctor_ids) {
+		return fmt.tprintf("recursor %s: rule count %d != inductive ctor count %d", dname, len(d.rules), len(ind.ctor_ids))
+	}
+	for i in 0 ..< len(d.rules) {
+		for j in i + 1 ..< len(d.rules) {
+			if d.rules[i].ctor_id == d.rules[j].ctor_id {
+				return fmt.tprintf("recursor %s: duplicate rule for constructor %s", dname, env_name_str(k.env, d.rules[i].ctor_id))
+			}
+		}
+	}
+	if d.k_flag {
+		if ind_sort != LEVEL_ZERO || len(ind.ctor_ids) != 1 {
+			return fmt.tprintf("recursor %s: invalid K-flag on non-Prop or multi-ctor inductive", dname)
+		}
+		cd, cok := env_get_id(k.env, ind.ctor_ids[0])
+		if !cok || cd.num_fields != 0 {
+			return fmt.tprintf("recursor %s: invalid K-flag on constructor with fields", dname)
+		}
+	}
+
+	// Push recursor telescope [params, motives, minors, indices, major] and check Prop->Type large elimination.
+	saved := len(k.local.stack)
+	defer local_pop_to(&k.local, saved)
+	expected := d.num_params + d.num_motives + d.num_minors + d.num_indices + 1
+	spine_fvars := make([]ExprId, int(expected), context.temp_allocator)
+	cur := d.type
+	motive_sort := LEVEL_ZERO
+	has_motive_sort := false
+	for i in 0 ..< int(expected) {
+		cn := expr_get(k, cur)
+		if cn.kind != .ForallE {
+			return fmt.tprintf("recursor %s: expected binder #%d", dname, i)
+		}
+		dom := ExprId(cn.b)
+		if i == int(d.num_params) && d.num_motives == 1 {
+			ms_rest, mserr := strip_binders(k, dom, ind.num_indices + 1)
+			if mserr == "" {
+				if ms, serr2 := ensure_sort(k, ms_rest); serr2 == "" {
+					motive_sort = ms
+					has_motive_sort = true
+				}
+			}
+		}
+		fid := local_push(&k.local, dom, EXPR_NIL)
+		fv := k_mk_fvar(k, fid)
+		spine_fvars[i] = fv
+		cur = instantiate(k, ExprId(cn.c), fv)
+	}
+
+	if ind_sort == LEVEL_ZERO && d.num_motives == 1 && has_motive_sort && motive_sort != LEVEL_ZERO {
+		if len(ind.ctor_ids) > 1 {
+			return fmt.tprintf("recursor %s: large elimination from multi-ctor Prop inductive %s is unsound", dname, env_name_str(k.env, ind.name_id))
+		}
+		if len(ind.ctor_ids) == 1 {
+			cd, cok := env_get_id(k.env, ind.ctor_ids[0])
+			if !cok { return fmt.tprintf("recursor %s: missing ctor", dname) }
+			saved_c := len(k.local.stack)
+			cd_lvls, lok := recursor_cd_lvls(k, d, cd)
+			if !lok { local_pop_to(&k.local, saved_c); return fmt.tprintf("recursor %s: ctor level mismatch", dname) }
+			c_cur := instantiate_level_params(k, cd.type, cd.level_params, cd_lvls)
+			for p_i in 0 ..< int(ind.num_params) {
+				cn := expr_get(k, c_cur)
+				if cn.kind != .ForallE { local_pop_to(&k.local, saved_c); return fmt.tprintf("recursor %s: malformed ctor", dname) }
+				c_cur = instantiate(k, ExprId(cn.c), spine_fvars[p_i])
+			}
+			fld_fids := make([]u32, int(cd.num_fields), context.temp_allocator)
+			fld_tys := make([]ExprId, int(cd.num_fields), context.temp_allocator)
+			for f_i in 0 ..< int(cd.num_fields) {
+				cn := expr_get(k, c_cur)
+				if cn.kind != .ForallE { local_pop_to(&k.local, saved_c); return fmt.tprintf("recursor %s: malformed ctor field", dname) }
+				ft := ExprId(cn.b)
+				fid := local_push(&k.local, ft, EXPR_NIL)
+				fld_fids[f_i] = fid
+				fld_tys[f_i] = ft
+				c_cur = instantiate(k, ExprId(cn.c), k_mk_fvar(k, fid))
+			}
+			sbuf: [32]ExprId
+			_, r_args := collect_spine(k, c_cur, sbuf[:])
+			for f_i in 0 ..< int(cd.num_fields) {
+				if !is_prop_type(k, fld_tys[f_i]) {
+					in_idx := false
+					if len(r_args) >= int(ind.num_params) {
+						for idx_arg in r_args[int(ind.num_params):] {
+							if expr_has_fvar(k, idx_arg, fld_fids[f_i]) {
+								in_idx = true
+								break
+							}
+						}
+					}
+					if !in_idx {
+						local_pop_to(&k.local, saved_c)
+						return fmt.tprintf("recursor %s: large elimination from non-subsingleton Prop inductive %s", dname, env_name_str(k.env, ind.name_id))
+					}
+				}
+			}
+			local_pop_to(&k.local, saved_c)
+		}
+	}
+
+	// Verify each rule RHS type matches the motive applied to constructor indices & constructor term.
+	for r in d.rules {
+		if r.rhs == EXPR_NIL {
+			if d.order_idx >= 0 {
+				return fmt.tprintf("recursor %s: rule %s missing rhs", dname, env_name_str(k.env, r.ctor_id))
+			}
+			continue
+		}
+		if err := validate_decl_dag(k, d, r.rhs, true); err != "" {
+			return fmt.tprintf("recursor %s rule %s: %s", dname, env_name_str(k.env, r.ctor_id), err)
+		}
+		cd, cok := env_get_id(k.env, r.ctor_id)
+		if !cok { return fmt.tprintf("recursor %s: unknown ctor %s", dname, env_name_str(k.env, r.ctor_id)) }
+		cd_lvls, lok := recursor_cd_lvls(k, d, cd)
+		if !lok { return fmt.tprintf("recursor %s: ctor %s level mismatch", dname, env_name_str(k.env, r.ctor_id)) }
+		saved_r := len(k.local.stack)
+		c_cur := instantiate_level_params(k, cd.type, cd.level_params, cd_lvls)
+		for p_i in 0 ..< int(ind.num_params) {
+			cn := expr_get(k, c_cur)
+			if cn.kind != .ForallE { local_pop_to(&k.local, saved_r); return fmt.tprintf("recursor %s: malformed ctor params", dname) }
+			c_cur = instantiate(k, ExprId(cn.c), spine_fvars[p_i])
+		}
+		total_args := make([]ExprId, int(expected) + int(r.nfields), context.temp_allocator)
+		copy(total_args[:int(expected)], spine_fvars)
+		fld_start := int(expected)
+		for f_i in 0 ..< int(r.nfields) {
+			cn := expr_get(k, c_cur)
+			if cn.kind != .ForallE { local_pop_to(&k.local, saved_r); return fmt.tprintf("recursor %s: malformed ctor fields", dname) }
+			fid := local_push(&k.local, ExprId(cn.b), EXPR_NIL)
+			fv := k_mk_fvar(k, fid)
+			total_args[fld_start + f_i] = fv
+			c_cur = instantiate(k, ExprId(cn.c), fv)
+		}
+		inst_rhs := instantiate_rev(k, r.rhs, total_args)
+		prev_allow := k.allow_rec_self
+		k.allow_rec_self = true
+		rhs_ty, rerr := infer_type(k, inst_rhs)
+		k.allow_rec_self = prev_allow
+		if rerr != "" {
+			local_pop_to(&k.local, saved_r)
+			return fmt.tprintf("recursor %s rule %s rhs: %s", dname, env_name_str(k.env, r.ctor_id), rerr)
+		}
+		if d.num_motives == 1 {
+			sbuf: [32]ExprId
+			_, c_res_args := collect_spine(k, c_cur, sbuf[:])
+			if len(c_res_args) < int(ind.num_params + ind.num_indices) {
+				local_pop_to(&k.local, saved_r)
+				return fmt.tprintf("recursor %s rule %s: ctor index arity mismatch", dname, env_name_str(k.env, r.ctor_id))
+			}
+			ctor_app := k_app_spine(k, k_mk_const(k, r.ctor_id, cd_lvls), spine_fvars[:int(ind.num_params)])
+			ctor_app = k_app_spine(k, ctor_app, total_args[fld_start:])
+			motive_app := k_app_spine(k, spine_fvars[int(d.num_params)], c_res_args[int(ind.num_params):])
+			exp_ty := k_mk_app(k, motive_app, ctor_app)
+			eq, derr := is_def_eq(k, rhs_ty, exp_ty)
+			if derr != "" {
+				local_pop_to(&k.local, saved_r)
+				return fmt.tprintf("recursor %s rule %s rhs defeq: %s", dname, env_name_str(k.env, r.ctor_id), derr)
+			}
+			if !eq {
+				msg := fmt.tprintf("recursor %s rule %s rhs type mismatch: got %s, expected %s", dname, env_name_str(k.env, r.ctor_id), expr_repr(k, rhs_ty), expr_repr(k, exp_ty))
+				local_pop_to(&k.local, saved_r)
+				return msg
+			}
+		}
+		local_pop_to(&k.local, saved_r)
+	}
+	return ""
+}
+
 strip_binders :: proc(k: ^Kernel, ty: ExprId, count: u32) -> (ExprId, string) {
 	cur := ty
 	for _ in 0 ..< count {
@@ -2688,7 +3192,24 @@ check_decl :: proc(k: ^Kernel, d: ^Decl) -> string {
 check_decl_impl :: proc(k: ^Kernel, d: ^Decl) -> string {
 	if d == nil { return "nil declaration" }
 	k.steps = 0
+	k.cur_decl = d
+	defer k.cur_decl = nil
 	dname := env_name_str(k.env, d.name_id)
+
+	for i in 0 ..< len(d.level_params) {
+		for j in i + 1 ..< len(d.level_params) {
+			if d.level_params[i] == d.level_params[j] {
+				return fmt.tprintf("%s: duplicate universe parameter %s", dname, env_name_str(k.env, d.level_params[i]))
+			}
+		}
+	}
+	if err := validate_decl_dag(k, d, d.type, false); err != "" {
+		return fmt.tprintf("%s type: %s", dname, err)
+	}
+	if err := validate_decl_dag(k, d, d.value, false); err != "" {
+		return fmt.tprintf("%s value: %s", dname, err)
+	}
+
 	switch d.kind {
 	case .Axiom:
 		if !is_whitelisted_axiom(&k.env.ids, d.name_id) {
@@ -2699,7 +3220,7 @@ check_decl_impl :: proc(k: ^Kernel, d: ^Decl) -> string {
 		if _, serr := ensure_sort(k, ty); serr != "" {
 			return fmt.tprintf("axiom %s type is not a sort: %s", dname, serr)
 		}
-		return ""
+		return check_whitelisted_axiom_type(k, d)
 	case .Inductive:
 		ty, err := infer_type(k, d.type)
 		if err != "" { return fmt.tprintf("inductive %s type: %s", dname, err) }
@@ -2743,6 +3264,36 @@ check_decl_impl :: proc(k: ^Kernel, d: ^Decl) -> string {
 		if u32(len(sargs)) != ind.num_params + ind.num_indices {
 			return fmt.tprintf("constructor %s: result arity mismatch", dname)
 		}
+		ind_rest, iserr := strip_binders(k, ind.type, ind.num_params + ind.num_indices)
+		if iserr != "" && ind.num_params + ind.num_indices > 0 { return iserr }
+		u_ind, uerr := ensure_sort(k, ind_rest)
+		if uerr != "" { return uerr }
+		saved := len(k.local.stack)
+		defer local_pop_to(&k.local, saved)
+		c_cur := d.type
+		for i in 0 ..< int(ind.num_params + d.num_fields) {
+			cn := expr_get(k, c_cur)
+			if cn.kind != .ForallE { return fmt.tprintf("constructor %s: malformed binder", dname) }
+			ft := ExprId(cn.b)
+			if i >= int(ind.num_params) {
+				if !check_strict_positivity(k, ft, d.ind_id) {
+					return fmt.tprintf("constructor %s: non-strictly-positive occurrence of %s in %s", dname, env_name_str(k.env, d.ind_id), expr_repr(k, ft))
+				}
+				if u_ind != LEVEL_ZERO {
+					ft_ty, fterr := infer_type_only(k, ft)
+					if fterr != "" { return fmt.tprintf("constructor %s field sort: %s", dname, fterr) }
+					u_f, fserr := ensure_sort(k, ft_ty)
+					if fserr != "" { return fmt.tprintf("constructor %s field sort: %s", dname, fserr) }
+					nf := level_norm(k, u_f)
+					ni := level_norm(k, u_ind)
+					if !level_leq(k, nf, ni) {
+						return fmt.tprintf("constructor %s: field universe exceeds inductive universe %s", dname, env_name_str(k.env, d.ind_id))
+					}
+				}
+			}
+			fid := local_push(&k.local, ft, EXPR_NIL)
+			c_cur = instantiate(k, ExprId(cn.c), k_mk_fvar(k, fid))
+		}
 		return ""
 	case .Recursor:
 		ty, err := infer_type(k, d.type)
@@ -2767,15 +3318,24 @@ check_decl_impl :: proc(k: ^Kernel, d: ^Decl) -> string {
 				return fmt.tprintf("recursor %s: rule %s field count %d != %d", dname, env_name_str(k.env, r.ctor_id), r.nfields, cd.num_fields)
 			}
 		}
-		return ""
+		return check_recursor_rules(k, d, ind)
 	case .Def, .Theorem:
 		kind_str := d.kind == .Theorem ? "theorem" : "definition"
 		ty, err := infer_type(k, d.type)
 		if err != "" { return fmt.tprintf("%s %s type: %s", kind_str, dname, err) }
-		if _, serr := ensure_sort(k, ty); serr != "" {
+		ty_sort, serr := ensure_sort(k, ty)
+		if serr != "" {
 			return fmt.tprintf("%s %s type is not a sort: %s", kind_str, dname, serr)
 		}
-		if d.value == EXPR_NIL { return "" }
+		if d.kind == .Theorem && ty_sort != LEVEL_ZERO {
+			return fmt.tprintf("theorem %s type is not in Prop", dname)
+		}
+		if d.value == EXPR_NIL {
+			if d.kind == .Theorem || d.order_idx >= 0 {
+				return fmt.tprintf("%s %s has nil value", kind_str, dname)
+			}
+			return ""
+		}
 		val_ty, verr := infer_type(k, d.value)
 		if verr != "" { return fmt.tprintf("%s %s value: %s", kind_str, dname, verr) }
 		eq, derr := is_def_eq(k, val_ty, d.type)
@@ -2889,6 +3449,7 @@ mk_decl_id :: proc(kind: Decl_Kind, name_id: NameId, ty, val: ExprId, lvl_params
 	d.name_id = name_id
 	d.type = ty
 	d.value = val
+	d.order_idx = -1
 	if lvl_params != nil {
 		cp := make([]NameId, len(lvl_params))
 		copy(cp, lvl_params)
@@ -2928,15 +3489,15 @@ register_builtins :: proc(env: ^Env) {
 	// --- Nat ---
 	nat_ind := mk_decl_id(.Inductive, b.nat, base_mk_sort(env, LEVEL_ONE), EXPR_NIL)
 	nat_ind.ctor_ids = make_name_ids([]NameId{b.nat_zero, b.nat_succ})
-	env_put_builtin(env, nat_ind)
+	env_put_core_builtin(env, nat_ind)
 
 	zd := mk_decl_id(.Ctor, b.nat_zero, nat_c, EXPR_NIL)
 	zd.ind_id = b.nat; zd.num_fields = 0; zd.ctor_idx = 0
-	env_put_builtin(env, zd)
+	env_put_core_builtin(env, zd)
 
 	sd := mk_decl_id(.Ctor, b.nat_succ, base_mk_forall(env, env_intern_name(env, "n"), nat_c, nat_c), EXPR_NIL)
 	sd.ind_id = b.nat; sd.num_fields = 1; sd.ctor_idx = 1
-	env_put_builtin(env, sd)
+	env_put_core_builtin(env, sd)
 
 	// Nat.rec
 	{
@@ -2959,9 +3520,9 @@ register_builtins :: proc(env: ^Env) {
 		rules[0] = Rec_Rule{ctor_id = b.nat_zero, nfields = 0, rhs = base_mk_bvar(env, 2)}
 		rules[1] = Rec_Rule{ctor_id = b.nat_succ, nfields = 1, rhs = succ_rhs}
 		d.rules = rules
-		env_put_builtin(env, d)
+		env_put_core_builtin(env, d)
 	}
-	// Nat ops
+	// Nat ops (core builtins excluded in LeadinExportMain.isKernelBuiltin)
 	{
 		anm := env_intern_name(env, "a")
 		bnm := env_intern_name(env, "b")
@@ -2969,21 +3530,22 @@ register_builtins :: proc(env: ^Env) {
 		bool_bin_ty := base_mk_forall(env, anm, nat_c, base_mk_forall(env, bnm, nat_c, bool_c))
 		eq_ty := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{LEVEL_ONE}), []ExprId{nat_c, base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
 		dec_ty := base_mk_forall(env, anm, nat_c, base_mk_forall(env, bnm, nat_c, base_mk_app(env, base_mk_const(env, b.decidable), eq_ty)))
-		for nid in ([]NameId{b.nat_add, b.nat_mul, b.nat_sub, b.nat_div, b.nat_mod, b.nat_pow, b.nat_shiftLeft, b.nat_shiftRight}) {
-			env_put_builtin(env, mk_decl_id(.Def, nid, nat_bin_ty, EXPR_NIL))
+		for nid in ([]NameId{b.nat_add, b.nat_mul, b.nat_sub, b.nat_mod, b.nat_pow, b.nat_shiftLeft, b.nat_shiftRight}) {
+			env_put_core_builtin(env, mk_decl_id(.Def, nid, nat_bin_ty, EXPR_NIL))
 		}
-		env_put_builtin(env, mk_decl_id(.Def, b.nat_beq, bool_bin_ty, EXPR_NIL))
-		env_put_builtin(env, mk_decl_id(.Def, b.nat_ble, bool_bin_ty, EXPR_NIL))
+		env_put_builtin(env, mk_decl_id(.Def, b.nat_div, nat_bin_ty, EXPR_NIL))
+		env_put_core_builtin(env, mk_decl_id(.Def, b.nat_beq, bool_bin_ty, EXPR_NIL))
+		env_put_core_builtin(env, mk_decl_id(.Def, b.nat_ble, bool_bin_ty, EXPR_NIL))
 		env_put_builtin(env, mk_decl_id(.Def, b.nat_decEq, dec_ty, EXPR_NIL))
 	}
 	// --- Bool ---
 	{
 		d := mk_decl_id(.Inductive, b.bool_, base_mk_sort(env, LEVEL_ONE), EXPR_NIL)
 		d.ctor_ids = make_name_ids([]NameId{b.bool_true, b.bool_false})
-		env_put_builtin(env, d)
+		env_put_core_builtin(env, d)
 		t := mk_decl_id(.Ctor, b.bool_true, bool_c, EXPR_NIL); t.ind_id = b.bool_; t.ctor_idx = 0
 		f := mk_decl_id(.Ctor, b.bool_false, bool_c, EXPR_NIL); f.ind_id = b.bool_; f.ctor_idx = 1
-		env_put_builtin(env, t); env_put_builtin(env, f)
+		env_put_core_builtin(env, t); env_put_core_builtin(env, f)
 	}
 	// --- String ---
 	{
@@ -2999,13 +3561,13 @@ register_builtins :: proc(env: ^Env) {
 				base_mk_forall(env, b_nm, base_mk_bvar(env, 1), base_mk_sort0(env))))
 		d := mk_decl_id(.Inductive, b.eq, eq_ind_ty, EXPR_NIL, []NameId{b.u_param})
 		d.num_params = 2; d.num_indices = 1; d.ctor_ids = make_name_ids([]NameId{b.eq_refl})
-		env_put_builtin(env, d)
+		env_put_core_builtin(env, d)
 
 		refl_eq := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{u}), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0), base_mk_bvar(env, 0)})
 		refl_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u), base_mk_forall(env, a_nm, base_mk_bvar(env, 0), refl_eq))
 		rd := mk_decl_id(.Ctor, b.eq_refl, refl_ty, EXPR_NIL, []NameId{b.u_param})
 		rd.ind_id = b.eq; rd.num_fields = 0; rd.ctor_idx = 0
-		env_put_builtin(env, rd)
+		env_put_core_builtin(env, rd)
 
 		eq_ab := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{u1}), []ExprId{base_mk_bvar(env, 2), base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
 		motive_ty := base_mk_forall(env, b_nm, base_mk_bvar(env, 1), base_mk_forall(env, env_intern_name(env, "h"), eq_ab, base_mk_sort(env, u)))
@@ -3024,20 +3586,20 @@ register_builtins :: proc(env: ^Env) {
 		rules := make([]Rec_Rule, 1)
 		rules[0] = Rec_Rule{ctor_id = b.eq_refl, nfields = 0, rhs = base_mk_bvar(env, 2)}
 		eqd.rules = rules
-		env_put_builtin(env, eqd)
+		env_put_core_builtin(env, eqd)
 	}
 	// --- False ---
 	{
-		env_put_builtin(env, mk_decl_id(.Inductive, b.false_, base_mk_sort0(env), EXPR_NIL))
+		env_put_core_builtin(env, mk_decl_id(.Inductive, b.false_, base_mk_sort0(env), EXPR_NIL))
 		motive_ty := base_mk_forall(env, env_intern_name(env, "x"), false_c, base_mk_sort(env, u))
 		rec_ty := base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
 			base_mk_forall(env, env_intern_name(env, "h"), false_c, base_mk_app(env, base_mk_bvar(env, 1), base_mk_bvar(env, 0))))
 		rd := mk_decl_id(.Recursor, b.false_rec, rec_ty, EXPR_NIL, []NameId{b.u_param})
 		rd.rec_ind_id = b.false_; rd.num_motives = 1; rd.num_minors = 0
-		env_put_builtin(env, rd)
+		env_put_core_builtin(env, rd)
 		elim_ty := base_mk_forall(env, env_intern_name(env, "C"), base_mk_sort(env, u),
 			base_mk_forall(env, env_intern_name(env, "h"), false_c, base_mk_bvar(env, 1)))
-		env_put_builtin(env, mk_decl_id(.Def, b.false_elim, elim_ty, EXPR_NIL, []NameId{b.u_param}))
+		env_put_core_builtin(env, mk_decl_id(.Def, b.false_elim, elim_ty, EXPR_NIL, []NameId{b.u_param}))
 	}
 	// --- And ---
 	{
@@ -3046,7 +3608,7 @@ register_builtins :: proc(env: ^Env) {
 		ind_ty := base_mk_forall(env, a_nm, base_mk_sort0(env), base_mk_forall(env, b_nm, base_mk_sort0(env), base_mk_sort0(env)))
 		d := mk_decl_id(.Inductive, b.and_, ind_ty, EXPR_NIL)
 		d.num_params = 2; d.ctor_ids = make_name_ids([]NameId{b.and_intro}); d.is_structure = true
-		env_put_builtin(env, d)
+		env_put_core_builtin(env, d)
 
 		and_res := base_app_spine(env, base_mk_const(env, b.and_), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2)})
 		intro_ty := base_mk_forall(env, a_nm, base_mk_sort0(env),
@@ -3055,7 +3617,7 @@ register_builtins :: proc(env: ^Env) {
 					base_mk_forall(env, env_intern_name(env, "hb"), base_mk_bvar(env, 1), and_res))))
 		cd := mk_decl_id(.Ctor, b.and_intro, intro_ty, EXPR_NIL)
 		cd.ind_id = b.and_; cd.num_fields = 2; cd.ctor_idx = 0
-		env_put_builtin(env, cd)
+		env_put_core_builtin(env, cd)
 
 		motive_ty := base_mk_forall(env, env_intern_name(env, "h"), base_app_spine(env, base_mk_const(env, b.and_), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)}), base_mk_sort(env, u))
 		intro_app := base_app_spine(env, base_mk_const(env, b.and_intro), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
@@ -3073,7 +3635,7 @@ register_builtins :: proc(env: ^Env) {
 		rules := make([]Rec_Rule, 1)
 		rules[0] = Rec_Rule{ctor_id = b.and_intro, nfields = 2, rhs = base_app_spine(env, base_mk_bvar(env, 3), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})}
 		eqd.rules = rules
-		env_put_builtin(env, eqd)
+		env_put_core_builtin(env, eqd)
 	}
 	// --- Bool.Reflects + Decidable ---
 	{
@@ -3119,13 +3681,13 @@ register_quot :: proc(env: ^Env) {
 	ind_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u), base_mk_forall(env, r_nm, r_ty, base_mk_sort(env, u)))
 	d := mk_decl_id(.Inductive, b.quot, ind_ty, EXPR_NIL, []NameId{b.u_param})
 	d.num_params = 2; d.ctor_ids = make_name_ids([]NameId{b.quot_mk})
-	env_put_builtin(env, d)
+	env_put_core_builtin(env, d)
 
 	mk_res := base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 2), base_mk_bvar(env, 1)})
 	mk_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u), base_mk_forall(env, r_nm, r_ty, base_mk_forall(env, a_nm, base_mk_bvar(env, 1), mk_res)))
 	cd := mk_decl_id(.Ctor, b.quot_mk, mk_ty, EXPR_NIL, []NameId{b.u_param})
 	cd.ind_id = b.quot; cd.num_fields = 1; cd.ctor_idx = 0
-	env_put_builtin(env, cd)
+	env_put_core_builtin(env, cd)
 
 	f_ty := base_mk_forall(env, env_intern_name(env, "x"), base_mk_bvar(env, 2), base_mk_bvar(env, 1))
 	r_ab := base_app_spine(env, base_mk_bvar(env, 4), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
@@ -3140,7 +3702,7 @@ register_quot :: proc(env: ^Env) {
 				base_mk_forall(env, env_intern_name(env, "f"), f_ty,
 					base_mk_forall(env, env_intern_name(env, "h"), h_ty,
 						base_mk_forall(env, env_intern_name(env, "q"), q_ty, base_mk_bvar(env, 3)))))))
-	env_put_builtin(env, mk_decl_id(.Def, b.quot_lift, lift_ty, EXPR_NIL, []NameId{b.u_param, b.v_param}))
+	env_put_core_builtin(env, mk_decl_id(.Def, b.quot_lift, lift_ty, EXPR_NIL, []NameId{b.u_param, b.v_param}))
 
 	motive_ty := base_mk_forall(env, env_intern_name(env, "x"), base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)}), base_mk_sort0(env))
 	mk_app_ind := base_app_spine(env, base_mk_const(env, b.quot_mk, []LevelId{u}), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2), base_mk_bvar(env, 0)})
@@ -3151,7 +3713,7 @@ register_quot :: proc(env: ^Env) {
 			base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
 				base_mk_forall(env, env_intern_name(env, "h"), h_ind_ty,
 					base_mk_forall(env, env_intern_name(env, "q"), q_ind_ty, base_mk_app(env, base_mk_bvar(env, 2), base_mk_bvar(env, 0)))))))
-	env_put_builtin(env, mk_decl_id(.Def, b.quot_ind, quot_ind_ty, EXPR_NIL, []NameId{b.u_param}))
+	env_put_core_builtin(env, mk_decl_id(.Def, b.quot_ind, quot_ind_ty, EXPR_NIL, []NameId{b.u_param}))
 
 	q_app := base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3)})
 	mka := base_app_spine(env, base_mk_const(env, b.quot_mk, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 2)})

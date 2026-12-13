@@ -5,54 +5,47 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:thread"
 import "core:time"
 
-// verify-all: fail-closed TCB/preflight, one sandboxed Lake build, then a
-// parallel per-receipt live re-verification (hash checks via
-// verify_receipt_file plus a fresh sandboxed leadin-audit run) across
-// worker threads. Each worker writes only its own results[i] slots.
+// verify-all: fail-closed TCB/preflight, one sandboxed Lake build, receipt
+// hash checks, one batched Seatbelt leadin-audit + LDX1 union export, and one
+// parallel Seatbelt odin-kernel verification across all audited theorems.
 
-Verify_All_Result :: struct {
-	theorems: int,
-	err:      string,
+Batch_Receipt :: struct {
+	proof_mod:     string,
+	captured_mods: []string,
+	spec_mods:     []string,
+	theorems:      []string,
+	thm_count:     int,
 }
 
-Verify_All_Worker :: struct {
-	receipts:     []string,
-	results:      []Verify_All_Result,
-	live_tcb_sha: string,
-	start:        int,
-	step:         int,
-}
-
-verify_one_receipt :: proc(rp, live_tcb_sha: string) -> Verify_All_Result {
+verify_and_extract_receipt :: proc(rp, live_tcb_sha: string) -> (Batch_Receipt, string) {
 	summary, rerr := verify_receipt_file(rp, live_tcb_sha)
 	if rerr != "" {
-		return {err = rerr}
+		return {}, rerr
 	}
 
 	data, err := os.read_entire_file(rp, context.allocator)
 	if err != nil {
-		return {err = fmt.tprintf("cannot read receipt '%s': %v", rp, err)}
+		return {}, fmt.tprintf("cannot read receipt '%s': %v", rp, err)
 	}
 	val, perr := json.parse(data)
 	if perr != .None {
-		return {err = fmt.tprintf("invalid JSON in receipt '%s': %v", rp, perr)}
+		return {}, fmt.tprintf("invalid JSON in receipt '%s': %v", rp, perr)
 	}
 	root, rok := val.(json.Object)
 	if !rok {
-		return {err = fmt.tprintf("receipt '%s': top-level JSON must be object", rp)}
+		return {}, fmt.tprintf("receipt '%s': top-level JSON must be object", rp)
 	}
 
 	proof_mod, pmok := root["proof_module"].(json.String)
 	if !pmok || proof_mod == "" {
-		return {err = fmt.tprintf("receipt '%s': missing proof_module", rp)}
+		return {}, fmt.tprintf("receipt '%s': missing proof_module", rp)
 	}
 
 	audit_obj, aok := root["audit"].(json.Object)
 	if !aok {
-		return {err = fmt.tprintf("receipt '%s': missing audit object", rp)}
+		return {}, fmt.tprintf("receipt '%s': missing audit object", rp)
 	}
 
 	captured_mods: [dynamic]string
@@ -60,25 +53,25 @@ verify_one_receipt :: proc(rp, live_tcb_sha: string) -> Verify_All_Result {
 		for cm_val in cms {
 			cm, cmok := cm_val.(json.String)
 			if !cmok || cm == "" {
-				return {err = fmt.tprintf("receipt '%s': invalid audit.captured_modules entry", rp)}
+				return {}, fmt.tprintf("receipt '%s': invalid audit.captured_modules entry", rp)
 			}
 			append(&captured_mods, cm)
 		}
 	} else if cm_top, ctok := root["captured_module"].(json.String); ctok && cm_top != "" {
 		append(&captured_mods, cm_top)
 	} else {
-		return {err = fmt.tprintf("receipt '%s': missing captured_module", rp)}
+		return {}, fmt.tprintf("receipt '%s': missing captured_module", rp)
 	}
 
 	spec_mods: [dynamic]string
 	sms, smok := audit_obj["spec_modules"].(json.Array)
 	if !smok {
-		return {err = fmt.tprintf("receipt '%s': missing audit.spec_modules array", rp)}
+		return {}, fmt.tprintf("receipt '%s': missing audit.spec_modules array", rp)
 	}
 	for sm_val in sms {
 		sm, smok2 := sm_val.(json.String)
 		if !smok2 {
-			return {err = fmt.tprintf("receipt '%s': invalid audit.spec_modules entry", rp)}
+			return {}, fmt.tprintf("receipt '%s': invalid audit.spec_modules entry", rp)
 		}
 		append(&spec_mods, sm)
 	}
@@ -86,47 +79,27 @@ verify_one_receipt :: proc(rp, live_tcb_sha: string) -> Verify_All_Result {
 	theorems: [dynamic]string
 	thms, thok := audit_obj["theorems"].(json.Array)
 	if !thok || len(thms) == 0 {
-		return {err = fmt.tprintf("receipt '%s': missing audit.theorems array", rp)}
+		return {}, fmt.tprintf("receipt '%s': missing audit.theorems array", rp)
 	}
 	for t_val in thms {
 		t_obj, tok := t_val.(json.Object)
 		if !tok {
-			return {err = fmt.tprintf("receipt '%s': invalid theorem entry", rp)}
+			return {}, fmt.tprintf("receipt '%s': invalid theorem entry", rp)
 		}
 		t_name, nok := t_obj["name"].(json.String)
 		if !nok || t_name == "" {
-			return {err = fmt.tprintf("receipt '%s': theorem entry missing name", rp)}
+			return {}, fmt.tprintf("receipt '%s': theorem entry missing name", rp)
 		}
 		append(&theorems, t_name)
 	}
 
-	audit_cmd: [dynamic]string
-	append(&audit_cmd, "lake", "env", ".lake/build/bin/leadin-audit")
-	append(&audit_cmd, fmt.tprintf("--proof-mod=%s", proof_mod))
-	for cm in captured_mods {
-		append(&audit_cmd, fmt.tprintf("--captured-mod=%s", cm))
-	}
-	for sm in spec_mods {
-		append(&audit_cmd, fmt.tprintf("--spec-mod=%s", sm))
-	}
-	append(&audit_cmd, fmt.tprintf("--theorems=%s", strings.join(theorems[:], ",")))
-
-	astate, astdout, astderr, aerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(audit_cmd[:])}, context.allocator)
-	if aerr != nil || astate.exit_code != 0 {
-		return {err = fmt.tprintf("leadin-audit failed for '%s': exit=%d err=%v\n%s\n%s", rp, astate.exit_code, aerr, string(astdout), string(astderr))}
-	}
-	_, dk_err := run_dual_kernel_check(proof_mod, theorems[:], 2)
-	if dk_err != "" {
-		return {err = fmt.tprintf("dual-kernel failed for '%s': %s", rp, dk_err)}
-	}
-	return {theorems = summary.theorems}
-}
-
-verify_all_worker :: proc(t: ^thread.Thread) {
-	w := cast(^Verify_All_Worker)t.data
-	for i := w.start; i < len(w.receipts); i += w.step {
-		w.results[i] = verify_one_receipt(w.receipts[i], w.live_tcb_sha)
-	}
+	return Batch_Receipt{
+		proof_mod     = proof_mod,
+		captured_mods = captured_mods[:],
+		spec_mods     = spec_mods[:],
+		theorems      = theorems[:],
+		thm_count     = summary.theorems,
+	}, ""
 }
 
 run_verify_all :: proc(args: []string) -> int {
@@ -190,7 +163,7 @@ run_verify_all :: proc(args: []string) -> int {
 
 	live_tcb_sha, _ := hash_tcb_files()
 
-	// Step 2: one sandboxed Lake build of all proof libraries + the auditor.
+	// Step 2: one sandboxed Lake build of all proof libraries + auditor.
 	build_start := time.tick_now()
 	build_args: [dynamic]string
 	append(&build_args, "lake", "build", "TinyQueryVerified", "leadin-audit", "leadin-export")
@@ -216,58 +189,117 @@ run_verify_all :: proc(args: []string) -> int {
 		return 1
 	}
 
-	// Step 3: parallel per-receipt live verification. Worker k strides
-	// k, k+nworkers, ... and writes only its own results[i] slots.
-	audit_start := time.tick_now()
-	workers_n := min(jobs, len(receipts))
-	results := make([]Verify_All_Result, len(receipts))
-	workers: [dynamic]^Verify_All_Worker
-	ths: [dynamic]^thread.Thread
-	for widx in 0 ..< workers_n {
-		w := new(Verify_All_Worker)
-		w^ = Verify_All_Worker{
-			receipts     = receipts[:],
-			results      = results,
-			live_tcb_sha = live_tcb_sha,
-			start        = widx,
-			step         = workers_n,
-		}
-		th := thread.create(verify_all_worker)
-		if th == nil {
-			fmt.eprintln("VERIFY-ALL FAILED: cannot create worker thread")
-			return 1
-		}
-		th.data = rawptr(w)
-		append(&workers, w)
-		append(&ths, th)
-		thread.start(th)
-	}
-	for th in ths {
-		thread.join(th)
-		thread.destroy(th)
-	}
-	for w in workers {
-		free(w)
-	}
-	parallel_ms := int(time.tick_since(audit_start) / time.Millisecond)
-
-	// Step 4: report all failures, else the VERIFY-ALL OK summary.
-	total_thms := 0
+	// Step 3: verify all receipt hashes/metadata, then run one batched Seatbelt
+	// Lean audit + union LDX1 export and one parallel odin-kernel check.
+	entries := make([dynamic]Batch_Receipt, 0, len(receipts))
 	failed := 0
-	for r, i in results {
-		if r.err != "" {
-			fmt.eprintfln("VERIFY-ALL FAILED (receipt %s): %s", receipts[i], r.err)
+	total_thms := 0
+	for rp in receipts {
+		entry, eerr := verify_and_extract_receipt(rp, live_tcb_sha)
+		if eerr != "" {
+			fmt.eprintfln("VERIFY-ALL FAILED (receipt %s): %s", rp, eerr)
 			failed += 1
 		} else {
-			total_thms += r.theorems
+			append(&entries, entry)
+			total_thms += entry.thm_count
 		}
 	}
 	if failed > 0 {
 		return 1
 	}
 
+	if !os.exists(".lake/build/bin/leadin-audit") {
+		fmt.eprintln("VERIFY-ALL FAILED: missing .lake/build/bin/leadin-audit")
+		return 1
+	}
+	if !os.exists("build/odin-kernel") {
+		fmt.eprintln("VERIFY-ALL FAILED: missing build/odin-kernel")
+		return 1
+	}
+
+	manifest_sb := strings.builder_make()
+	seen_thm := make(map[string]bool)
+	unique_thms: [dynamic]string
+	for entry in entries {
+		strings.write_string(&manifest_sb, entry.proof_mod)
+		strings.write_byte(&manifest_sb, '\t')
+		strings.write_string(&manifest_sb, strings.join(entry.captured_mods, ","))
+		strings.write_byte(&manifest_sb, '\t')
+		strings.write_string(&manifest_sb, strings.join(entry.spec_mods, ","))
+		strings.write_byte(&manifest_sb, '\t')
+		strings.write_string(&manifest_sb, strings.join(entry.theorems, ","))
+		strings.write_byte(&manifest_sb, '\n')
+		for thm in entry.theorems {
+			if !(thm in seen_thm) {
+				seen_thm[thm] = true
+				append(&unique_thms, thm)
+			}
+		}
+	}
+
+	pid := os.get_pid()
+	manifest_path := fmt.tprintf("/private/tmp/leadin_batch_%d.tsv", pid)
+	defer os.remove(manifest_path)
+	if werr := os.write_entire_file(manifest_path, transmute([]u8)strings.to_string(manifest_sb)); werr != nil {
+		fmt.eprintfln("VERIFY-ALL FAILED: cannot write batch manifest %s: %v", manifest_path, werr)
+		return 1
+	}
+
+	ldx_path := fmt.tprintf("/private/tmp/leadin_batch_%d.ldx", pid)
+	defer os.remove(ldx_path)
+
+	lean_env, _ := resolve_lean_env()
+	audit_start := time.tick_now()
+	audit_cmd: [dynamic]string
+	if len(lean_env) > 0 {
+		append(&audit_cmd, ".lake/build/bin/leadin-audit")
+	} else {
+		append(&audit_cmd, "lake", "env", ".lake/build/bin/leadin-audit")
+	}
+	append(&audit_cmd, fmt.tprintf("--batch=%s", manifest_path), fmt.tprintf("--export-ldx=%s", ldx_path))
+	astate, astdout, astderr, aerr := os.process_exec(
+		os.Process_Desc{command = wrap_sandboxed_cmd(audit_cmd[:]), env = lean_env},
+		context.allocator,
+	)
+	audit_export_ms := int(time.tick_since(audit_start) / time.Millisecond)
+	if aerr != nil || astate.exit_code != 0 {
+		fmt.eprintfln("VERIFY-ALL FAILED (batch leadin-audit): exit=%d err=%v", astate.exit_code, aerr)
+		if len(astdout) > 0 { fmt.eprintln(string(astdout)) }
+		if len(astderr) > 0 { fmt.eprintln(string(astderr)) }
+		return 1
+	}
+
+	thms_csv := strings.join(unique_thms[:], ",")
+	k_start := time.tick_now()
+	k_cmd := []string{
+		"build/odin-kernel",
+		ldx_path,
+		fmt.tprintf("--check-thm=%s", thms_csv),
+		fmt.tprintf("--jobs=%d", jobs),
+	}
+	kstate, kstdout, kstderr, kerr := os.process_exec(
+		os.Process_Desc{command = wrap_sandboxed_cmd(k_cmd)},
+		context.allocator,
+	)
+	odin_kernel_ms := int(time.tick_since(k_start) / time.Millisecond)
+	if kerr != nil || kstate.exit_code != 0 {
+		fmt.eprintfln("VERIFY-ALL FAILED (odin-kernel): exit=%d err=%v", kstate.exit_code, kerr)
+		if len(kstdout) > 0 { fmt.eprintln(string(kstdout)) }
+		if len(kstderr) > 0 { fmt.eprintln(string(kstderr)) }
+		return 1
+	}
+	dk, ok := parse_odin_kernel_ok(string(kstdout))
+	if !ok {
+		fmt.eprintfln("VERIFY-ALL FAILED: unexpected odin-kernel output: %s", strings.trim_space(string(kstdout)))
+		return 1
+	}
+	if dk.checked_theorems < len(unique_thms) {
+		fmt.eprintfln("VERIFY-ALL FAILED: odin-kernel checked %d theorems < requested %d", dk.checked_theorems, len(unique_thms))
+		return 1
+	}
+
 	total_ms := int(time.tick_since(start) / time.Millisecond)
-	fmt.printfln("VERIFY-ALL OK: %d receipt(s) freshly built & kernel-audited (%d theorems, sandbox=%s, jobs=%d, build=%dms, parallel_audit=%dms, total=%dms)",
-		len(receipts), total_thms, sandbox_name(), jobs, build_ms, parallel_ms, total_ms)
+	fmt.printfln("VERIFY-ALL OK: %d receipt(s) freshly built & dual-kernel-audited (%d theorems, %d decls, sandbox=%s, jobs=%d, build=%dms, audit_export=%dms, odin_kernel=%dms, total=%dms)",
+		len(receipts), total_thms, dk.checked_decls, sandbox_name(), jobs, build_ms, audit_export_ms, odin_kernel_ms, total_ms)
 	return 0
 }

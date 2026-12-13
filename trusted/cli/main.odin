@@ -275,29 +275,11 @@ run_verify :: proc(args: []string) -> int {
 		return 1
 	}
 
-	// Step 3: Run `lake env .lake/build/bin/leadin-audit ...`
-	audit_cmd: [dynamic]string
-	append(&audit_cmd, "lake", "env", ".lake/build/bin/leadin-audit")
-	append(&audit_cmd, fmt.tprintf("--proof-mod=%s", proof_mod))
-	append(&audit_cmd, fmt.tprintf("--captured-mod=%s", captured_mod))
-	for sm in spec_mods {
-		append(&audit_cmd, fmt.tprintf("--spec-mod=%s", sm))
-	}
-	append(&audit_cmd, fmt.tprintf("--theorems=%s", strings.join(theorems[:], ",")))
-
-	astate, astdout, astderr, aerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(audit_cmd[:])}, context.allocator)
-	if aerr != nil || astate.exit_code != 0 {
-		fmt.eprintfln("VERIFY FAILED (leadin-audit): exit=%d err=%v", astate.exit_code, aerr)
-		if len(astdout) > 0 { fmt.eprintln(string(astdout)) }
-		if len(astderr) > 0 { fmt.eprintln(string(astderr)) }
-		return 1
-	}
-	audit_json := strings.trim_space(string(astdout))
-
-	// Step 3b: Independent Odin dual-kernel replay (sandboxed leadin-export -> sandboxed odin-kernel)
-	dk_res, dk_err := run_dual_kernel_check(proof_mod, theorems[:], 0)
+	// Step 3: Combined sandboxed Lean kernel audit + binary LDX1 export + Odin dual-kernel replay
+	lean_env, _ := resolve_lean_env()
+	audit_json, dk_res, dk_err := run_audit_and_dual_kernel(proof_mod, []string{captured_mod}, spec_mods[:], theorems[:], 0, lean_env)
 	if dk_err != "" {
-		fmt.eprintfln("VERIFY FAILED (dual-kernel): %s", dk_err)
+		fmt.eprintfln("VERIFY FAILED (audit/dual-kernel): %s", dk_err)
 		return 1
 	}
 
@@ -524,15 +506,45 @@ parse_odin_kernel_ok :: proc(output: string) -> (Dual_Kernel_Result, bool) {
 	}, true
 }
 
-run_dual_kernel_check :: proc(proof_mod: string, theorems: []string, jobs: int) -> (Dual_Kernel_Result, string) {
-	if !os.exists(".lake/build/bin/leadin-export") {
-		return {}, "missing .lake/build/bin/leadin-export"
+resolve_lean_env :: proc() -> ([]string, bool) {
+	st, out, _, err := os.process_exec(os.Process_Desc{command = []string{"lake", "env", "printenv", "LEAN_PATH"}}, context.allocator)
+	if err != nil || st.exit_code != 0 { return nil, false }
+	lp := strings.trim_space(string(out))
+	if lp == "" { return nil, false }
+	base_env, eerr := os.environ(context.allocator)
+	if eerr != nil { return nil, false }
+	out_env := make([dynamic]string, 0, len(base_env) + 1)
+	replaced := false
+	for entry in base_env {
+		if strings.has_prefix(entry, "LEAN_PATH=") {
+			append(&out_env, fmt.aprintf("LEAN_PATH=%s", lp))
+			replaced = true
+		} else {
+			append(&out_env, entry)
+		}
+	}
+	if !replaced {
+		append(&out_env, fmt.aprintf("LEAN_PATH=%s", lp))
+	}
+	return out_env[:], true
+}
+
+run_audit_and_dual_kernel :: proc(
+	proof_mod: string,
+	captured_mods: []string,
+	spec_mods: []string,
+	theorems: []string,
+	jobs: int,
+	lean_env: []string,
+) -> (audit_json: string, dk: Dual_Kernel_Result, err: string) {
+	if !os.exists(".lake/build/bin/leadin-audit") {
+		return "", {}, "missing .lake/build/bin/leadin-audit"
 	}
 	if !os.exists("build/odin-kernel") {
-		return {}, "missing build/odin-kernel"
+		return "", {}, "missing build/odin-kernel"
 	}
 	if len(theorems) == 0 {
-		return {}, "dual-kernel check requires non-empty theorems list"
+		return "", {}, "verification requires non-empty theorems list"
 	}
 
 	seq := sync.atomic_add(&g_dual_seq, 1)
@@ -540,17 +552,30 @@ run_dual_kernel_check :: proc(proof_mod: string, theorems: []string, jobs: int) 
 	defer os.remove(ldx_path)
 
 	thms_csv := strings.join(theorems, ",")
-	export_cmd := []string{
-		"lake", "env", ".lake/build/bin/leadin-export",
-		fmt.tprintf("--proof-mod=%s", proof_mod),
-		fmt.tprintf("--theorems=%s", thms_csv),
-		"--format=bin",
-		fmt.tprintf("--out=%s", ldx_path),
+	audit_cmd: [dynamic]string
+	if len(lean_env) > 0 {
+		append(&audit_cmd, ".lake/build/bin/leadin-audit")
+	} else {
+		append(&audit_cmd, "lake", "env", ".lake/build/bin/leadin-audit")
 	}
-	estate, estdout, estderr, eerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(export_cmd)}, context.allocator)
-	if eerr != nil || estate.exit_code != 0 {
-		return {}, fmt.tprintf("leadin-export failed: exit=%d err=%v\n%s\n%s", estate.exit_code, eerr, string(estdout), string(estderr))
+	append(&audit_cmd, fmt.tprintf("--proof-mod=%s", proof_mod))
+	for cm in captured_mods {
+		append(&audit_cmd, fmt.tprintf("--captured-mod=%s", cm))
 	}
+	for sm in spec_mods {
+		append(&audit_cmd, fmt.tprintf("--spec-mod=%s", sm))
+	}
+	append(&audit_cmd, fmt.tprintf("--theorems=%s", thms_csv))
+	append(&audit_cmd, fmt.tprintf("--export-ldx=%s", ldx_path))
+
+	astate, astdout, astderr, aerr := os.process_exec(
+		os.Process_Desc{command = wrap_sandboxed_cmd(audit_cmd[:]), env = lean_env},
+		context.allocator,
+	)
+	if aerr != nil || astate.exit_code != 0 {
+		return "", {}, fmt.tprintf("leadin-audit failed: exit=%d err=%v\n%s\n%s", astate.exit_code, aerr, string(astdout), string(astderr))
+	}
+	audit_json = strings.trim_space(string(astdout))
 
 	k_cmd: [dynamic]string
 	append(&k_cmd, "build/odin-kernel", ldx_path, fmt.tprintf("--check-thm=%s", thms_csv))
@@ -559,17 +584,17 @@ run_dual_kernel_check :: proc(proof_mod: string, theorems: []string, jobs: int) 
 	}
 	kstate, kstdout, kstderr, kerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(k_cmd[:])}, context.allocator)
 	if kerr != nil || kstate.exit_code != 0 {
-		return {}, fmt.tprintf("odin-kernel failed: exit=%d err=%v\n%s\n%s", kstate.exit_code, kerr, string(kstdout), string(kstderr))
+		return "", {}, fmt.tprintf("odin-kernel failed: exit=%d err=%v\n%s\n%s", kstate.exit_code, kerr, string(kstdout), string(kstderr))
 	}
 
 	res, ok := parse_odin_kernel_ok(string(kstdout))
 	if !ok {
-		return {}, fmt.tprintf("unexpected odin-kernel output: %s", strings.trim_space(string(kstdout)))
+		return "", {}, fmt.tprintf("unexpected odin-kernel output: %s", strings.trim_space(string(kstdout)))
 	}
 	if res.checked_theorems < len(theorems) {
-		return {}, fmt.tprintf("odin-kernel checked %d theorems < requested %d", res.checked_theorems, len(theorems))
+		return "", {}, fmt.tprintf("odin-kernel checked %d theorems < requested %d", res.checked_theorems, len(theorems))
 	}
-	return res, ""
+	return audit_json, res, ""
 }
 
 build_receipt_json :: proc(

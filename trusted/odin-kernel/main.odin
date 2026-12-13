@@ -118,9 +118,13 @@ ST :: struct {
 }
 
 st_expect_ok :: proc(st: ^ST, d: ^Decl) {
-	env_put_checked(st.env, d)
-	env_finalize(st.env)
 	dname := env_name_str(st.env, d.name_id)
+	if perr := env_put_checked(st.env, d); perr != "" {
+		st.failed += 1
+		fmt.printf("FAIL %s: env_put_checked rejected: %s\n", dname, perr)
+		return
+	}
+	env_finalize(st.env)
 	err := check_decl(st.k, d)
 	if err != "" {
 		st.failed += 1
@@ -134,9 +138,13 @@ st_expect_ok :: proc(st: ^ST, d: ^Decl) {
 }
 
 st_expect_reject :: proc(st: ^ST, d: ^Decl) {
-	env_put_checked(st.env, d)
-	env_finalize(st.env)
 	dname := env_name_str(st.env, d.name_id)
+	if perr := env_put_checked(st.env, d); perr != "" {
+		st.passed += 1
+		fmt.printf("PASS (rejected) %s: %s\n", dname, perr)
+		return
+	}
+	env_finalize(st.env)
 	err := check_decl(st.k, d)
 	if err == "" {
 		st.failed += 1
@@ -311,15 +319,48 @@ run_self_test :: proc(start: time.Tick) -> int {
 		st_expect_ok(&st, mk_decl(env, .Theorem, "test.let_zeta", ty, val))
 	}
 
-	// 9. Whitelisted axiom propext
+	// 9. Canonical Iff inductive + whitelisted axiom propext
 	{
+		iff_id := env.ids.iff
+		iff_intro := env_intern_name(env, "Iff.intro")
+		anm := env_intern_name(env, "a")
+		bnm := env_intern_name(env, "b")
+		iff_ind_ty := base_mk_forall(env, anm, sort0, base_mk_forall(env, bnm, sort0, sort0))
+		iff_d := mk_decl_id(.Inductive, iff_id, iff_ind_ty, EXPR_NIL)
+		iff_d.num_params = 2
+		iff_d.ctor_ids = make_name_ids([]NameId{iff_intro})
+
 		a_to_b := base_mk_forall(env, env_intern_name(env, "x"), base_mk_bvar(env, 1), base_mk_bvar(env, 1))
 		b_to_a := base_mk_forall(env, env_intern_name(env, "x"), base_mk_bvar(env, 1), base_mk_bvar(env, 3))
-		eq_body := eq_app(env, sort0, base_mk_bvar(env, 3), base_mk_bvar(env, 2), LEVEL_ONE)
-		ty := base_mk_forall(env, env_intern_name(env, "a"), sort0,
-			base_mk_forall(env, env_intern_name(env, "b"), sort0,
-				base_mk_forall(env, env_intern_name(env, "f"), a_to_b,
-					base_mk_forall(env, env_intern_name(env, "g"), b_to_a, eq_body))))
+		iff_res := base_app_spine(env, base_mk_const(env, iff_id), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2)})
+		intro_ty := base_mk_forall(env, anm, sort0,
+			base_mk_forall(env, bnm, sort0,
+				base_mk_forall(env, env_intern_name(env, "mp"), a_to_b,
+					base_mk_forall(env, env_intern_name(env, "mpr"), b_to_a, iff_res))))
+		cd := mk_decl_id(.Ctor, iff_intro, intro_ty, EXPR_NIL)
+		cd.ind_id = iff_id; cd.num_fields = 2; cd.ctor_idx = 0
+
+		if perr := env_put_checked(env, iff_d); perr != "" {
+			st.failed += 1; fmt.printf("FAIL Iff: %s\n", perr)
+		} else if perr2 := env_put_checked(env, cd); perr2 != "" {
+			st.failed += 1; fmt.printf("FAIL Iff.intro: %s\n", perr2)
+		} else {
+			env_finalize(env)
+			for x in ([]^Decl{iff_d, cd}) {
+				xname := env_name_str(env, x.name_id)
+				if err := check_decl(st.k, x); err != "" {
+					st.failed += 1; fmt.printf("FAIL %s: %s\n", xname, err)
+				} else {
+					st.passed += 1; st.pos_checked += 1; fmt.printf("PASS %s\n", xname)
+				}
+			}
+		}
+
+		iff_ab := base_app_spine(env, base_mk_const(env, iff_id), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+		eq_body := eq_app(env, sort0, base_mk_bvar(env, 2), base_mk_bvar(env, 1), LEVEL_ONE)
+		ty := base_mk_forall(env, anm, sort0,
+			base_mk_forall(env, bnm, sort0,
+				base_mk_forall(env, env_intern_name(env, "h"), iff_ab, eq_body)))
 		st_expect_ok(&st, mk_decl(env, .Axiom, "propext", ty, EXPR_NIL))
 	}
 
@@ -438,6 +479,103 @@ run_self_test :: proc(start: time.Tick) -> int {
 		pair := base_app_spine(env, base_mk_const_name(env, "PairNat.mk"), []ExprId{base_mk_litnat(env, 1), base_mk_litnat(env, 2)})
 		proj := base_mk_proj(env, env_intern_name(env, "PairNat"), 5, pair)
 		st_expect_reject(&st, mk_decl(env, .Def, "test.bad_proj", nat_c, proj))
+	}
+
+	// N11. Nil-value theorem must be rejected
+	{
+		id_prop := base_mk_forall(env, env_intern_name(env, "p"), sort0, base_mk_bvar(env, 0))
+		st_expect_reject(&st, mk_decl(env, .Theorem, "test.bad_nil_thm", id_prop, EXPR_NIL))
+	}
+
+	// N12. Forged whitelisted axiom (propext : False) in fresh env must be rejected
+	{
+		e2 := env_init()
+		register_builtins(e2)
+		k2 := kernel_new(e2)
+		defer kernel_destroy(k2)
+		bad_px := mk_decl(e2, .Axiom, "propext", base_mk_const(e2, e2.ids.false_), EXPR_NIL)
+		_ = env_put_checked(e2, bad_px)
+		env_finalize(e2)
+		perr := check_decl(k2, bad_px)
+		if perr == "" {
+			st.failed += 1
+			fmt.printf("FAIL test.bad_forged_propext: ACCEPTED (unsound!)\n")
+		} else {
+			st.passed += 1
+			fmt.printf("PASS (rejected) test.bad_forged_propext: %s\n", perr)
+		}
+	}
+
+	// N13. Self-referential cyclic theorem must be rejected
+	{
+		nm := env_intern_name(env, "test.bad_cyclic_thm")
+		st_expect_reject(&st, mk_decl_id(.Theorem, nm, false_c, base_mk_const(env, nm)))
+	}
+
+	// N14. Undeclared universe parameter must be rejected
+	{
+		ty := base_mk_sort(env, base_level_succ(env, u))
+		val := base_mk_sort(env, u)
+		st_expect_reject(&st, mk_decl(env, .Def, "test.bad_uparam", ty, val))
+	}
+
+	// N15. Non-strictly-positive inductive constructor must be rejected
+	{
+		bp := env_intern_name(env, "BadPos")
+		bmk := env_intern_name(env, "BadPos.mk")
+		ind := mk_decl_id(.Inductive, bp, base_mk_sort(env, LEVEL_ONE), EXPR_NIL)
+		ind.ctor_ids = make_name_ids([]NameId{bmk})
+		_ = env_put_checked(env, ind)
+		neg_dom := base_mk_forall(env, env_intern_name(env, "x"), base_mk_const(env, bp), nat_c)
+		ctor_ty := base_mk_forall(env, env_intern_name(env, "f"), neg_dom, base_mk_const(env, bp))
+		cd := mk_decl_id(.Ctor, bmk, ctor_ty, EXPR_NIL)
+		cd.ind_id = bp; cd.num_fields = 1; cd.ctor_idx = 0
+		st_expect_reject(&st, cd)
+	}
+
+	// N16. Prop -> Type projection must be rejected
+	{
+		ex := env_intern_name(env, "BadEx")
+		ex_mk := env_intern_name(env, "BadEx.mk")
+		ind := mk_decl_id(.Inductive, ex, sort0, EXPR_NIL)
+		ind.ctor_ids = make_name_ids([]NameId{ex_mk})
+		cd := mk_decl_id(.Ctor, ex_mk, base_mk_forall(env, env_intern_name(env, "n"), nat_c, base_mk_const(env, ex)), EXPR_NIL)
+		cd.ind_id = ex; cd.num_fields = 1; cd.ctor_idx = 0
+		_ = env_put_checked(env, ind)
+		st_expect_ok(&st, cd)
+		proof := base_mk_app(env, base_mk_const(env, ex_mk), base_mk_litnat(env, 7))
+		st_expect_reject(&st, mk_decl(env, .Def, "test.bad_prop_proj", nat_c, base_mk_proj(env, ex, 0, proof)))
+	}
+
+	// N17. Large elimination from 2-constructor Prop inductive must be rejected
+	{
+		ob := env_intern_name(env, "BadOrBool")
+		obl := env_intern_name(env, "BadOrBool.left")
+		obr := env_intern_name(env, "BadOrBool.right")
+		ind := mk_decl_id(.Inductive, ob, sort0, EXPR_NIL)
+		ind.ctor_ids = make_name_ids([]NameId{obl, obr})
+		c1 := mk_decl_id(.Ctor, obl, base_mk_const(env, ob), EXPR_NIL)
+		c1.ind_id = ob; c1.num_fields = 0; c1.ctor_idx = 0
+		c2 := mk_decl_id(.Ctor, obr, base_mk_const(env, ob), EXPR_NIL)
+		c2.ind_id = ob; c2.num_fields = 0; c2.ctor_idx = 1
+		_ = env_put_checked(env, ind)
+		st_expect_ok(&st, c1)
+		st_expect_ok(&st, c2)
+		ob_c := base_mk_const(env, ob)
+		motive_ty := base_mk_forall(env, env_intern_name(env, "x"), ob_c, base_mk_sort(env, u))
+		ml := base_mk_app(env, base_mk_bvar(env, 0), base_mk_const(env, obl))
+		mr := base_mk_app(env, base_mk_bvar(env, 1), base_mk_const(env, obr))
+		target := base_mk_forall(env, env_intern_name(env, "t"), ob_c, base_mk_app(env, base_mk_bvar(env, 3), base_mk_bvar(env, 0)))
+		rec_ty := base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+			base_mk_forall(env, env_intern_name(env, "hl"), ml,
+				base_mk_forall(env, env_intern_name(env, "hr"), mr, target)))
+		rd := mk_decl_id(.Recursor, env_intern_name(env, "BadOrBool.rec"), rec_ty, EXPR_NIL, []NameId{env.ids.u_param})
+		rd.rec_ind_id = ob; rd.num_motives = 1; rd.num_minors = 2
+		rd.rules = slice.clone([]Rec_Rule{
+			{ctor_id = obl, nfields = 0, rhs = base_mk_bvar(env, 1)},
+			{ctor_id = obr, nfields = 0, rhs = base_mk_bvar(env, 0)},
+		})
+		st_expect_reject(&st, rd)
 	}
 
 	ms := int(time.duration_milliseconds(time.tick_since(start)))

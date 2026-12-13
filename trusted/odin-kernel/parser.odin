@@ -350,7 +350,7 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			if !nok || !tok { return nil, "LDX1 #AX unknown name/type" }
 			ups, uerr := bin_ups(&r, p, nups)
 			if uerr != "" { return nil, uerr }
-			env_put_checked(env, mk_decl_id(.Axiom, nm, ty, EXPR_NIL, ups))
+			if perr := env_put_checked(env, mk_decl_id(.Axiom, nm, ty, EXPR_NIL, ups)); perr != "" { return nil, perr }
 		case 2: // #DEF
 			nid, ok1 := bin_u32(&r)
 			tid, ok2 := bin_u32(&r)
@@ -366,7 +366,7 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			if uerr != "" { return nil, uerr }
 			d := mk_decl_id(.Def, nm, ty, val, ups)
 			d.hint_height = hint
-			env_put_checked(env, d)
+			if perr := env_put_checked(env, d); perr != "" { return nil, perr }
 		case 3: // #THM
 			nid, ok1 := bin_u32(&r)
 			tid, ok2 := bin_u32(&r)
@@ -379,7 +379,7 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			if !nok || !tok || !vok { return nil, "LDX1 #THM unknown name/type/val" }
 			ups, uerr := bin_ups(&r, p, nups)
 			if uerr != "" { return nil, uerr }
-			env_put_checked(env, mk_decl_id(.Theorem, nm, ty, val, ups))
+			if perr := env_put_checked(env, mk_decl_id(.Theorem, nm, ty, val, ups)); perr != "" { return nil, perr }
 		case 4: // #IND
 			nid, ok1 := bin_u32(&r)
 			tid, ok2 := bin_u32(&r)
@@ -404,7 +404,7 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			if uerr != "" { return nil, uerr }
 			d := mk_decl_id(.Inductive, nm, ty, EXPR_NIL, ups)
 			d.num_params = nparams; d.num_indices = nindices; d.ctor_ids = ctors
-			env_put_checked(env, d)
+			if perr := env_put_checked(env, d); perr != "" { return nil, perr }
 		case 5: // #CTOR
 			nid, ok1 := bin_u32(&r)
 			ind_id, ok2 := bin_u32(&r)
@@ -423,7 +423,7 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			_ = nparams
 			d := mk_decl_id(.Ctor, nm, ty, EXPR_NIL, ups)
 			d.ind_id = inm; d.ctor_idx = cidx; d.num_fields = nfields
-			env_put_checked(env, d)
+			if perr := env_put_checked(env, d); perr != "" { return nil, perr }
 		case 6: // #REC
 			nid, ok1 := bin_u32(&r)
 			ind_id, ok2 := bin_u32(&r)
@@ -458,7 +458,7 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			d.rec_ind_id = inm; d.num_params = nparams; d.num_indices = nindices
 			d.num_motives = nmotives; d.num_minors = nminors; d.k_flag = kflag != 0
 			d.rules = rules
-			env_put_checked(env, d)
+			if perr := env_put_checked(env, d); perr != "" { return nil, perr }
 		case:
 			return nil, fmt.tprintf("LDX1 unknown decl tag %d", tag)
 		}
@@ -795,8 +795,7 @@ parse_decl_line :: proc(p: ^Parser, toks: []string, line_no: int) -> string {
 		if e2 != "" { return e2 }
 		ups, e3 := uparam_names(p, toks[3:], line_no)
 		if e3 != "" { return e3 }
-		env_put_checked(p.env, mk_decl_id(.Axiom, nm, ty, EXPR_NIL, ups))
-		return ""
+		return env_put_checked(p.env, mk_decl_id(.Axiom, nm, ty, EXPR_NIL, ups))
 	case "#DEF", "#THM":
 		if err := need_toks(toks, 4, line_no, tag); err != "" { return err }
 		nm, e1 := decl_name_at(p, toks[1], line_no)
@@ -827,8 +826,7 @@ parse_decl_line :: proc(p: ^Parser, toks: []string, line_no: int) -> string {
 		if tag == "#THM" { kind = .Theorem }
 		d := mk_decl_id(kind, nm, ty, val, ups)
 		d.hint_height = hint
-		env_put_checked(p.env, d)
-		return ""
+		return env_put_checked(p.env, d)
 	case "#IND":
 		segs := split_semi(toks)
 		head := segs[0]
@@ -864,8 +862,7 @@ parse_decl_line :: proc(p: ^Parser, toks: []string, line_no: int) -> string {
 		}
 		d := mk_decl_id(.Inductive, nm, ty, EXPR_NIL, ups)
 		d.num_params = u32(nparams); d.num_indices = u32(nindices); d.ctor_ids = ctors
-		env_put_checked(p.env, d)
-		return ""
+		return env_put_checked(p.env, d)
 	case "#CTOR":
 		if err := need_toks(toks, 7, line_no, "#CTOR"); err != "" { return err }
 		nm, e1 := decl_name_at(p, toks[1], line_no)
@@ -885,8 +882,7 @@ parse_decl_line :: proc(p: ^Parser, toks: []string, line_no: int) -> string {
 		_ = nparams
 		d := mk_decl_id(.Ctor, nm, ty, EXPR_NIL, ups)
 		d.ind_id = ind_nm; d.ctor_idx = u32(cidx); d.num_fields = u32(nfields)
-		env_put_checked(p.env, d)
-		return ""
+		return env_put_checked(p.env, d)
 	case "#REC":
 		segs := split_semi(toks)
 		head := segs[0]
@@ -933,8 +929,7 @@ parse_decl_line :: proc(p: ^Parser, toks: []string, line_no: int) -> string {
 		d.rec_ind_id = ind_nm; d.num_params = u32(nparams); d.num_indices = u32(nindices)
 		d.num_motives = u32(nmotives); d.num_minors = u32(nminors); d.k_flag = kflag != 0
 		d.rules = rules
-		env_put_checked(p.env, d)
-		return ""
+		return env_put_checked(p.env, d)
 	case:
 		return parse_err(line_no, fmt.tprintf("unknown declaration tag '%s'", tag))
 	}
