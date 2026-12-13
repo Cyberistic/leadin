@@ -498,7 +498,7 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (Receipt_Summary, str
 			if !an_ok {
 				return {}, fmt.tprintf("receipt '%s': theorem '%s' invalid axiom entry", path, t_name)
 			}
-			if ax_name != "propext" && ax_name != "Classical.choice" && ax_name != "Quot.sound" {
+			if !is_whitelisted_axiom_name(ax_name) {
 				return {}, fmt.tprintf("receipt '%s': theorem '%s' uses disallowed axiom '%s'", path, t_name, ax_name)
 			}
 		}
@@ -602,6 +602,50 @@ verify_receipt_file :: proc(path, live_tcb_sha: string) -> (Receipt_Summary, str
 	if !tsb_ok || taint_sandbox != expected_sandbox {
 		return {}, fmt.tprintf("receipt '%s': taint.sandbox '%s' != expected '%s'", path, taint_sandbox, expected_sandbox)
 	}
+
+	json_as_int :: proc(v: json.Value) -> (int, bool) {
+		#partial switch x in v {
+		case json.Integer: return int(x), true
+		case json.Float:   return int(x), true
+		}
+		return 0, false
+	}
+
+	dk_obj, dkok := root["dual_kernel"].(json.Object)
+	if !dkok {
+		return {}, fmt.tprintf("receipt '%s': missing dual_kernel object", path)
+	}
+	dk_kernel, dkkok := dk_obj["kernel"].(json.String)
+	if !dkkok || dk_kernel != "odin-kernel" {
+		return {}, fmt.tprintf("receipt '%s': expected dual_kernel.kernel='odin-kernel'", path)
+	}
+	dk_fmt, dkfok := dk_obj["format"].(json.String)
+	if !dkfok || dk_fmt != "ldx1" {
+		return {}, fmt.tprintf("receipt '%s': expected dual_kernel.format='ldx1'", path)
+	}
+	dk_status, dksok := dk_obj["status"].(json.String)
+	if !dksok || dk_status != "ok" {
+		return {}, fmt.tprintf("receipt '%s': expected dual_kernel.status='ok'", path)
+	}
+	dk_decls, dkdok := json_as_int(dk_obj["checked_decls"])
+	if !dkdok || dk_decls < 1 {
+		return {}, fmt.tprintf("receipt '%s': invalid dual_kernel.checked_decls", path)
+	}
+	dk_thms, dktok := json_as_int(dk_obj["checked_theorems"])
+	if !dktok || dk_thms < len(thms) {
+		return {}, fmt.tprintf("receipt '%s': dual_kernel.checked_theorems (%d) < audit.theorems (%d)", path, dk_thms, len(thms))
+	}
+	dk_axs, dkaok := dk_obj["axioms"].(json.Array)
+	if !dkaok {
+		return {}, fmt.tprintf("receipt '%s': missing dual_kernel.axioms array", path)
+	}
+	for a_val in dk_axs {
+		ax_name, an_ok := a_val.(json.String)
+		if !an_ok || !is_whitelisted_axiom_name(ax_name) {
+			return {}, fmt.tprintf("receipt '%s': dual_kernel uses disallowed axiom '%s'", path, ax_name)
+		}
+	}
+
 	return Receipt_Summary{
 		theorems     = len(thms),
 		fuel_procs   = len(fuel_procs),

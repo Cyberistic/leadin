@@ -5,7 +5,9 @@ import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:time"
 import capture "../odin-capture"
 
@@ -263,8 +265,8 @@ run_verify :: proc(args: []string) -> int {
 	chash.hash_string_to_buffer(.SHA256, res.lean_source, cap_digest[:])
 	captured_sha256 := string(hex.encode(cap_digest[:]))
 
-	// Step 2: Run `lake build <proof_mod> leadin-audit`
-	build_cmd := wrap_sandboxed_cmd([]string{"lake", "build", proof_mod, "leadin-audit"})
+	// Step 2: Run `lake build <proof_mod> leadin-audit leadin-export`
+	build_cmd := wrap_sandboxed_cmd([]string{"lake", "build", proof_mod, "leadin-audit", "leadin-export"})
 	bstate, bstdout, bstderr, berr := os.process_exec(os.Process_Desc{command = build_cmd}, context.allocator)
 	if berr != nil || bstate.exit_code != 0 {
 		fmt.eprintfln("VERIFY FAILED (lake build): exit=%d err=%v", bstate.exit_code, berr)
@@ -291,6 +293,13 @@ run_verify :: proc(args: []string) -> int {
 		return 1
 	}
 	audit_json := strings.trim_space(string(astdout))
+
+	// Step 3b: Independent Odin dual-kernel replay (sandboxed leadin-export -> sandboxed odin-kernel)
+	dk_res, dk_err := run_dual_kernel_check(proof_mod, theorems[:], 0)
+	if dk_err != "" {
+		fmt.eprintfln("VERIFY FAILED (dual-kernel): %s", dk_err)
+		return 1
+	}
 
 	// Step 4: Hash TCB files + capture toolchain versions
 	tcb_sha256, tcb_files_json := hash_tcb_files()
@@ -346,6 +355,7 @@ run_verify :: proc(args: []string) -> int {
 		odin_ver,
 		lean_ver,
 		audit_json,
+		dk_res,
 		sandbox_name(),
 	)
 
@@ -460,6 +470,108 @@ json_string_array :: proc(items: []string) -> string {
 	return strings.to_string(sb)
 }
 
+Dual_Kernel_Result :: struct {
+	checked_decls:    int,
+	checked_theorems: int,
+	axioms:           []string,
+}
+
+g_dual_seq: u64 = 0
+
+is_whitelisted_axiom_name :: #force_inline proc(name: string) -> bool {
+	return name == "propext" || name == "Classical.choice" || name == "Quot.sound"
+}
+
+parse_odin_kernel_ok :: proc(output: string) -> (Dual_Kernel_Result, bool) {
+	marker := "ODIN-KERNEL OK: checked "
+	idx := strings.index(output, marker)
+	if idx < 0 { return {}, false }
+	rest := output[idx + len(marker):]
+	if nl := strings.index_byte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
+	}
+
+	decl_sep := " decl(s), "
+	di := strings.index(rest, decl_sep)
+	if di <= 0 { return {}, false }
+	decls, dok := strconv.parse_int(strings.trim_space(rest[:di]), 10)
+	if !dok || decls < 1 { return {}, false }
+	rest = rest[di + len(decl_sep):]
+
+	thm_sep := " theorem(s), axioms=["
+	ti := strings.index(rest, thm_sep)
+	if ti <= 0 { return {}, false }
+	thms, tok := strconv.parse_int(strings.trim_space(rest[:ti]), 10)
+	if !tok || thms < 1 { return {}, false }
+	rest = rest[ti + len(thm_sep):]
+
+	close_br := strings.index_byte(rest, ']')
+	if close_br < 0 { return {}, false }
+	ax_csv := rest[:close_br]
+
+	axioms: [dynamic]string
+	for raw in strings.split(ax_csv, ",") {
+		ax := strings.trim_space(raw)
+		if ax == "" { continue }
+		if !is_whitelisted_axiom_name(ax) { return {}, false }
+		append(&axioms, ax)
+	}
+	slice.sort(axioms[:])
+	return Dual_Kernel_Result{
+		checked_decls    = decls,
+		checked_theorems = thms,
+		axioms           = axioms[:],
+	}, true
+}
+
+run_dual_kernel_check :: proc(proof_mod: string, theorems: []string, jobs: int) -> (Dual_Kernel_Result, string) {
+	if !os.exists(".lake/build/bin/leadin-export") {
+		return {}, "missing .lake/build/bin/leadin-export"
+	}
+	if !os.exists("build/odin-kernel") {
+		return {}, "missing build/odin-kernel"
+	}
+	if len(theorems) == 0 {
+		return {}, "dual-kernel check requires non-empty theorems list"
+	}
+
+	seq := sync.atomic_add(&g_dual_seq, 1)
+	ldx_path := fmt.tprintf("/private/tmp/leadin_dual_%d_%d.ldx", os.get_pid(), seq)
+	defer os.remove(ldx_path)
+
+	thms_csv := strings.join(theorems, ",")
+	export_cmd := []string{
+		"lake", "env", ".lake/build/bin/leadin-export",
+		fmt.tprintf("--proof-mod=%s", proof_mod),
+		fmt.tprintf("--theorems=%s", thms_csv),
+		"--format=bin",
+		fmt.tprintf("--out=%s", ldx_path),
+	}
+	estate, estdout, estderr, eerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(export_cmd)}, context.allocator)
+	if eerr != nil || estate.exit_code != 0 {
+		return {}, fmt.tprintf("leadin-export failed: exit=%d err=%v\n%s\n%s", estate.exit_code, eerr, string(estdout), string(estderr))
+	}
+
+	k_cmd: [dynamic]string
+	append(&k_cmd, "build/odin-kernel", ldx_path, fmt.tprintf("--check-thm=%s", thms_csv))
+	if jobs > 0 {
+		append(&k_cmd, fmt.tprintf("--jobs=%d", jobs))
+	}
+	kstate, kstdout, kstderr, kerr := os.process_exec(os.Process_Desc{command = wrap_sandboxed_cmd(k_cmd[:])}, context.allocator)
+	if kerr != nil || kstate.exit_code != 0 {
+		return {}, fmt.tprintf("odin-kernel failed: exit=%d err=%v\n%s\n%s", kstate.exit_code, kerr, string(kstdout), string(kstderr))
+	}
+
+	res, ok := parse_odin_kernel_ok(string(kstdout))
+	if !ok {
+		return {}, fmt.tprintf("unexpected odin-kernel output: %s", strings.trim_space(string(kstdout)))
+	}
+	if res.checked_theorems < len(theorems) {
+		return {}, fmt.tprintf("odin-kernel checked %d theorems < requested %d", res.checked_theorems, len(theorems))
+	}
+	return res, ""
+}
+
 build_receipt_json :: proc(
 	source_path: string,
 	res: capture.Capture_Result,
@@ -475,6 +587,7 @@ build_receipt_json :: proc(
 	odin_ver: string,
 	lean_ver: string,
 	audit_json: string,
+	dk: Dual_Kernel_Result,
 	sandbox: string,
 ) -> string {
 	sb := strings.builder_make()
@@ -508,6 +621,14 @@ build_receipt_json :: proc(
 	fmt.sbprintf(&sb, "  \"odin_version\": \"%s\",\n", json_escape(odin_ver))
 	fmt.sbprintf(&sb, "  \"lean_toolchain\": \"%s\",\n", json_escape(lean_ver))
 	fmt.sbprintf(&sb, "  \"audit\": %s,\n", audit_json)
+	strings.write_string(&sb, "  \"dual_kernel\": {\n")
+	strings.write_string(&sb, "    \"kernel\": \"odin-kernel\",\n")
+	strings.write_string(&sb, "    \"format\": \"ldx1\",\n")
+	strings.write_string(&sb, "    \"status\": \"ok\",\n")
+	fmt.sbprintf(&sb, "    \"checked_decls\": %d,\n", dk.checked_decls)
+	fmt.sbprintf(&sb, "    \"checked_theorems\": %d,\n", dk.checked_theorems)
+	fmt.sbprintf(&sb, "    \"axioms\": %s\n", json_string_array(dk.axioms))
+	strings.write_string(&sb, "  },\n")
 	strings.write_string(&sb, "  \"taint\": {\n")
 	fmt.sbprintf(&sb, "    \"heap_profile\": \"%s\",\n", json_escape(res.heap_profile))
 	fmt.sbprintf(&sb, "    \"fuel_bounded_procs\": %s,\n", json_string_array(res.fuel_bounded_procs))

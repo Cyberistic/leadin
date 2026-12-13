@@ -311,6 +311,17 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 			val, vok := bin_u64(&r)
 			if !vok { return nil, "LDX1 truncated #ELN" }
 			set_expr(p, i, base_mk_litnat(env, val))
+		case 10: // #ELN BigNat (u16 nlimbs + u64[nlimbs] LE)
+			nlimbs, lok := bin_u16(&r)
+			if !lok || nlimbs == 0 { return nil, "LDX1 invalid #ELN BigNat limb count" }
+			lbuf_big: [32]u64
+			limbs := int(nlimbs) <= len(lbuf_big) ? lbuf_big[:int(nlimbs)] : make([]u64, int(nlimbs), context.temp_allocator)
+			for j in 0 ..< int(nlimbs) {
+				lv, lvok := bin_u64(&r)
+				if !lvok { return nil, "LDX1 truncated #ELN BigNat limb" }
+				limbs[j] = lv
+			}
+			set_expr(p, i, base_mk_litnat_limbs(env, limbs))
 		case 9: // #ELS
 			slen, lok := bin_u32(&r)
 			if !lok { return nil, "LDX1 truncated #ELS len" }
@@ -480,6 +491,26 @@ parse_int_tok :: proc(s: string) -> (int, bool) {
 parse_u64_tok :: proc(s: string) -> (u64, bool) {
 	if len(s) == 0 { return 0, false }
 	return strconv.parse_u64_of_base(s, 10)
+}
+
+parse_decimal_limbs :: proc(s: string) -> ([]u64, bool) {
+	if len(s) == 0 { return nil, false }
+	for i in 0 ..< len(s) {
+		if s[i] < '0' || s[i] > '9' { return nil, false }
+	}
+	limbs: [dynamic]u64
+	limbs.allocator = context.temp_allocator
+	append(&limbs, 0)
+	for i in 0 ..< len(s) {
+		carry := u128(s[i] - '0')
+		for j in 0 ..< len(limbs) {
+			prod := u128(limbs[j]) * 10 + carry
+			limbs[j] = u64(prod & 0xFFFF_FFFF_FFFF_FFFF)
+			carry = prod >> 64
+		}
+		if carry > 0 { append(&limbs, u64(carry)) }
+	}
+	return limbs[:], true
 }
 
 split_semi :: proc(tokens: []string) -> [dynamic][]string {
@@ -707,9 +738,13 @@ parse_table_line :: proc(p: ^Parser, toks: []string, line_no: int) -> string {
 		set_expr(p, id, base_mk_proj(p.env, nm, u32(idx), se))
 	case "#ELN":
 		if err := need_toks(toks, 3, line_no, "#ELN"); err != "" { return err }
-		n, nokk := parse_u64_tok(toks[2])
-		if !nokk { return parse_err(line_no, fmt.tprintf("bad #ELN literal '%s'", toks[2])) }
-		set_expr(p, id, base_mk_litnat(p.env, n))
+		if n, nokk := parse_u64_tok(toks[2]); nokk {
+			set_expr(p, id, base_mk_litnat(p.env, n))
+		} else {
+			limbs, dok := parse_decimal_limbs(toks[2])
+			if !dok { return parse_err(line_no, fmt.tprintf("bad #ELN literal '%s'", toks[2])) }
+			set_expr(p, id, base_mk_litnat_limbs(p.env, limbs))
+		}
 	case "#ELS":
 		if err := need_toks(toks, 2, line_no, "#ELS"); err != "" { return err }
 		hexs := ""

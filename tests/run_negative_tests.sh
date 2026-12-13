@@ -378,4 +378,18 @@ expect_reject "neg_odin_kernel_forged_ldx" "ODIN-KERNEL REJECTED" \
   "$ROOT/build/odin-kernel" "$FORGED_LDX" --check-thm=BB5Verified.ChampionProof.bb5_trans_no_ub
 rm -f "$FORGED_LDX"
 
+NO_DK_RECEIPT="$(mktemp "${TMPDIR:-/tmp}/no_dual_kernel_receipt.XXXXXX")"
+python3 -c '
+import json, sys
+with open("examples/tinyquery/stage0_receipt.json") as f:
+    d = json.load(f)
+d.pop("dual_kernel", None)
+with open(sys.argv[1], "w") as f:
+    json.dump(d, f)
+' "$NO_DK_RECEIPT"
+
+expect_reject "neg_audit_missing_dual_kernel" "dual_kernel" \
+  "$LEADIN" audit --receipts="$NO_DK_RECEIPT"
+rm -f "$NO_DK_RECEIPT"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

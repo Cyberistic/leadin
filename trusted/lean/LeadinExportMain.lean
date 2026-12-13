@@ -271,7 +271,21 @@ private def addExpr (e : Expr) (line : Nat → String) (bin : ByteArray → Byte
         lines := st.lines.push (line id) }
     pure id
 
+private def natLimbsAux (n : Nat) : List Nat :=
+  if h : n = 0 then []
+  else (n % 18446744073709551616) :: natLimbsAux (n / 18446744073709551616)
+decreasing_by
+  simp_wf
+  exact Nat.div_lt_self (Nat.pos_of_ne_zero h) (by decide)
+
+private def pushU64List (b : ByteArray) (xs : List Nat) : ByteArray :=
+  xs.foldl pushU64 b
+
 private partial def internExpr (e0 : Expr) : StateM ExportState Nat := do
+  if let .mdata _ e := e0 then
+    return ← internExpr e
+  if let some id := (← get).exprs.get? e0 then
+    return id
   match e0 with
   | .mdata _ e => internExpr e
   | .bvar i =>
@@ -327,9 +341,9 @@ private partial def internExpr (e0 : Expr) : StateM ExportState Nat := do
     if n < 18446744073709551616 then
       addExpr e0 (fun id => s!"{id} #ELN {n}") (fun buf => pushU64 (pushU8 buf 8) n)
     else
-      let half := n / 2
-      let rest := n - half
-      internExpr (.app (.app (.const `Nat.add []) (.lit (.natVal half))) (.lit (.natVal rest)))
+      let limbs := natLimbsAux n
+      addExpr e0 (fun id => s!"{id} #ELN {n}")
+        (fun buf => pushU64List (pushU16 (pushU8 buf 10) limbs.length) limbs)
   | .lit (.strVal s) =>
     let s0 ← get
     if s0.binMode then
@@ -342,16 +356,8 @@ private partial def internExpr (e0 : Expr) : StateM ExportState Nat := do
       else
         addExpr e0 (fun id => s!"{id} #ELS {hexs}") (fun buf => buf)
 
-private partial def collectConsts (e : Expr) (acc : List Name) : List Name :=
-  match e with
-  | .mdata _ e => collectConsts e acc
-  | .const n _ => n :: acc
-  | .app f a => collectConsts a (collectConsts f acc)
-  | .lam _ t b _ => collectConsts b (collectConsts t acc)
-  | .forallE _ t b _ => collectConsts b (collectConsts t acc)
-  | .letE _ t v b _ => collectConsts b (collectConsts v (collectConsts t acc))
-  | .proj _ _ a => collectConsts a acc
-  | _ => acc
+private def collectConsts (e : Expr) (acc : List Name) : List Name :=
+  e.getUsedConstants.foldl (fun xs n => n :: xs) acc
 
 private def constDeps (ci : ConstantInfo) : List Name :=
   let valDeps : List Name :=
@@ -555,6 +561,8 @@ private partial def visitConst (env : Environment) (n : Name) :
       for d in constDeps ci do
         visitConst env d
       emitConst ci
+      if ci.name == `String && env.contains `String.ofList then
+        visitConst env `String.ofList
 
 private def parseName (s : String) : Name :=
   s.splitOn "." |>.foldl Name.mkStr Name.anonymous

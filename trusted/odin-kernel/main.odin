@@ -7,6 +7,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -24,13 +25,25 @@ main :: proc() {
 		}
 	}
 	file := ""
-	check_thm := ""
+	check_thms: [dynamic]string
 	jobs := os.get_processor_core_count()
 	if jobs < 1 { jobs = 1 }
 
 	for a in args[1:] {
 		if strings.has_prefix(a, "--check-thm=") {
-			check_thm = a[len("--check-thm="):]
+			raw_list := a[len("--check-thm="):]
+			if raw_list == "" {
+				fmt.printf("ODIN-KERNEL REJECTED: --check-thm requires non-empty name(s)\n")
+				os.exit(1)
+			}
+			for part in strings.split(raw_list, ",") {
+				t := strings.trim_space(part)
+				if t == "" {
+					fmt.printf("ODIN-KERNEL REJECTED: empty theorem name in --check-thm\n")
+					os.exit(1)
+				}
+				append(&check_thms, t)
+			}
 		} else if a == "--check-thm" {
 			fmt.printf("ODIN-KERNEL REJECTED: --check-thm requires =<Name>\n")
 			os.exit(1)
@@ -68,14 +81,14 @@ main :: proc() {
 		fmt.printf("ODIN-KERNEL REJECTED: %s\n", perr)
 		os.exit(1)
 	}
-	if check_thm != "" {
-		d, ok := env_get(env, check_thm)
+	for ct in check_thms {
+		d, ok := env_get(env, ct)
 		if !ok {
-			fmt.printf("ODIN-KERNEL REJECTED: unknown theorem %s\n", check_thm)
+			fmt.printf("ODIN-KERNEL REJECTED: unknown theorem %s\n", ct)
 			os.exit(1)
 		}
 		if d.kind != .Theorem {
-			fmt.printf("ODIN-KERNEL REJECTED: %s is not a theorem\n", check_thm)
+			fmt.printf("ODIN-KERNEL REJECTED: %s is not a theorem\n", ct)
 			os.exit(1)
 		}
 	}
@@ -149,16 +162,33 @@ refl_app :: proc(env: ^Env, alpha, a: ExprId, lvl: LevelId) -> ExprId {
 register_pairnat :: proc(env: ^Env) {
 	pn := env_intern_name(env, "PairNat")
 	pmk := env_intern_name(env, "PairNat.mk")
+	prec := env_intern_name(env, "PairNat.rec")
 	ind := mk_decl_id(.Inductive, pn, base_mk_sort(env, LEVEL_ONE), EXPR_NIL)
 	ind.ctor_ids = make_name_ids([]NameId{pmk})
 	ind.is_structure = true
 	env_put_builtin(env, ind)
 	nat_c := base_mk_const(env, env.ids.nat)
+	pn_c := base_mk_const(env, pn)
 	ty := base_mk_forall(env, env_intern_name(env, "a"), nat_c,
-		base_mk_forall(env, env_intern_name(env, "b"), nat_c, base_mk_const(env, pn)))
+		base_mk_forall(env, env_intern_name(env, "b"), nat_c, pn_c))
 	cd := mk_decl_id(.Ctor, pmk, ty, EXPR_NIL)
 	cd.ind_id = pn; cd.num_fields = 2; cd.ctor_idx = 0
 	env_put_builtin(env, cd)
+
+	u := base_level_param(env, env.ids.u_param)
+	motive_ty := base_mk_forall(env, env_intern_name(env, "x"), pn_c, base_mk_sort(env, u))
+	mk_ab := base_app_spine(env, base_mk_const(env, pmk), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+	minor_ty := base_mk_forall(env, env_intern_name(env, "a"), nat_c,
+		base_mk_forall(env, env_intern_name(env, "b"), nat_c, base_mk_app(env, base_mk_bvar(env, 2), mk_ab)))
+	target_ty := base_mk_forall(env, env_intern_name(env, "t"), pn_c, base_mk_app(env, base_mk_bvar(env, 2), base_mk_bvar(env, 0)))
+	rec_ty := base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+		base_mk_forall(env, env_intern_name(env, "mk"), minor_ty, target_ty), 1)
+	rd := mk_decl_id(.Recursor, prec, rec_ty, EXPR_NIL, []NameId{env.ids.u_param})
+	rd.rec_ind_id = pn
+	rd.num_motives = 1
+	rd.num_minors = 1
+	rd.rules = slice.clone([]Rec_Rule{{ctor_id = pmk, nfields = 2, rhs = EXPR_NIL}})
+	env_put_builtin(env, rd)
 }
 
 run_self_test :: proc(start: time.Tick) -> int {
@@ -291,6 +321,63 @@ run_self_test :: proc(start: time.Tick) -> int {
 				base_mk_forall(env, env_intern_name(env, "f"), a_to_b,
 					base_mk_forall(env, env_intern_name(env, "g"), b_to_a, eq_body))))
 		st_expect_ok(&st, mk_decl(env, .Axiom, "propext", ty, EXPR_NIL))
+	}
+
+	// 10. BigNat (>= 2^64) arithmetic + ASCII #ELN parser check: 2^64 + 1 = 18446744073709551617
+	{
+		pow64 := base_mk_litnat_limbs(env, []u64{0, 1})
+		pow64_plus1 := base_mk_litnat_limbs(env, []u64{1, 1})
+		add := base_app_spine(env, base_mk_const(env, env.ids.nat_add), []ExprId{pow64, base_mk_litnat(env, 1)})
+		ty := eq_nat(env, add, pow64_plus1)
+		val := refl_app(env, nat_c, add, LEVEL_ONE)
+		st_expect_ok(&st, mk_decl(env, .Theorem, "test.bignat_add", ty, val))
+
+		ascii_exp := strings.concatenate([]string{
+			"1 #NS 0 Nat\n2 #NS 1 add\n3 #NS 0 Eq\n4 #NS 3 refl\n5 #NS 0 test\n6 #NS 5 bignat_ascii\n",
+			"1 #US 0\n1 #EC 1\n2 #EC 2\n3 #ELN 18446744073709551616\n4 #ELN 1\n5 #ELN 18446744073709551617\n",
+			"6 #EA 2 3\n7 #EA 6 4\n8 #EC 3 1\n9 #EA 8 1\n10 #EA 9 7\n11 #EA 10 5\n",
+			"12 #EC 4 1\n13 #EA 12 1\n14 #EA 13 7\n",
+			"#THM 6 11 14\n",
+		})
+		penv, perr := parse_export(transmute([]u8)ascii_exp)
+		if perr == "" {
+			_, _, _, perr = check_env(penv, 1)
+		}
+		if perr != "" {
+			st.failed += 1
+			fmt.printf("FAIL test.bignat_ascii_parse: %s\n", perr)
+		} else {
+			st.passed += 1
+			fmt.printf("PASS test.bignat_ascii_parse\n")
+		}
+	}
+
+	// 11. Structure-eta recursor reduction on abstract PairNat variable
+	{
+		pn := env_intern_name(env, "PairNat")
+		pn_c := base_mk_const(env, pn)
+		motive := base_mk_lam(env, env_intern_name(env, "_"), pn_c, nat_c)
+		minor := base_mk_lam(env, env_intern_name(env, "a"), nat_c,
+			base_mk_lam(env, env_intern_name(env, "b"), nat_c, base_mk_bvar(env, 1)))
+		lhs := base_app_spine(env, base_mk_const_name(env, "PairNat.rec", []LevelId{LEVEL_ONE}), []ExprId{motive, minor, base_mk_bvar(env, 0)})
+		rhs := base_mk_proj(env, pn, 0, base_mk_bvar(env, 0))
+		eq_body := eq_nat(env, lhs, rhs)
+		ty := base_mk_forall(env, env_intern_name(env, "p"), pn_c, eq_body)
+		val := base_mk_lam(env, env_intern_name(env, "p"), pn_c, refl_app(env, nat_c, lhs, LEVEL_ONE))
+		st_expect_ok(&st, mk_decl(env, .Theorem, "test.struct_eta_rec", ty, val))
+	}
+
+	// 12. Universe level equivalence: succ(max(succ(u), v)) == max(succ(v), succ(succ(u)))
+	{
+		v := base_level_param(env, env.ids.v_param)
+		succ_u := base_level_succ(env, u)
+		lhs_lvl := base_level_succ(env, base_level_max(env, succ_u, v))
+		rhs_lvl := base_level_max(env, base_level_succ(env, v), base_level_succ(env, succ_u))
+		eq_u := base_level_succ(env, base_level_succ(env, lhs_lvl))
+		alpha := base_mk_sort(env, base_level_succ(env, lhs_lvl))
+		ty := eq_app(env, alpha, base_mk_sort(env, lhs_lvl), base_mk_sort(env, rhs_lvl), eq_u)
+		val := refl_app(env, alpha, base_mk_sort(env, lhs_lvl), eq_u)
+		st_expect_ok(&st, mk_decl(env, .Theorem, "test.univ_succ_max", ty, val, []string{"u", "v"}))
 	}
 
 	// Verify parallel checking over positive declarations in env.order.

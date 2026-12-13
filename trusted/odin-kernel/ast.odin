@@ -371,6 +371,11 @@ Rec_Rule :: struct {
 	rhs:     ExprId,
 }
 
+BigNat_Slice :: struct {
+	off: u32,
+	len: u32,
+}
+
 Decl :: struct {
 	kind:                   Decl_Kind,
 	name_id:                NameId,
@@ -403,7 +408,7 @@ Builtin_Ids :: struct {
 	nat_beq, nat_ble, nat_decEq, nat_decLe, nat_modCore:          NameId,
 	nat_land, nat_lor, nat_xor, nat_shiftLeft, nat_shiftRight:    NameId,
 	bool_, bool_true, bool_false, bool_reflects:                  NameId,
-	str:                                                          NameId,
+	str, str_ofList, char_type, char_ofNat, list_nil, list_cons:  NameId,
 	eq, eq_refl, eq_rec:                                          NameId,
 	false_, false_rec, false_elim:                                NameId,
 	and_, and_intro, and_rec:                                     NameId,
@@ -415,18 +420,20 @@ Builtin_Ids :: struct {
 }
 
 Env :: struct {
-	names:         [dynamic]string,
-	name_map:      map[string]NameId,
-	ids:           Builtin_Ids,
-	base_levels:   [dynamic]Level_Node,
-	base_level_ht: Hash_Table_U32,
-	base_exprs:    [dynamic]Expr_Node,
-	base_expr_ht:  Hash_Table_U32,
-	base_lvl_pool: [dynamic]LevelId,
-	base_strs:     [dynamic]string,
-	decls_by_id:   [dynamic]^Decl,
-	order:         [dynamic]^Decl,
-	ver:           int,
+	names:             [dynamic]string,
+	name_map:          map[string]NameId,
+	ids:               Builtin_Ids,
+	base_levels:       [dynamic]Level_Node,
+	base_level_ht:     Hash_Table_U32,
+	base_exprs:        [dynamic]Expr_Node,
+	base_expr_ht:      Hash_Table_U32,
+	base_lvl_pool:     [dynamic]LevelId,
+	base_strs:         [dynamic]string,
+	base_bignat_limbs: [dynamic]u64,
+	base_bignats:      [dynamic]BigNat_Slice,
+	decls_by_id:       [dynamic]^Decl,
+	order:             [dynamic]^Decl,
+	ver:               int,
 }
 
 env_intern_name :: proc(env: ^Env, name: string) -> NameId {
@@ -542,6 +549,11 @@ env_init :: proc() -> ^Env {
 	b.bool_false = env_intern_name(e, "Bool.false")
 	b.bool_reflects = env_intern_name(e, "Bool.Reflects")
 	b.str = env_intern_name(e, "String")
+	b.str_ofList = env_intern_name(e, "String.ofList")
+	b.char_type = env_intern_name(e, "Char")
+	b.char_ofNat = env_intern_name(e, "Char.ofNat")
+	b.list_nil = env_intern_name(e, "List.nil")
+	b.list_cons = env_intern_name(e, "List.cons")
 	b.eq = env_intern_name(e, "Eq")
 	b.eq_refl = env_intern_name(e, "Eq.refl")
 	b.eq_rec = env_intern_name(e, "Eq.rec")
@@ -741,13 +753,26 @@ base_const_lvls :: proc(env: ^Env, n: Expr_Node) -> []LevelId {
 	return env.base_lvl_pool[int(n.b) : int(n.b + n.c)]
 }
 
-expr_node_hash :: proc(n: Expr_Node, lvls: []LevelId) -> u64 {
+base_bignat_limbs_of :: proc(env: ^Env, n: Expr_Node) -> []u64 {
+	if n.c == 0 || int(n.a) >= len(env.base_bignats) { return nil }
+	sl := env.base_bignats[n.a]
+	return env.base_bignat_limbs[int(sl.off) : int(sl.off + sl.len)]
+}
+
+expr_node_hash :: proc(n: Expr_Node, lvls: []LevelId, limbs: []u64 = nil) -> u64 {
 	h := hash_u32(u32(n.kind))
 	switch n.kind {
 	case .BVar, .FVar, .Sort, .LitStr:
 		h = hash_mix(h, u64(n.a))
-	case .LitNat, .App:
+	case .App:
 		h = hash_mix(hash_mix(h, u64(n.a)), u64(n.b))
+	case .LitNat:
+		if n.c == 0 {
+			h = hash_mix(hash_mix(h, u64(n.a)), u64(n.b))
+		} else {
+			h = hash_mix(h, 0xB16A7)
+			for lm in limbs { h = hash_mix(h, lm) }
+		}
 	case .Lam, .ForallE:
 		// Canonical alpha/binder-info-agnostic hash: only (dom, body)
 		h = hash_mix(hash_mix(h, u64(n.b)), u64(n.c))
@@ -763,13 +788,21 @@ expr_node_hash :: proc(n: Expr_Node, lvls: []LevelId) -> u64 {
 	return h
 }
 
-expr_node_match :: proc(cand: Expr_Node, cand_lvls: []LevelId, n: Expr_Node, lvls: []LevelId) -> bool {
+expr_node_match :: proc(cand: Expr_Node, cand_lvls: []LevelId, cand_limbs: []u64, n: Expr_Node, lvls: []LevelId, limbs: []u64) -> bool {
 	if cand.kind != n.kind { return false }
 	switch n.kind {
 	case .BVar, .FVar, .Sort, .LitStr:
 		return cand.a == n.a
-	case .LitNat, .App:
+	case .App:
 		return cand.a == n.a && cand.b == n.b
+	case .LitNat:
+		if cand.c != n.c { return false }
+		if n.c == 0 { return cand.a == n.a && cand.b == n.b }
+		if len(cand_limbs) != len(limbs) { return false }
+		for i in 0 ..< len(limbs) {
+			if cand_limbs[i] != limbs[i] { return false }
+		}
+		return true
 	case .Lam, .ForallE:
 		return cand.b == n.b && cand.c == n.c
 	case .LetE:
@@ -797,7 +830,8 @@ base_expr_grow_ht :: proc(env: ^Env) {
 		if slot != 0 {
 			n := env.base_exprs[slot]
 			lvls := n.kind == .Const ? base_const_lvls(env, n) : nil
-			h := expr_node_hash(n, lvls)
+			limbs := (n.kind == .LitNat && n.c != 0) ? base_bignat_limbs_of(env, n) : nil
+			h := expr_node_hash(n, lvls, limbs)
 			idx := u32(h) & env.base_expr_ht.mask
 			for env.base_expr_ht.slots[idx] != 0 { idx = (idx + 1) & env.base_expr_ht.mask }
 			env.base_expr_ht.slots[idx] = slot
@@ -807,12 +841,12 @@ base_expr_grow_ht :: proc(env: ^Env) {
 	delete(old)
 }
 
-base_expr_intern :: proc(env: ^Env, n_in: Expr_Node, lvls: []LevelId = nil) -> ExprId {
+base_expr_intern :: proc(env: ^Env, n_in: Expr_Node, lvls: []LevelId = nil, limbs: []u64 = nil) -> ExprId {
 	if env.base_expr_ht.count * 10 >= u32(len(env.base_expr_ht.slots)) * 6 {
 		base_expr_grow_ht(env)
 	}
 	n := n_in
-	h := expr_node_hash(n, lvls)
+	h := expr_node_hash(n, lvls, limbs)
 	idx := u32(h) & env.base_expr_ht.mask
 	for {
 		slot := env.base_expr_ht.slots[idx]
@@ -821,6 +855,12 @@ base_expr_intern :: proc(env: ^Env, n_in: Expr_Node, lvls: []LevelId = nil) -> E
 				n.b = u32(len(env.base_lvl_pool))
 				n.c = u32(len(lvls))
 				for lv in lvls { append(&env.base_lvl_pool, lv) }
+			} else if n.kind == .LitNat && n.c != 0 {
+				bidx := u32(len(env.base_bignats))
+				off := u32(len(env.base_bignat_limbs))
+				for lm in limbs { append(&env.base_bignat_limbs, lm) }
+				append(&env.base_bignats, BigNat_Slice{off = off, len = u32(len(limbs))})
+				n.a = bidx
 			}
 			id := ExprId(len(env.base_exprs))
 			append(&env.base_exprs, n)
@@ -830,7 +870,8 @@ base_expr_intern :: proc(env: ^Env, n_in: Expr_Node, lvls: []LevelId = nil) -> E
 		}
 		cand := env.base_exprs[slot]
 		cand_lvls := cand.kind == .Const ? base_const_lvls(env, cand) : nil
-		if expr_node_match(cand, cand_lvls, n, lvls) {
+		cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? base_bignat_limbs_of(env, cand) : nil
+		if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
 			return ExprId(slot)
 		}
 		idx = (idx + 1) & env.base_expr_ht.mask
@@ -901,6 +942,14 @@ base_mk_proj :: proc(env: ^Env, struct_id: NameId, idx: u32, s: ExprId) -> ExprI
 
 base_mk_litnat :: proc(env: ^Env, v: u64) -> ExprId {
 	return base_expr_intern(env, Expr_Node{kind = .LitNat, a = u32(v & 0xFFFF_FFFF), b = u32(v >> 32)})
+}
+
+base_mk_litnat_limbs :: proc(env: ^Env, limbs: []u64) -> ExprId {
+	n := len(limbs)
+	for n > 0 && limbs[n - 1] == 0 { n -= 1 }
+	if n == 0 { return base_mk_litnat(env, 0) }
+	if n == 1 { return base_mk_litnat(env, limbs[0]) }
+	return base_expr_intern(env, Expr_Node{kind = .LitNat, c = 1}, nil, limbs[:n])
 }
 
 base_mk_litstr :: proc(env: ^Env, s: string) -> ExprId {

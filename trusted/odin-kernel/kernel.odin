@@ -11,6 +11,7 @@ package main
 //   BVar 0 = last field, ..., then BVar(nfields) = major, etc.
 
 import "core:fmt"
+import "core:math/big"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -19,26 +20,29 @@ import "core:thread"
 KERNEL_STEP_LIMIT :: 20_000_000
 MAX_SCRATCH_EXPRS :: 512_000
 MAX_SCRATCH_FVARS :: 250_000
+MAX_BIGNAT_BITS   :: 65536
 
 Kernel :: struct {
-	env:             ^Env,
-	cached_env_ver:  int,
-	base_expr_n:     u32,
-	base_level_n:    u32,
-	base_lvl_pool_n: u32,
-	base_str_n:      u32,
+	env:              ^Env,
+	cached_env_ver:   int,
+	base_expr_n:      u32,
+	base_level_n:     u32,
+	base_lvl_pool_n:  u32,
+	base_str_n:       u32,
+	base_bignat_n:    u32,
 
-	scratch_exprs:    [dynamic]Expr_Node,
-	scratch_levels:   [dynamic]Level_Node,
-	scratch_lvl_pool: [dynamic]LevelId,
-	scratch_strs:     [dynamic]string,
-	expr_ht:          Hash_Table_U32,
-	level_ht:         Hash_Table_U32,
+	scratch_exprs:        [dynamic]Expr_Node,
+	scratch_levels:       [dynamic]Level_Node,
+	scratch_lvl_pool:     [dynamic]LevelId,
+	scratch_strs:         [dynamic]string,
+	scratch_bignat_limbs: [dynamic]u64,
+	scratch_bignats:      [dynamic]BigNat_Slice,
+	expr_ht:              Hash_Table_U32,
+	level_ht:             Hash_Table_U32,
 
 	local:            Local_Ctx,
 	steps:            int,
 	depth:            int,
-	in_proof_irrel:   bool,
 	in_struct_eta:    bool,
 
 	infer_cache:      Flat_U32_Map,
@@ -71,6 +75,8 @@ kernel_destroy :: proc(k: ^Kernel) {
 	delete(k.scratch_levels)
 	delete(k.scratch_lvl_pool)
 	delete(k.scratch_strs)
+	delete(k.scratch_bignat_limbs)
+	delete(k.scratch_bignats)
 	delete(k.expr_ht.slots)
 	delete(k.level_ht.slots)
 	delete(k.local.ty)
@@ -91,6 +97,8 @@ kernel_reset_scratch :: proc(k: ^Kernel) {
 	clear(&k.scratch_levels)
 	clear(&k.scratch_lvl_pool)
 	clear(&k.scratch_strs)
+	clear(&k.scratch_bignat_limbs)
+	clear(&k.scratch_bignats)
 	ht_u32_clear(&k.expr_ht)
 	ht_u32_clear(&k.level_ht)
 	flat_u32_clear(&k.infer_cache)
@@ -106,6 +114,7 @@ kernel_sync_env :: proc(k: ^Kernel) {
 	k.base_level_n = u32(len(k.env.base_levels))
 	k.base_lvl_pool_n = u32(len(k.env.base_lvl_pool))
 	k.base_str_n = u32(len(k.env.base_strs))
+	k.base_bignat_n = u32(len(k.env.base_bignats))
 	kernel_reset_scratch(k)
 }
 
@@ -166,6 +175,28 @@ litstr_get :: #force_inline proc(k: ^Kernel, idx: u32) -> string {
 		return k.env.base_strs[idx]
 	}
 	return k.scratch_strs[idx - k.base_str_n]
+}
+
+bignat_limbs_slice :: #force_inline proc(k: ^Kernel, n: Expr_Node) -> []u64 {
+	if n.c == 0 { return nil }
+	if n.a < k.base_bignat_n {
+		sl := k.env.base_bignats[n.a]
+		return k.env.base_bignat_limbs[int(sl.off) : int(sl.off + sl.len)]
+	}
+	sidx := n.a - k.base_bignat_n
+	if int(sidx) < len(k.scratch_bignats) {
+		sl := k.scratch_bignats[sidx]
+		return k.scratch_bignat_limbs[int(sl.off) : int(sl.off + sl.len)]
+	}
+	return nil
+}
+
+copy_bignat_limbs :: proc(k: ^Kernel, n: Expr_Node, buf: []u64) -> []u64 {
+	src := bignat_limbs_slice(k, n)
+	if len(src) == 0 { return nil }
+	dst := len(src) <= len(buf) ? buf[:len(src)] : make([]u64, len(src), context.temp_allocator)
+	copy(dst, src)
+	return dst
 }
 
 // ---------- Debug rendering (used only on error paths) ----------
@@ -243,8 +274,20 @@ expr_write :: proc(k: ^Kernel, id: ExprId, buf: ^strings.Builder, depth: int) {
 		expr_write(k, ExprId(e.c), buf, depth + 1)
 		strings.write_string(buf, ")")
 	case .LitNat:
-		v := u64(e.a) | (u64(e.b) << 32)
-		fmt.sbprintf(buf, "%d", v)
+		if e.c == 0 {
+			v := u64(e.a) | (u64(e.b) << 32)
+			fmt.sbprintf(buf, "%d", v)
+		} else {
+			limbs := bignat_limbs_slice(k, e)
+			strings.write_string(buf, "0x")
+			for i := len(limbs) - 1; i >= 0; i -= 1 {
+				if i == len(limbs) - 1 {
+					fmt.sbprintf(buf, "%x", limbs[i])
+				} else {
+					fmt.sbprintf(buf, "%016x", limbs[i])
+				}
+			}
+		}
 	case .LitStr:
 		fmt.sbprintf(buf, "\"%s\"", litstr_get(k, e.a))
 	}
@@ -330,6 +373,9 @@ k_level_intern_raw :: proc(k: ^Kernel, n: Level_Node) -> LevelId {
 
 k_level_succ :: proc(k: ^Kernel, a: LevelId) -> LevelId {
 	na := level_get(k, a)
+	if na.kind == .Max {
+		return k_level_max(k, k_level_succ(k, LevelId(na.a)), k_level_succ(k, LevelId(na.b)))
+	}
 	return k_level_intern_raw(k, Level_Node{kind = .Succ, has_param = na.has_param, a = u32(a)})
 }
 
@@ -420,6 +466,17 @@ k_level_imax :: proc(k: ^Kernel, a, b_: LevelId) -> LevelId {
 	return k_level_intern_raw(k, Level_Node{kind = .IMax, has_param = na.has_param || nb.has_param, a = u32(a), b = u32(b_)})
 }
 
+level_norm :: proc(k: ^Kernel, l: LevelId) -> LevelId {
+	n := level_get(k, l)
+	switch n.kind {
+	case .Zero, .Param: return l
+	case .Succ: return k_level_succ(k, level_norm(k, LevelId(n.a)))
+	case .Max: return k_level_max(k, level_norm(k, LevelId(n.a)), level_norm(k, LevelId(n.b)))
+	case .IMax: return k_level_imax(k, level_norm(k, LevelId(n.a)), level_norm(k, LevelId(n.b)))
+	}
+	return l
+}
+
 level_leq :: proc(k: ^Kernel, a, b_: LevelId) -> bool {
 	if a == b_ || a == LEVEL_ZERO { return true }
 	na := level_get(k, a)
@@ -440,7 +497,10 @@ level_leq :: proc(k: ^Kernel, a, b_: LevelId) -> bool {
 }
 
 level_equiv :: #force_inline proc(k: ^Kernel, a, b_: LevelId) -> bool {
-	return a == b_ || (level_leq(k, a, b_) && level_leq(k, b_, a))
+	if a == b_ { return true }
+	na := level_norm(k, a)
+	nb := level_norm(k, b_)
+	return na == nb || (level_leq(k, na, nb) && level_leq(k, nb, na))
 }
 
 k_level_subst_params :: proc(k: ^Kernel, l: LevelId, params: []NameId, lvls: []LevelId) -> LevelId {
@@ -487,7 +547,8 @@ k_expr_grow_ht :: proc(k: ^Kernel) {
 		if slot != 0 {
 			n := expr_get(k, ExprId(slot))
 			lvls := n.kind == .Const ? const_lvls_slice(k, n) : nil
-			h := expr_node_hash(n, lvls)
+			limbs := (n.kind == .LitNat && n.c != 0) ? bignat_limbs_slice(k, n) : nil
+			h := expr_node_hash(n, lvls, limbs)
 			idx := u32(h) & k.expr_ht.mask
 			for k.expr_ht.slots[idx] != 0 { idx = (idx + 1) & k.expr_ht.mask }
 			k.expr_ht.slots[idx] = slot
@@ -497,7 +558,7 @@ k_expr_grow_ht :: proc(k: ^Kernel) {
 	delete(old)
 }
 
-k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil) -> ExprId {
+k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil, limbs: []u64 = nil) -> ExprId {
 	n := n_in
 	all_base := true
 	switch n.kind {
@@ -520,7 +581,7 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil) -> Exp
 		all_base = n.c < k.base_expr_n
 	}
 
-	h := expr_node_hash(n, lvls)
+	h := expr_node_hash(n, lvls, limbs)
 	if all_base && len(k.env.base_expr_ht.slots) > 0 {
 		bidx := u32(h) & k.env.base_expr_ht.mask
 		for {
@@ -528,7 +589,8 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil) -> Exp
 			if slot == 0 { break }
 			cand := k.env.base_exprs[slot]
 			cand_lvls := cand.kind == .Const ? base_const_lvls(k.env, cand) : nil
-			if expr_node_match(cand, cand_lvls, n, lvls) {
+			cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? base_bignat_limbs_of(k.env, cand) : nil
+			if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
 				return ExprId(slot)
 			}
 			bidx = (bidx + 1) & k.env.base_expr_ht.mask
@@ -546,6 +608,12 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil) -> Exp
 				n.b = k.base_lvl_pool_n + u32(len(k.scratch_lvl_pool))
 				n.c = u32(len(lvls))
 				for lv in lvls { append(&k.scratch_lvl_pool, lv) }
+			} else if n.kind == .LitNat && n.c != 0 {
+				bidx := k.base_bignat_n + u32(len(k.scratch_bignats))
+				off := u32(len(k.scratch_bignat_limbs))
+				for lm in limbs { append(&k.scratch_bignat_limbs, lm) }
+				append(&k.scratch_bignats, BigNat_Slice{off = off, len = u32(len(limbs))})
+				n.a = bidx
 			}
 			id := ExprId(k.base_expr_n + u32(len(k.scratch_exprs)))
 			append(&k.scratch_exprs, n)
@@ -555,7 +623,8 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil) -> Exp
 		}
 		cand := expr_get(k, ExprId(slot))
 		cand_lvls := cand.kind == .Const ? const_lvls_slice(k, cand) : nil
-		if expr_node_match(cand, cand_lvls, n, lvls) {
+		cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? bignat_limbs_slice(k, cand) : nil
+		if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
 			return ExprId(slot)
 		}
 		idx = (idx + 1) & k.expr_ht.mask
@@ -626,10 +695,43 @@ k_mk_litnat :: #force_inline proc(k: ^Kernel, v: u64) -> ExprId {
 	return k_expr_intern(k, Expr_Node{kind = .LitNat, a = u32(v & 0xFFFF_FFFF), b = u32(v >> 32)})
 }
 
+k_mk_litnat_limbs :: proc(k: ^Kernel, limbs: []u64) -> ExprId {
+	n := len(limbs)
+	for n > 0 && limbs[n - 1] == 0 { n -= 1 }
+	if n == 0 { return k_mk_litnat(k, 0) }
+	if n == 1 { return k_mk_litnat(k, limbs[0]) }
+	return k_expr_intern(k, Expr_Node{kind = .LitNat, c = 1}, nil, limbs[:n])
+}
+
 k_app_spine :: proc(k: ^Kernel, head: ExprId, args: []ExprId) -> ExprId {
 	out := head
 	for a in args { out = k_mk_app(k, out, a) }
 	return out
+}
+
+k_litstr_to_expr :: proc(k: ^Kernel, s: string) -> (ExprId, bool) {
+	ids := &k.env.ids
+	if _, ok := env_get_id(k.env, ids.str_ofList); !ok { return EXPR_NIL, false }
+	if _, ok := env_get_id(k.env, ids.char_type); !ok { return EXPR_NIL, false }
+	if _, ok := env_get_id(k.env, ids.char_ofNat); !ok { return EXPR_NIL, false }
+	if _, ok := env_get_id(k.env, ids.list_nil); !ok { return EXPR_NIL, false }
+	if _, ok := env_get_id(k.env, ids.list_cons); !ok { return EXPR_NIL, false }
+
+	char_ty := k_mk_const(k, ids.char_type)
+	char_ofnat := k_mk_const(k, ids.char_ofNat)
+	list_cons := k_mk_const(k, ids.list_cons, []LevelId{LEVEL_ONE})
+	cur := k_mk_app(k, k_mk_const(k, ids.list_nil, []LevelId{LEVEL_ONE}), char_ty)
+
+	runes: [dynamic]rune
+	runes.allocator = context.temp_allocator
+	for r in s {
+		append(&runes, r)
+	}
+	for i := len(runes) - 1; i >= 0; i -= 1 {
+		ch := k_mk_app(k, char_ofnat, k_mk_litnat(k, u64(u32(runes[i]))))
+		cur = k_app_spine(k, list_cons, []ExprId{char_ty, ch, cur})
+	}
+	return k_mk_app(k, k_mk_const(k, ids.str_ofList), cur), true
 }
 
 // Stack-buffered spine collector (zero heap alloc for <= 64 args).
@@ -979,86 +1081,339 @@ is_nat_binop_id :: #force_inline proc(ids: ^Builtin_Ids, cid: NameId) -> bool {
 		cid == ids.nat_shiftLeft || cid == ids.nat_shiftRight
 }
 
-eval_nat_binop :: proc(k: ^Kernel, cid: NameId, args: []ExprId) -> (u128, bool) {
-	if len(args) != 2 { return 0, false }
-	na, oka := expr_to_nat(k, args[0])
-	nb, okb := expr_to_nat(k, args[1])
-	if !oka || !okb { return 0, false }
-	ids := &k.env.ids
-	switch cid {
-	case ids.nat_add:
-		if na > max(u128) - nb { return 0, false }
-		return na + nb, true
-	case ids.nat_mul:
-		if nb != 0 && na > max(u128) / nb { return 0, false }
-		return na * nb, true
-	case ids.nat_sub:
-		return na >= nb ? na - nb : 0, true
-	case ids.nat_div:
-		if nb == 0 { return 0, true }
-		return na / nb, true
-	case ids.nat_mod:
-		if nb == 0 { return na, true }
-		return na % nb, true
-	case ids.nat_pow:
-		if na == 0 { return nb == 0 ? 1 : 0, true }
-		if na == 1 { return 1, true }
-		res: u128 = 1
-		i: u128 = 0
-		for i < nb {
-			if res > max(u128) / na { return 0, false }
-			res *= na
-			i += 1
-		}
-		return res, true
-	case ids.nat_land:
-		return na & nb, true
-	case ids.nat_lor:
-		return na | nb, true
-	case ids.nat_xor:
-		return na ~ nb, true
-	case ids.nat_shiftLeft:
-		if na == 0 { return 0, true }
-		if nb >= 128 { return 0, false }
-		mult := u128(1) << u128(nb)
-		if na > max(u128) / mult { return 0, false }
-		return na * mult, true
-	case ids.nat_shiftRight:
-		if nb >= 128 { return 0, true }
-		return na / (u128(1) << u128(nb)), true
-	}
-	return 0, false
+Nat_Val :: struct {
+	is_big: bool,
+	small:  u64,
+	limbs:  []u64,
 }
 
-expr_to_nat :: proc(k: ^Kernel, e: ExprId) -> (u128, bool) {
-	if e == EXPR_NIL { return 0, false }
+nat_val_from_limbs_trim :: proc(limbs: []u64) -> Nat_Val {
+	n := len(limbs)
+	for n > 0 && limbs[n - 1] == 0 { n -= 1 }
+	if n == 0 { return Nat_Val{} }
+	if n == 1 { return Nat_Val{small = limbs[0]} }
+	out := make([]u64, n, context.temp_allocator)
+	copy(out, limbs[:n])
+	return Nat_Val{is_big = true, limbs = out}
+}
+
+nat_val_from_expr_node :: proc(k: ^Kernel, n: Expr_Node) -> Nat_Val {
+	if n.c == 0 {
+		return Nat_Val{small = u64(n.a) | (u64(n.b) << 32)}
+	}
+	return nat_val_from_limbs_trim(bignat_limbs_slice(k, n))
+}
+
+k_mk_nat_val :: #force_inline proc(k: ^Kernel, v: Nat_Val) -> ExprId {
+	if !v.is_big { return k_mk_litnat(k, v.small) }
+	return k_mk_litnat_limbs(k, v.limbs)
+}
+
+nat_val_is_zero :: #force_inline proc(v: Nat_Val) -> bool {
+	return !v.is_big && v.small == 0
+}
+
+nat_val_eq :: proc(a, b: Nat_Val) -> bool {
+	if a.is_big != b.is_big { return false }
+	if !a.is_big { return a.small == b.small }
+	if len(a.limbs) != len(b.limbs) { return false }
+	for i in 0 ..< len(a.limbs) {
+		if a.limbs[i] != b.limbs[i] { return false }
+	}
+	return true
+}
+
+nat_val_cmp :: proc(a, b: Nat_Val) -> int {
+	if !a.is_big && !b.is_big {
+		if a.small < b.small { return -1 }
+		if a.small > b.small { return 1 }
+		return 0
+	}
+	if !a.is_big { return -1 }
+	if !b.is_big { return 1 }
+	if len(a.limbs) != len(b.limbs) {
+		return len(a.limbs) < len(b.limbs) ? -1 : 1
+	}
+	for i := len(a.limbs) - 1; i >= 0; i -= 1 {
+		if a.limbs[i] != b.limbs[i] {
+			return a.limbs[i] < b.limbs[i] ? -1 : 1
+		}
+	}
+	return 0
+}
+
+nat_val_bitlen :: proc(v: Nat_Val) -> int {
+	top: u64
+	base_bits := 0
+	if !v.is_big {
+		top = v.small
+	} else {
+		n := len(v.limbs)
+		if n == 0 { return 0 }
+		top = v.limbs[n - 1]
+		base_bits = (n - 1) * 64
+	}
+	b := 0
+	for top != 0 {
+		b += 1
+		top >>= 1
+	}
+	return base_bits + b
+}
+
+nat_val_add_one :: proc(v: Nat_Val) -> (Nat_Val, bool) {
+	if !v.is_big {
+		if v.small < max(u64) { return Nat_Val{small = v.small + 1}, true }
+		out := make([]u64, 2, context.temp_allocator)
+		out[0] = 0
+		out[1] = 1
+		return Nat_Val{is_big = true, limbs = out}, true
+	}
+	out := make([]u64, len(v.limbs), context.temp_allocator)
+	copy(out, v.limbs)
+	for i in 0 ..< len(out) {
+		out[i] += 1
+		if out[i] != 0 { return Nat_Val{is_big = true, limbs = out}, true }
+	}
+	if len(v.limbs) * 64 >= MAX_BIGNAT_BITS { return {}, false }
+	out2 := make([]u64, len(v.limbs) + 1, context.temp_allocator)
+	out2[len(v.limbs)] = 1
+	return Nat_Val{is_big = true, limbs = out2}, true
+}
+
+nat_val_sub_one :: proc(v: Nat_Val) -> Nat_Val {
+	if !v.is_big {
+		return Nat_Val{small = v.small > 0 ? v.small - 1 : 0}
+	}
+	out := make([]u64, len(v.limbs), context.temp_allocator)
+	copy(out, v.limbs)
+	for i in 0 ..< len(out) {
+		if out[i] != 0 {
+			out[i] -= 1
+			break
+		}
+		out[i] = max(u64)
+	}
+	return nat_val_from_limbs_trim(out)
+}
+
+nat_val_limbs :: #force_inline proc(v: Nat_Val, single_buf: ^[1]u64) -> []u64 {
+	if !v.is_big {
+		if v.small == 0 { return nil }
+		single_buf[0] = v.small
+		return single_buf[:]
+	}
+	return v.limbs
+}
+
+nat_val_bitop :: proc(a, b: Nat_Val, op: int) -> Nat_Val {
+	if !a.is_big && !b.is_big {
+		switch op {
+		case 0: return Nat_Val{small = a.small & b.small}
+		case 1: return Nat_Val{small = a.small | b.small}
+		case 2: return Nat_Val{small = a.small ~ b.small}
+		}
+	}
+	sa, sb: [1]u64
+	la := nat_val_limbs(a, &sa)
+	lb := nat_val_limbs(b, &sb)
+	n := op == 0 ? min(len(la), len(lb)) : max(len(la), len(lb))
+	if n == 0 { return Nat_Val{} }
+	out := make([]u64, n, context.temp_allocator)
+	for i in 0 ..< n {
+		va := i < len(la) ? la[i] : 0
+		vb := i < len(lb) ? lb[i] : 0
+		switch op {
+		case 0: out[i] = va & vb
+		case 1: out[i] = va | vb
+		case 2: out[i] = va ~ vb
+		}
+	}
+	return nat_val_from_limbs_trim(out)
+}
+
+nat_val_shr :: proc(a, b: Nat_Val) -> Nat_Val {
+	if nat_val_is_zero(a) || b.is_big { return Nat_Val{} }
+	if !a.is_big {
+		if b.small >= 64 { return Nat_Val{} }
+		return Nat_Val{small = a.small >> uint(b.small)}
+	}
+	total_bits := u64(len(a.limbs)) * 64
+	if b.small >= total_bits { return Nat_Val{} }
+	wshift := int(b.small / 64)
+	bshift := uint(b.small % 64)
+	n := len(a.limbs) - wshift
+	out := make([]u64, n, context.temp_allocator)
+	for i in 0 ..< n {
+		lo := a.limbs[i + wshift] >> bshift
+		hi: u64 = 0
+		if bshift != 0 && i + wshift + 1 < len(a.limbs) {
+			hi = a.limbs[i + wshift + 1] << (64 - bshift)
+		}
+		out[i] = lo | hi
+	}
+	return nat_val_from_limbs_trim(out)
+}
+
+nat_val_to_big :: proc(v: Nat_Val, x: ^big.Int) -> bool {
+	if !v.is_big {
+		return big.int_set_from_integer(x, v.small, false) == nil
+	}
+	buf := make([]u8, len(v.limbs) * 8, context.temp_allocator)
+	for l, li in v.limbs {
+		base := li * 8
+		for bi in 0 ..< 8 {
+			buf[base + bi] = u8(l >> uint(bi * 8))
+		}
+	}
+	return big.int_from_bytes_little(x, buf, false) == nil
+}
+
+big_to_nat_val :: proc(x: ^big.Int) -> (Nat_Val, bool) {
+	sz, serr := big.int_to_bytes_size(x, false)
+	if serr != nil { return {}, false }
+	if sz == 0 { return Nat_Val{}, true }
+	if sz * 8 > MAX_BIGNAT_BITS { return {}, false }
+	nlimbs := (sz + 7) / 8
+	buf := make([]u8, nlimbs * 8, context.temp_allocator)
+	if big.int_to_bytes_little(x, buf[:sz], false) != nil { return {}, false }
+	limbs := make([]u64, nlimbs, context.temp_allocator)
+	for i in 0 ..< nlimbs {
+		v: u64 = 0
+		base := i * 8
+		for bi in 0 ..< 8 {
+			v |= u64(buf[base + bi]) << uint(bi * 8)
+		}
+		limbs[i] = v
+	}
+	return nat_val_from_limbs_trim(limbs), true
+}
+
+nat_val_from_u128 :: proc(x: u128) -> Nat_Val {
+	if x <= u128(max(u64)) { return Nat_Val{small = u64(x)} }
+	out := make([]u64, 2, context.temp_allocator)
+	out[0] = u64(x)
+	out[1] = u64(x >> 64)
+	return Nat_Val{is_big = true, limbs = out}
+}
+
+eval_nat_binop_vals :: proc(ids: ^Builtin_Ids, cid: NameId, na, nb: Nat_Val) -> (Nat_Val, bool) {
+	switch cid {
+	case ids.nat_land:
+		return nat_val_bitop(na, nb, 0), true
+	case ids.nat_lor:
+		return nat_val_bitop(na, nb, 1), true
+	case ids.nat_xor:
+		return nat_val_bitop(na, nb, 2), true
+	case ids.nat_shiftRight:
+		return nat_val_shr(na, nb), true
+	}
+
+	if !na.is_big && !nb.is_big {
+		switch cid {
+		case ids.nat_add:
+			return nat_val_from_u128(u128(na.small) + u128(nb.small)), true
+		case ids.nat_mul:
+			return nat_val_from_u128(u128(na.small) * u128(nb.small)), true
+		case ids.nat_sub:
+			return Nat_Val{small = na.small >= nb.small ? na.small - nb.small : 0}, true
+		case ids.nat_div:
+			return Nat_Val{small = nb.small == 0 ? 0 : na.small / nb.small}, true
+		case ids.nat_mod:
+			return Nat_Val{small = nb.small == 0 ? na.small : na.small % nb.small}, true
+		case ids.nat_shiftLeft:
+			if na.small == 0 { return Nat_Val{}, true }
+			if nb.small < 64 && (na.small << uint(nb.small)) >> uint(nb.small) == na.small {
+				return Nat_Val{small = na.small << uint(nb.small)}, true
+			}
+		}
+	}
+
+	switch cid {
+	case ids.nat_sub:
+		if nat_val_cmp(na, nb) <= 0 { return Nat_Val{}, true }
+	case ids.nat_div:
+		if nat_val_is_zero(nb) { return Nat_Val{}, true }
+	case ids.nat_mod:
+		if nat_val_is_zero(nb) { return na, true }
+		if nat_val_cmp(na, nb) < 0 { return na, true }
+	case ids.nat_shiftLeft:
+		if nat_val_is_zero(na) { return Nat_Val{}, true }
+		if nat_val_is_zero(nb) { return na, true }
+		if nb.is_big { return {}, false }
+		if u64(nat_val_bitlen(na)) + nb.small > u64(MAX_BIGNAT_BITS) { return {}, false }
+	case ids.nat_pow:
+		if nat_val_is_zero(nb) { return Nat_Val{small = 1}, true }
+		if !na.is_big && na.small <= 1 { return na, true }
+		if nb.is_big { return {}, false }
+		bl := nat_val_bitlen(na)
+		if u64(bl - 1) * nb.small >= u64(MAX_BIGNAT_BITS) { return {}, false }
+	}
+
+	ba, bb, br: big.Int
+	defer big.destroy(&ba, &bb, &br)
+	if !nat_val_to_big(na, &ba) || !nat_val_to_big(nb, &bb) { return {}, false }
+
+	berr: big.Error
+	switch cid {
+	case ids.nat_add:
+		berr = big.int_add(&br, &ba, &bb)
+	case ids.nat_mul:
+		berr = big.int_mul(&br, &ba, &bb)
+	case ids.nat_sub:
+		berr = big.int_sub(&br, &ba, &bb)
+	case ids.nat_div:
+		berr = big.int_div(&br, &ba, &bb)
+	case ids.nat_mod:
+		berr = big.int_mod(&br, &ba, &bb)
+	case ids.nat_pow:
+		berr = big.int_pow(&br, &ba, int(nb.small))
+	case ids.nat_shiftLeft:
+		berr = big.int_shl(&br, &ba, int(nb.small))
+	case:
+		return {}, false
+	}
+	if berr != nil { return {}, false }
+	return big_to_nat_val(&br)
+}
+
+eval_nat_binop_expr :: proc(k: ^Kernel, cid: NameId, args: []ExprId) -> (Nat_Val, bool) {
+	if len(args) != 2 { return {}, false }
+	na, oka := expr_to_nat_val(k, args[0])
+	nb, okb := expr_to_nat_val(k, args[1])
+	if !oka || !okb { return {}, false }
+	return eval_nat_binop_vals(&k.env.ids, cid, na, nb)
+}
+
+expr_to_nat_val :: proc(k: ^Kernel, e: ExprId) -> (Nat_Val, bool) {
+	if e == EXPR_NIL { return {}, false }
 	ids := &k.env.ids
 	{
 		buf: [16]ExprId
 		head, args := collect_spine(k, e, buf[:])
 		hn := expr_get(k, head)
 		if hn.kind == .Const && is_nat_binop_id(ids, NameId(hn.a)) {
-			if v, ok := eval_nat_binop(k, NameId(hn.a), args); ok { return v, true }
+			if v, ok := eval_nat_binop_expr(k, NameId(hn.a), args); ok { return v, true }
 		}
 	}
 	nf, err := whnf(k, e)
-	if err != "" { return 0, false }
+	if err != "" { return {}, false }
 	{
 		buf: [16]ExprId
 		head, args := collect_spine(k, nf, buf[:])
 		hn := expr_get(k, head)
 		if hn.kind == .Const && is_nat_binop_id(ids, NameId(hn.a)) {
-			if v, ok := eval_nat_binop(k, NameId(hn.a), args); ok { return v, true }
+			if v, ok := eval_nat_binop_expr(k, NameId(hn.a), args); ok { return v, true }
 		}
 	}
-	return nat_of_nf(k, nf, 0)
+	return nat_of_nf_val(k, nf, 0)
 }
 
-nat_of_nf :: proc(k: ^Kernel, e: ExprId, depth: int) -> (u128, bool) {
-	if e == EXPR_NIL || depth > 10000 { return 0, false }
+nat_of_nf_val :: proc(k: ^Kernel, e: ExprId, depth: int) -> (Nat_Val, bool) {
+	if e == EXPR_NIL || depth > 10000 { return {}, false }
 	n := expr_get(k, e)
 	if n.kind == .LitNat {
-		return u128(u64(n.a) | (u64(n.b) << 32)), true
+		return nat_val_from_expr_node(k, n), true
 	}
 	buf: [8]ExprId
 	head, args := collect_spine(k, e, buf[:])
@@ -1066,38 +1421,48 @@ nat_of_nf :: proc(k: ^Kernel, e: ExprId, depth: int) -> (u128, bool) {
 	if hn.kind == .Const {
 		cid := NameId(hn.a)
 		if cid == k.env.ids.nat_zero && len(args) == 0 {
-			return 0, true
+			return Nat_Val{}, true
 		}
 		if cid == k.env.ids.nat_succ && len(args) == 1 {
-			sub, ok := nat_of_nf(k, args[0], depth + 1)
+			sub, ok := nat_of_nf_val(k, args[0], depth + 1)
 			if ok {
-				if sub == max(u128) { return 0, false }
-				return sub + 1, true
+				return nat_val_add_one(sub)
 			}
 		}
 	}
-	return 0, false
+	return {}, false
 }
 
 bool_const :: #force_inline proc(k: ^Kernel, b: bool) -> ExprId {
 	return k_mk_const(k, b ? k.env.ids.bool_true : k.env.ids.bool_false)
 }
 
-// O(1) constructor view: LitNat(0) -> Nat.zero, LitNat(n>0) -> Nat.succ [LitNat(n-1)].
-whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprId) -> (ctor_id: NameId, fields: []ExprId, ok: bool, err: string) {
+// Constructor view: LitNat(0) -> Nat.zero, LitNat(n>0) -> Nat.succ [LitNat(n-1)], LitStr -> String.ofList [...].
+whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprId, allow_large_lit := false) -> (ctor_id: NameId, fields: []ExprId, ok: bool, err: string) {
 	nf, werr := whnf_no_delta(k, e)
 	if werr != "" { return NAME_ANON, nil, false, werr }
 
-	match_nf :: proc(k: ^Kernel, term: ExprId, ind_id: NameId, field_buf: []ExprId) -> (NameId, []ExprId, bool) {
+	match_nf :: proc(k: ^Kernel, term: ExprId, ind_id: NameId, field_buf: []ExprId, allow_large_lit: bool) -> (NameId, []ExprId, bool) {
 		tn := expr_get(k, term)
 		if tn.kind == .LitNat && ind_id == k.env.ids.nat {
-			v := u64(tn.a) | (u64(tn.b) << 32)
-			if v > 100000 { return NAME_ANON, nil, false }
-			if v == 0 {
+			nv := nat_val_from_expr_node(k, tn)
+			if !allow_large_lit && (nv.is_big || nv.small > 64) {
+				return NAME_ANON, nil, false
+			}
+			if nat_val_is_zero(nv) {
 				return k.env.ids.nat_zero, nil, true
 			}
-			field_buf[0] = k_mk_litnat(k, v - 1)
+			field_buf[0] = k_mk_nat_val(k, nat_val_sub_one(nv))
 			return k.env.ids.nat_succ, field_buf[:1], true
+		}
+		if tn.kind == .LitStr && ind_id == k.env.ids.str {
+			if sexpr, sok := k_litstr_to_expr(k, litstr_get(k, tn.a)); sok {
+				sw, serr := whnf(k, sexpr)
+				if serr == "" {
+					return match_nf(k, sw, ind_id, field_buf, allow_large_lit)
+				}
+			}
+			return NAME_ANON, nil, false
 		}
 		sbuf: [64]ExprId
 		head, args := collect_spine(k, term, sbuf[:])
@@ -1119,13 +1484,13 @@ whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprI
 		return NAME_ANON, nil, false
 	}
 
-	if cid, fs, matched := match_nf(k, nf, ind_id, field_buf); matched {
+	if cid, fs, matched := match_nf(k, nf, ind_id, field_buf, allow_large_lit); matched {
 		return cid, fs, true, ""
 	}
 	nf2, werr2 := whnf(k, e)
 	if werr2 != "" { return NAME_ANON, nil, false, "" }
 	if nf2 != nf {
-		if cid, fs, matched := match_nf(k, nf2, ind_id, field_buf); matched {
+		if cid, fs, matched := match_nf(k, nf2, ind_id, field_buf, allow_large_lit); matched {
 			return cid, fs, true, ""
 		}
 	}
@@ -1141,15 +1506,17 @@ is_ctor_of :: proc(k: ^Kernel, e: ExprId, ind_id: NameId) -> bool {
 special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, args: []ExprId) -> (result: ExprId, handled: bool, err: string) {
 	ids := &k.env.ids
 	if head_id == ids.nat_succ && len(args) == 1 {
-		if n, okk := expr_to_nat(k, args[0]); okk && n < u128(max(u64)) {
-			return k_mk_litnat(k, u64(n + 1)), true, ""
+		if n, okk := expr_to_nat_val(k, args[0]); okk {
+			if n1, ok1 := nat_val_add_one(n); ok1 {
+				return k_mk_nat_val(k, n1), true, ""
+			}
 		}
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_add || head_id == ids.nat_mul || head_id == ids.nat_sub {
 		if len(args) == 2 {
-			na, oka := expr_to_nat(k, args[0])
-			nb, okb := expr_to_nat(k, args[1])
+			na, oka := expr_to_nat_val(k, args[0])
+			nb, okb := expr_to_nat_val(k, args[1])
 			if !oka || !okb {
 				fbuf: [4]ExprId
 				cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
@@ -1173,26 +1540,17 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 				}
 			}
 			if oka && okb {
-				v: u128
-				if head_id == ids.nat_add {
-					if na > max(u128) - nb { return EXPR_NIL, false, "" }
-					v = na + nb
-				} else if head_id == ids.nat_mul {
-					if nb != 0 && na > max(u128) / nb { return EXPR_NIL, false, "" }
-					v = na * nb
-				} else {
-					v = na >= nb ? na - nb : 0
+				if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
+					return k_mk_nat_val(k, v), true, ""
 				}
-				if v > u128(max(u64)) { return EXPR_NIL, false, "" }
-				return k_mk_litnat(k, u64(v)), true, ""
 			}
 		}
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_beq && len(args) == 2 {
-		na, oka := expr_to_nat(k, args[0])
-		nb, okb := expr_to_nat(k, args[1])
-		if oka && okb { return bool_const(k, na == nb), true, "" }
+		na, oka := expr_to_nat_val(k, args[0])
+		nb, okb := expr_to_nat_val(k, args[1])
+		if oka && okb { return bool_const(k, nat_val_eq(na, nb)), true, "" }
 		fbuf1: [4]ExprId
 		fbuf2: [4]ExprId
 		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf1[:])
@@ -1207,9 +1565,9 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_ble && len(args) == 2 {
-		na, oka := expr_to_nat(k, args[0])
-		nb, okb := expr_to_nat(k, args[1])
-		if oka && okb { return bool_const(k, na <= nb), true, "" }
+		na, oka := expr_to_nat_val(k, args[0])
+		nb, okb := expr_to_nat_val(k, args[1])
+		if oka && okb { return bool_const(k, nat_val_cmp(na, nb) <= 0), true, "" }
 		fbuf1: [4]ExprId
 		fbuf2: [4]ExprId
 		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf1[:])
@@ -1224,19 +1582,14 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_div && len(args) == 2 {
-		if v, okv := eval_nat_binop(k, head_id, args); okv {
-			if v > u128(max(u64)) { return EXPR_NIL, false, "" }
-			return k_mk_litnat(k, u64(v)), true, ""
+		if v, okv := eval_nat_binop_expr(k, head_id, args); okv {
+			return k_mk_nat_val(k, v), true, ""
 		}
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_mod && len(args) == 2 {
-		na, oka := expr_to_nat(k, args[0])
-		nb, okb := expr_to_nat(k, args[1])
-		if oka && okb {
-			v := nb == 0 ? na : na % nb
-			if v > u128(max(u64)) { return EXPR_NIL, false, "" }
-			return k_mk_litnat(k, u64(v)), true, ""
+		if v, okv := eval_nat_binop_expr(k, head_id, args); okv {
+			return k_mk_nat_val(k, v), true, ""
 		}
 		fbuf: [4]ExprId
 		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf[:])
@@ -1251,8 +1604,8 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_pow && len(args) == 2 {
-		_, oka := expr_to_nat(k, args[0])
-		_, okb := expr_to_nat(k, args[1])
+		na, oka := expr_to_nat_val(k, args[0])
+		nb, okb := expr_to_nat_val(k, args[1])
 		if !oka || !okb {
 			fbuf: [4]ExprId
 			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
@@ -1264,22 +1617,21 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 			}
 		}
 		if oka && okb {
-			v, okv := eval_nat_binop(k, head_id, args)
-			if !okv || v > u128(max(u64)) { return EXPR_NIL, false, "" }
-			return k_mk_litnat(k, u64(v)), true, ""
+			if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
+				return k_mk_nat_val(k, v), true, ""
+			}
 		}
 		return EXPR_NIL, false, ""
 	}
 	if (head_id == ids.nat_land || head_id == ids.nat_lor || head_id == ids.nat_xor) && len(args) == 2 {
-		if v, okv := eval_nat_binop(k, head_id, args); okv {
-			if v > u128(max(u64)) { return EXPR_NIL, false, "" }
-			return k_mk_litnat(k, u64(v)), true, ""
+		if v, okv := eval_nat_binop_expr(k, head_id, args); okv {
+			return k_mk_nat_val(k, v), true, ""
 		}
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_shiftLeft && len(args) == 2 {
-		_, oka := expr_to_nat(k, args[0])
-		_, okb := expr_to_nat(k, args[1])
+		na, oka := expr_to_nat_val(k, args[0])
+		nb, okb := expr_to_nat_val(k, args[1])
 		if !oka || !okb {
 			fbuf: [4]ExprId
 			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
@@ -1289,15 +1641,15 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 			}
 		}
 		if oka && okb {
-			v, okv := eval_nat_binop(k, head_id, args)
-			if !okv || v > u128(max(u64)) { return EXPR_NIL, false, "" }
-			return k_mk_litnat(k, u64(v)), true, ""
+			if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
+				return k_mk_nat_val(k, v), true, ""
+			}
 		}
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_shiftRight && len(args) == 2 {
-		_, oka := expr_to_nat(k, args[0])
-		_, okb := expr_to_nat(k, args[1])
+		na, oka := expr_to_nat_val(k, args[0])
+		nb, okb := expr_to_nat_val(k, args[1])
 		if !oka || !okb {
 			fbuf: [4]ExprId
 			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
@@ -1307,17 +1659,17 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 			}
 		}
 		if oka && okb {
-			v, okv := eval_nat_binop(k, head_id, args)
-			if !okv || v > u128(max(u64)) { return EXPR_NIL, false, "" }
-			return k_mk_litnat(k, u64(v)), true, ""
+			if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
+				return k_mk_nat_val(k, v), true, ""
+			}
 		}
 		return EXPR_NIL, false, ""
 	}
 	if head_id == ids.nat_decEq && len(args) == 2 {
-		na, oka := expr_to_nat(k, args[0])
-		nb, okb := expr_to_nat(k, args[1])
-		if oka && okb && na == nb && na <= u128(max(u64)) {
-			lt := k_mk_litnat(k, u64(na))
+		na, oka := expr_to_nat_val(k, args[0])
+		nb, okb := expr_to_nat_val(k, args[1])
+		if oka && okb && nat_val_eq(na, nb) {
+			lt := k_mk_nat_val(k, na)
 			eq_ty := k_app_spine(k, k_mk_const(k, ids.eq, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), lt, lt})
 			proof := k_app_spine(k, k_mk_const(k, ids.eq_refl, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), lt})
 			return k_app_spine(k, k_mk_const(k, ids.decidable_isTrue), []ExprId{eq_ty, proof}), true, ""
@@ -1380,7 +1732,7 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		if needed <= 0 || len(args) < needed { return EXPR_NIL, false, "" }
 		major := args[needed - 1]
 		fbuf: [32]ExprId
-		ctor_id, fields, is_ctor, werr := whnf_ctor_view(k, major, decl.rec_ind_id, fbuf[:])
+		ctor_id, fields, is_ctor, werr := whnf_ctor_view(k, major, decl.rec_ind_id, fbuf[:], true)
 		if werr != "" { return EXPR_NIL, false, werr }
 		if !is_ctor && decl.k_flag && len(decl.rules) == 1 {
 			rc := decl.rules[0]
@@ -1410,6 +1762,34 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 						ctor_id = rc.ctor_id
 						fields = nil
 						is_ctor = true
+					}
+				}
+			}
+		}
+		if !is_ctor && !decl.k_flag && len(decl.rules) == 1 && decl.num_indices == 0 {
+			ind, iok := env_get_id(k.env, decl.rec_ind_id)
+			if iok && ind.is_nonrec_single_ctor {
+				maj_ty, merr := infer_type_only(k, major)
+				if merr == "" && !is_prop_type(k, maj_ty) {
+					mw, werrk := whnf(k, maj_ty)
+					if werrk == "" {
+						mbuf: [16]ExprId
+						mhead, _ := collect_spine(k, mw, mbuf[:])
+						mhn := expr_get(k, mhead)
+						if mhn.kind == .Const && NameId(mhn.a) == decl.rec_ind_id {
+							rc := decl.rules[0]
+							cd, cok := env_get_id(k.env, rc.ctor_id)
+							if cok {
+								nf := int(cd.num_fields)
+								eta_fields := nf == 0 ? nil : (nf <= len(fbuf) ? fbuf[:nf] : make([]ExprId, nf, context.temp_allocator))
+								for i in 0 ..< nf {
+									eta_fields[i] = k_mk_proj(k, decl.rec_ind_id, u32(i), major)
+								}
+								ctor_id = rc.ctor_id
+								fields = eta_fields
+								is_ctor = true
+							}
+						}
 					}
 				}
 			}
@@ -1454,6 +1834,13 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 
 whnf_no_delta :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
 	if e_in == EXPR_NIL { return EXPR_NIL, "whnf of nil expression" }
+	if k.depth > 1500 { return EXPR_NIL, "whnf_no_delta recursion depth exceeded" }
+	k.depth += 1
+	defer k.depth -= 1
+	return whnf_no_delta_impl(k, e_in)
+}
+
+whnf_no_delta_impl :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
 	cur := e_in
 	sbuf: [64]ExprId
 	lbuf: [32]ExprId
@@ -1494,6 +1881,18 @@ whnf_no_delta :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
 			if val, ok := proj_extract(k, sc_nf, NameId(cn.a), cn.b, sbuf[:]); ok {
 				cur = val
 				continue
+			}
+			scn := expr_get(k, sc_nf)
+			if scn.kind == .LitStr && NameId(cn.a) == k.env.ids.str {
+				if sexpr, sok := k_litstr_to_expr(k, litstr_get(k, scn.a)); sok {
+					sw, swerr := whnf(k, sexpr)
+					if swerr == "" {
+						if val, ok := proj_extract(k, sw, NameId(cn.a), cn.b, sbuf[:]); ok {
+							cur = val
+							continue
+						}
+					}
+				}
 			}
 			sc2, werr2 := whnf(k, ExprId(cn.c))
 			if werr2 == "" && sc2 != sc_nf {
@@ -1582,7 +1981,7 @@ delta_unfold :: proc(k: ^Kernel, e: ExprId) -> (ExprId, bool, string) {
 
 whnf :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
 	if e == EXPR_NIL { return whnf_impl(k, e) }
-	cacheable := !k.in_proof_irrel && !k.in_struct_eta
+	cacheable := !k.in_struct_eta
 	if cacheable {
 		if r, hit := flat_u32_get(&k.whnf_cache, u32(e)); hit { return ExprId(r), "" }
 	}
@@ -1632,7 +2031,7 @@ infer_type_only :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
 
 infer_type_core :: proc(k: ^Kernel, e: ExprId, infer_only: bool) -> (ExprId, string) {
 	if e == EXPR_NIL { return infer_type_impl(k, e, infer_only) }
-	cacheable := !k.in_proof_irrel && !k.in_struct_eta
+	cacheable := !k.in_struct_eta
 	if cacheable {
 		if infer_only {
 			if ty, hit := flat_u32_get(&k.infer_only_cache, u32(e)); hit { return ExprId(ty), "" }
@@ -1940,7 +2339,7 @@ is_full_app :: proc(k: ^Kernel, e: ExprId) -> bool {
 		}
 		if n.kind == .Const {
 			d, ok := env_get_id(k.env, NameId(n.a))
-			return ok && int(d.arity) == arg_count
+			return ok && int(d.arity) <= arg_count
 		}
 		return false
 	}
@@ -1975,7 +2374,6 @@ defeq_cache_key :: #force_inline proc(k: ^Kernel, a, b: ExprId) -> u64 {
 	lo := u32(a) < u32(b) ? u32(a) : u32(b)
 	hi := u32(a) < u32(b) ? u32(b) : u32(a)
 	flags: u64 = 0
-	if k.in_proof_irrel { flags |= (1 << 63) }
 	if k.in_struct_eta { flags |= (1 << 62) }
 	return (u64(lo) | (u64(hi) << 32)) ~ flags
 }
@@ -2016,7 +2414,9 @@ is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 		return level_equiv(k, LevelId(na.a), LevelId(nb.a)), ""
 	}
 	if na.kind == .LitNat && nb.kind == .LitNat { return false, "" }
-	if na.kind == .LitStr && nb.kind == .LitStr { return false, "" }
+	if na.kind == .LitStr && nb.kind == .LitStr {
+		return litstr_get(k, na.a) == litstr_get(k, nb.a), ""
+	}
 	if na.kind == .ForallE && nb.kind == .ForallE {
 		eqd, derr := is_def_eq(k, ExprId(na.b), ExprId(nb.b))
 		if derr != "" || !eqd { return false, derr }
@@ -2041,7 +2441,9 @@ is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 		return level_equiv(k, LevelId(ann.a), LevelId(bnn.a)), ""
 	}
 	if ann.kind == .LitNat && bnn.kind == .LitNat { return false, "" }
-	if ann.kind == .LitStr && bnn.kind == .LitStr { return false, "" }
+	if ann.kind == .LitStr && bnn.kind == .LitStr {
+		return litstr_get(k, ann.a) == litstr_get(k, bnn.a), ""
+	}
 	if ann.kind == .ForallE && bnn.kind == .ForallE {
 		eqd, derr := is_def_eq(k, ExprId(ann.b), ExprId(bnn.b))
 		if derr != "" || !eqd { return false, derr }
@@ -2055,14 +2457,13 @@ is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 
 	// Guarded numeral cross-check (only when at least one side looks numeral-headed).
 	if nat_headish(k, an) || nat_headish(k, bn) {
-		if n1, oka := expr_to_nat(k, an); oka {
-			if n2, okb := expr_to_nat(k, bn); okb && n1 == n2 { return true, "" }
+		if n1, oka := expr_to_nat_val(k, an); oka {
+			if n2, okb := expr_to_nat_val(k, bn); okb && nat_val_eq(n1, n2) { return true, "" }
 		}
 	}
 
 	// Short-circuiting proof irrelevance: bail immediately if an's type is not in Prop.
-	if !k.in_proof_irrel &&
-	   ann.kind != .Sort && bnn.kind != .Sort &&
+	if ann.kind != .Sort && bnn.kind != .Sort &&
 	   ann.kind != .ForallE && bnn.kind != .ForallE &&
 	   ann.kind != .LitNat && bnn.kind != .LitNat &&
 	   ann.kind != .LitStr && bnn.kind != .LitStr {
@@ -2070,10 +2471,7 @@ is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 		if ea == "" && is_prop_type(k, ty_a) {
 			ty_b, eb := infer_type_only(k, bn)
 			if eb == "" && is_prop_type(k, ty_b) {
-				prev := k.in_proof_irrel
-				k.in_proof_irrel = true
 				eq, derr := is_def_eq(k, ty_a, ty_b)
-				k.in_proof_irrel = prev
 				if derr == "" && eq { return true, "" }
 			}
 		}
@@ -2197,7 +2595,7 @@ is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 			if ann.a != bnn.a || ann.b != bnn.b { return false, "" }
 			return is_def_eq(k, ExprId(ann.c), ExprId(bnn.c))
 		case .LitNat:
-			return ann.a == bnn.a && ann.b == bnn.b, ""
+			return ann.c == bnn.c && ann.a == bnn.a && ann.b == bnn.b, ""
 		case .LitStr:
 			return litstr_get(k, ann.a) == litstr_get(k, bnn.a), ""
 		case .LetE:
@@ -2208,6 +2606,17 @@ is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
 			return is_def_eq(k, ExprId(ann.d), ExprId(bnn.d))
 		case .Lam, .ForallE:
 			return false, ""
+		}
+	}
+
+	if ann.kind == .LitStr && bnn.kind != .LitStr {
+		if exp, ok := k_litstr_to_expr(k, litstr_get(k, ann.a)); ok {
+			return is_def_eq(k, exp, bn)
+		}
+	}
+	if bnn.kind == .LitStr && ann.kind != .LitStr {
+		if exp, ok := k_litstr_to_expr(k, litstr_get(k, bnn.a)); ok {
+			return is_def_eq(k, an, exp)
 		}
 	}
 

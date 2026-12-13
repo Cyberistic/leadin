@@ -115,6 +115,10 @@ verify_one_receipt :: proc(rp, live_tcb_sha: string) -> Verify_All_Result {
 	if aerr != nil || astate.exit_code != 0 {
 		return {err = fmt.tprintf("leadin-audit failed for '%s': exit=%d err=%v\n%s\n%s", rp, astate.exit_code, aerr, string(astdout), string(astderr))}
 	}
+	_, dk_err := run_dual_kernel_check(proof_mod, theorems[:], 2)
+	if dk_err != "" {
+		return {err = fmt.tprintf("dual-kernel failed for '%s': %s", rp, dk_err)}
+	}
 	return {theorems = summary.theorems}
 }
 
@@ -189,7 +193,7 @@ run_verify_all :: proc(args: []string) -> int {
 	// Step 2: one sandboxed Lake build of all proof libraries + the auditor.
 	build_start := time.tick_now()
 	build_args: [dynamic]string
-	append(&build_args, "lake", "build", "TinyQueryVerified", "leadin-audit")
+	append(&build_args, "lake", "build", "TinyQueryVerified", "leadin-audit", "leadin-export")
 	if os.exists("examples/zkp/ZkpVerified.lean") {
 		append(&build_args, "ZkpVerified")
 	}
