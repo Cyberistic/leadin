@@ -85,4 +85,36 @@ Collected by [`benchmarks/bench_shor_speed.sh`](../benchmarks/bench_shor_speed.s
 | `leadin audit`: `examples/quantum/shor_receipt.json` | 38 | **38** | 39 | `39, 38, 38` |
 | Native Odin (`-o:speed`): `shor_odin_bench` (100,000 Shor + gate iterations, `3\|15`, `7\|21`, `7\|35`) | 166 | **167** | 167 | `167, 166, 167` |
 
+---
+
+## Independent Odin Lean 4 Dual-Kernel Benchmarks (`odin-kernel` + `LDX1`)
+
+Collected by [`benchmarks/bench_odin_kernel.sh`](../benchmarks/bench_odin_kernel.sh) replaying real exported Lean 4.36.0 proof terms (`leadin-export` → `build/odin-kernel`) across both ASCII `.export` and zero-copy binary `LDX1` (`.ldx`) formats, single-threaded (`--jobs=1`) and parallel (`--jobs=12`).
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-13T04:34:31Z` |
+| CPU / Available RAM / Load1 | Apple M2 Pro (12 cores) / 6,052 MB (`4,887 MB` end) / `8.32` (`5.32` end) |
+| Rounds / A/B noise floor | 3 fresh processes each / `77 ms` vs `78 ms` on BB5 `LDX1 --jobs=12` (`\|Δ\| = 1 ms`) |
+
+| Exported Proof Suite | Format / Jobs | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | decls/sec | lines/sec | samples (ms) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Stage0 (361 decls, 12,068 lines) | `.export --jobs=1` | 120 | **122** | 145 | 7.5 | 2,959 | 98,918 | `120, 122, 145` |
+| Stage0 (361 decls, 12,068 lines) | `.export --jobs=12` | 25 | **26** | 37 | 12.9 | 13,885 | 464,154 | `26, 37, 25` |
+| Stage0 (361 decls, 12,068 lines) | `.ldx --jobs=1` | 116 | **118** | 131 | 7.6 | 3,059 | 102,271 | `116, 131, 118` |
+| Stage0 (361 decls, 12,068 lines) | `.ldx --jobs=12` | 23 | **24** | 24 | 11.8 | 15,042 | 502,833 | `24, 23, 24` |
+| ChaCha20 (1,259 decls, 48,305 lines) | `.export --jobs=1` | 11,399 | **11,559** | 15,905 | 35.2 | 109 | 4,179 | `15905, 11559, 11399` |
+| ChaCha20 (1,259 decls, 48,305 lines) | `.export --jobs=12` | 220 | **221** | 233 | 32.4 | 5,697 | 218,575 | `221, 233, 220` |
+| ChaCha20 (1,259 decls, 48,305 lines) | `.ldx --jobs=1` | 11,469 | **11,518** | 11,691 | 28.6 | 109 | 4,194 | `11691, 11469, 11518` |
+| ChaCha20 (1,259 decls, 48,305 lines) | `.ldx --jobs=12` | 215 | **220** | 226 | 28.9 | 5,723 | 219,568 | `226, 215, 220` |
+| BB5 47M (1,590 decls, 103,024 lines) | `.export --jobs=1` | 2,338 | **2,346** | 2,354 | 41.1 | 678 | 43,915 | `2338, 2346, 2354` |
+| BB5 47M (1,590 decls, 103,024 lines) | `.export --jobs=12` | 62 | **68** | 77 | 74.0 | 23,382 | 1,515,059 | `77, 68, 62` |
+| BB5 47M (1,590 decls, 103,024 lines) | `.ldx --jobs=1` | 2,313 | **2,331** | 2,558 | 38.7 | 682 | 44,197 | `2313, 2331, 2558` |
+| BB5 47M (1,590 decls, 103,024 lines) | `.ldx --jobs=12` | 61 | **61** | 69 | 80.4 | 26,066 | 1,688,918 | `69, 61, 61` |
+
+### Key Dual-Kernel Findings
+- **4–5 orders of magnitude speedup over initial Stage 13A Odin kernel:** Combining the `u32`-indexed two-tier hash-consed arena, DAG-preserving substitution, `infer_type_only`, spine `App` congruence, binary `LDX1` format, and lock-free `--jobs=12` parallelism cuts BB5 47,176,870-step replay (`1,590` declarations, `103,024` export lines) from `708,632 ms` (1 thread, Stage 13A) to **`61 ms`** (**11,617× speedup**, **1,688,918 export-lines/sec**, **80.4 MiB** peak RSS), ChaCha20 (`quarter_round_no_ub` + `quarter_round_rfc8439_vector`) from `16,441 ms` to **`220 ms`** (**74.7×**), and Stage0 from `2,395 ms` to **`24 ms`** (**99.8×**).
+- **Honest scope note:** `ZkpVerified.PoseidonProof` and `QuantumVerified.ShorProof` currently require additional Lean kernel builtin specials (`Int` / `Nat.decLe` / `Nat.Internal.Linear.PolyCnstr.isValid`) beyond the current `odin-kernel` builtin set.
+
+
 

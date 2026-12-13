@@ -33,7 +33,8 @@ Following [google/anneal](https://github.com/google/anneal), `leadin'` separates
 
 1. **Small, auditable TCB (`trusted/`):**
    - **`trusted/odin-capture/`**: Parses real `.odin` files with Odin's stdlib `core:odin/parser` + `core:odin/ast`, hashes all inputs (SHA-256), and emits deterministic Lean 4 across two profiles: a default scalar/single-mut profile and `--profile=sep-heap` for multi-`rawptr` memory kernels, plus `--mono` for polymorphic `$T`/`$DESC` generics, `--total-folds` for fuel-free monotonic loops, and `--certify-ir` for deep-embedded IR emission.
-   - **`trusted/lean/`**: Minimal Odin abstract-machine semantics (`Semantics.lean`), a proved provenance-tagged Separation-Logic Heap PCM with dynamic `allocBlock`/`freeBlock` (`SepHeap.lean`), bit-exact binary64 floats (`IEEE754.lean`), deep-embedded reference operational semantics (`OdinIR.lean`), and the kernel theorem auditor (`Audit.lean`).
+   - **`trusted/odin-kernel/`**: Independent parallel Lean 4 CIC dual-kernel checker written in Odin (`ast.odin`, `kernel.odin`, `parser.odin`, `main.odin`) using a `u32`-indexed two-tier hash-consed arena, DAG-preserving substitution, `infer_type_only`, and lock-free `--jobs=N` checking over ASCII `.export` and binary `LDX1` (`.ldx`) exports.
+   - **`trusted/lean/`**: Minimal Odin abstract-machine semantics (`Semantics.lean`), a proved provenance-tagged Separation-Logic Heap PCM with dynamic `allocBlock`/`freeBlock` (`SepHeap.lean`), bit-exact binary64 floats (`IEEE754.lean`), deep-embedded reference operational semantics (`OdinIR.lean`), the kernel theorem auditor (`Audit.lean`), and the flat/binary proof exporter (`LeadinExportMain.lean`).
    - **`trusted/cli/`**: Default-deny syntactic preflight (`preflight.odin` — blocking `sorry`, `axiom`, `unsafe`, `native_decide`, `macro`, `elab`, `#eval`, `IO.FS`, etc. before Lean elaborates), macOS Seatbelt OS process sandboxing (`sandbox.odin` around `lake build` and `leadin-audit`), and tamper-evident JSON receipt verification (`leadin audit`).
 
 2. **Kernel-checked isolation & translation correspondence:**
@@ -41,17 +42,18 @@ Following [google/anneal](https://github.com/google/anneal), `leadin'` separates
    - Under `--certify-ir`, `leadin'` emits both the lowered Lean definition and its deep-embedded `OdinIR` AST so Lean's kernel checks `<proc>_ir_correspondence` directly; `leadin audit` rejects any receipt claiming IR certification without its kernel-checked correspondence theorem.
 
 3. **Adversarial red-teaming (fail-closed by construction):**
-   - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 31 hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, unproved IR-cert receipts, forbidden inline specs, and tampered/unsandboxed receipts — all must be rejected.
+   - [`tests/run_negative_tests.sh`](tests/run_negative_tests.sh) continuously tests 33 hostile inputs — `sorry`, custom axioms, elaborator/`native_decide`/`implemented_by` smuggling, `LeadinTheory` tampering, div-by-zero, `#no_bounds_check` OOB, nil/dangling/OOB `rawptr` dereferences, multi-mut aliasing, false IR correspondence, unproved IR-cert receipts, forbidden inline specs, tampered/unsandboxed receipts, and forged `.export`/`LDX1` proof exports — all must be rejected.
 
 ## Experimental Results (TinyQuery, Odin Stdlib Crypto, ZKP, BB(5) & Quantum/Shor)
 
-`leadin'` currently verifies **209 audited theorems** across **31 targets** (0 `sorry`, 0 custom axioms, 0 `native_decide`), backed by **1,107 differential compiler grounding cases** (`odin -o:none` vs. `odin -o:speed` vs. Lean `Captured` vs. `OdinIR`) and **31 adversarial negative tests**:
+`leadin'` currently verifies **209 audited theorems** across **31 targets** (0 `sorry`, 0 custom axioms, 0 `native_decide`), backed by **1,107 differential compiler grounding cases** (`odin -o:none` vs. `odin -o:speed` vs. Lean `Captured` vs. `OdinIR`) and **33 adversarial negative tests**:
 
 - **TinyQuery (`examples/tinyquery/`, 25 targets, 171 theorems):** 3VL evaluator, `cmp`, `like_match`, `like_static_prefix`, `next_utf8_prefix`, `TinyBound` shard bitmasks & Count-Min-Max sketches, Parquet V2 LEB128/ZigZag, bit-unpacking (`read_bits_u64` + `raw_data` unaligned load) & Thrift Compact Protocol decoders, unsafe `rawptr` Snappy `move16`/`copy_literal` & self-aliasing LZ77 `copy_run`, and polymorphic `topn.odin` binary heap with `#no_bounds_check` loops.
 - **Odin Stdlib Crypto (`examples/crypto/`, 3 targets, 13 theorems):** Direct verification of Odin's official `core:crypto/` — **ChaCha20** `quarter_round` ($2^{128}$ bijectivity + RFC 8439 §2.1.1 vector), **NIST FIPS-204 post-quantum ML-DSA (Dilithium)** `montgomery_reduce`/`reduce32`/`caddq` (congruence mod $Q = 8380417$ and sharp bounds), and **`_subtle`** constant-time equality (`byte_eq`/`u32_eq`/`u64_eq`).
 - **ZKP Prime Field & Poseidon2 (`examples/zkp/`, 1 target, 8 theorems):** BabyBear prime field ($P = 2013265921$) ring axioms, degree-7 S-box ($x^7 \bmod P$), and exact 4×4 circulant MDS permutation invertibility over $\mathbb{F}_P^4$.
 - **Busy Beaver BB(5) Champion (`examples/bb5/`, 1 target, 6 theorems):** Pure Lean kernel macro-step proof (only `[Quot.sound, propext]`, **zero `native_decide`**) that Marxen & Buntrock's 1989 champion (`1RB1LC_1RC1RB_1RD0LE_1LA1LD_1RZ0LA`) captured from Odin halts in **47,176,870 steps** leaving **4,098 ones** — kernel-checked in **421 ms** (`leadin verify`: **445 ms**; native Odin 47.18M-step sim: **58 ms** vs. compiled Lean 4 zipper sim: **335 ms**, **5.78× faster**).
 - **Quantum / Shor's Algorithm (`examples/quantum/`, 1 target, 11 theorems):** Zero-Mathlib pure-kernel proof (`856 ms` cold elaboration, `583 ms` verify) of Odin's `gcd_u64`, zero-fuel 64-step `mod_pow`, `cf_find_period`, `shor_extract_factor`, exact Gaussian-integer Hadamard/`S`/`Z`/`CNOT` unitarity, reversible oracle `U_f² = I`, exact 4-qubit QFT constructive/destructive interference, and end-to-end factoring of 15 and 21 (`3|15`, `7|21`).
+- **Independent Odin Dual-Kernel Replay (`trusted/odin-kernel/`, `LDX1`):** Replays exported Lean 4 proof terms natively in Odin with `--jobs=12`: BB5 47.18M-step champion (`1,590` decls, `103,024` export lines) in **`61 ms`** (**1.69M lines/sec**, `80.4 MiB` peak RSS), ChaCha20 (`quarter_round_no_ub` + RFC 8439 vector) in **`220 ms`**, and Stage0 in **`24 ms`**.
 
 See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full comparison against `google/anneal` and [`docs/benchmarks.md`](docs/benchmarks.md) for formal speed benchmarks (**14–16 ms** capture, **2.93 s** parallel Seatbelt `verify-all --jobs=8` across all 31 targets, **30–40 ms** full `leadin audit`).
 
@@ -60,8 +62,9 @@ See [`docs/tinyquery-experiment.md`](docs/tinyquery-experiment.md) for the full 
 Requires Odin (`core:odin/parser`) and Lean 4 / Lake (pinned in [`lean-toolchain`](lean-toolchain)).
 
 ```sh
-# Build the trusted CLI
+# Build the trusted CLI and independent Odin dual-kernel
 odin build trusted/cli -vet -out:build/leadin
+odin build trusted/odin-kernel -vet -o:speed -out:build/odin-kernel && ./build/odin-kernel --self-test
 
 # Build Lean libraries & verified examples
 lake build

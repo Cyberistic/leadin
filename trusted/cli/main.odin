@@ -386,6 +386,7 @@ read_trimmed_file :: proc(path: string) -> string {
 hash_tcb_files :: proc() -> (combined_sha: string, files_json: string) {
 	dirs := []string{
 		"trusted/odin-capture",
+		"trusted/odin-kernel",
 		"trusted/cli",
 		"trusted/lean",
 		"trusted/lean/LeadinTrusted",

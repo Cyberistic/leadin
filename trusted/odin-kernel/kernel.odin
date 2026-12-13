@@ -1,0 +1,2758 @@
+package main
+
+// Complete CIC typechecker, whnf, and definitional equality on compact
+// u32-indexed hash-consed DAGs with worker-local scratch arenas and lock-free
+// multi-threaded checking.
+//
+// Fail-closed: every ill-formed term yields an error string, never a guess.
+// Recursor rule RHS convention (exporter contract, see parser.odin):
+//   RHS binders (outer->inner) are the recursor spine
+//   [params..., motives..., minors..., indices..., major] followed by ctor fields.
+//   BVar 0 = last field, ..., then BVar(nfields) = major, etc.
+
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+
+KERNEL_STEP_LIMIT :: 20_000_000
+MAX_SCRATCH_EXPRS :: 512_000
+MAX_SCRATCH_FVARS :: 250_000
+
+Kernel :: struct {
+	env:             ^Env,
+	cached_env_ver:  int,
+	base_expr_n:     u32,
+	base_level_n:    u32,
+	base_lvl_pool_n: u32,
+	base_str_n:      u32,
+
+	scratch_exprs:    [dynamic]Expr_Node,
+	scratch_levels:   [dynamic]Level_Node,
+	scratch_lvl_pool: [dynamic]LevelId,
+	scratch_strs:     [dynamic]string,
+	expr_ht:          Hash_Table_U32,
+	level_ht:         Hash_Table_U32,
+
+	local:            Local_Ctx,
+	steps:            int,
+	depth:            int,
+	in_proof_irrel:   bool,
+	in_struct_eta:    bool,
+
+	infer_cache:      Flat_U32_Map,
+	infer_only_cache: Flat_U32_Map,
+	whnf_cache:       Flat_U32_Map,
+	defeq_cache:      Flat_U64_Map,
+	subst_memo:       Gen_Subst_Map,
+	lift_memo:        Gen_Subst_Map,
+}
+
+kernel_new :: proc(env: ^Env) -> ^Kernel {
+	k := new(Kernel)
+	k.env = env
+	k.local = local_ctx_init()
+	ht_u32_init(&k.expr_ht, 2048)
+	ht_u32_init(&k.level_ht, 256)
+	flat_u32_init(&k.infer_cache, 4096)
+	flat_u32_init(&k.infer_only_cache, 4096)
+	flat_u32_init(&k.whnf_cache, 4096)
+	flat_u64_init(&k.defeq_cache, 8192)
+	gen_subst_init(&k.subst_memo, 1024)
+	gen_subst_init(&k.lift_memo, 512)
+	kernel_sync_env(k)
+	return k
+}
+
+kernel_destroy :: proc(k: ^Kernel) {
+	if k == nil { return }
+	delete(k.scratch_exprs)
+	delete(k.scratch_levels)
+	delete(k.scratch_lvl_pool)
+	delete(k.scratch_strs)
+	delete(k.expr_ht.slots)
+	delete(k.level_ht.slots)
+	delete(k.local.ty)
+	delete(k.local.val)
+	delete(k.local.active)
+	delete(k.local.stack)
+	delete(k.infer_cache.entries)
+	delete(k.infer_only_cache.entries)
+	delete(k.whnf_cache.entries)
+	delete(k.defeq_cache.entries)
+	delete(k.subst_memo.entries)
+	delete(k.lift_memo.entries)
+	free(k)
+}
+
+kernel_reset_scratch :: proc(k: ^Kernel) {
+	clear(&k.scratch_exprs)
+	clear(&k.scratch_levels)
+	clear(&k.scratch_lvl_pool)
+	clear(&k.scratch_strs)
+	ht_u32_clear(&k.expr_ht)
+	ht_u32_clear(&k.level_ht)
+	flat_u32_clear(&k.infer_cache)
+	flat_u32_clear(&k.infer_only_cache)
+	flat_u32_clear(&k.whnf_cache)
+	flat_u64_clear(&k.defeq_cache)
+	local_ctx_reset(&k.local)
+}
+
+kernel_sync_env :: proc(k: ^Kernel) {
+	k.cached_env_ver = k.env.ver
+	k.base_expr_n = u32(len(k.env.base_exprs))
+	k.base_level_n = u32(len(k.env.base_levels))
+	k.base_lvl_pool_n = u32(len(k.env.base_lvl_pool))
+	k.base_str_n = u32(len(k.env.base_strs))
+	kernel_reset_scratch(k)
+}
+
+kernel_step :: proc(k: ^Kernel) -> string {
+	k.steps += 1
+	if k.steps > KERNEL_STEP_LIMIT {
+		return "kernel step limit exceeded (possible cyclic/nonterminating term)"
+	}
+	return ""
+}
+
+// ---------- Two-tier accessors ----------
+
+expr_get :: #force_inline proc(k: ^Kernel, id: ExprId) -> Expr_Node {
+	idx := u32(id)
+	if idx == 0 { return Expr_Node{} }
+	if idx < k.base_expr_n {
+		return k.env.base_exprs[idx]
+	}
+	sidx := idx - k.base_expr_n
+	if int(sidx) < len(k.scratch_exprs) {
+		return k.scratch_exprs[sidx]
+	}
+	return Expr_Node{}
+}
+
+level_get :: #force_inline proc(k: ^Kernel, id: LevelId) -> Level_Node {
+	idx := u32(id)
+	if idx < k.base_level_n {
+		return k.env.base_levels[idx]
+	}
+	sidx := idx - k.base_level_n
+	if int(sidx) < len(k.scratch_levels) {
+		return k.scratch_levels[sidx]
+	}
+	return Level_Node{kind = .Zero}
+}
+
+const_lvls_slice :: #force_inline proc(k: ^Kernel, n: Expr_Node) -> []LevelId {
+	if n.c == 0 { return nil }
+	if n.b < k.base_lvl_pool_n {
+		return k.env.base_lvl_pool[int(n.b) : int(n.b + n.c)]
+	}
+	off := n.b - k.base_lvl_pool_n
+	return k.scratch_lvl_pool[int(off) : int(off + n.c)]
+}
+
+copy_const_lvls :: proc(k: ^Kernel, n: Expr_Node, buf: []LevelId) -> []LevelId {
+	src := const_lvls_slice(k, n)
+	if len(src) == 0 { return nil }
+	dst := len(src) <= len(buf) ? buf[:len(src)] : make([]LevelId, len(src), context.temp_allocator)
+	copy(dst, src)
+	return dst
+}
+
+litstr_get :: #force_inline proc(k: ^Kernel, idx: u32) -> string {
+	if idx < k.base_str_n {
+		return k.env.base_strs[idx]
+	}
+	return k.scratch_strs[idx - k.base_str_n]
+}
+
+// ---------- Debug rendering (used only on error paths) ----------
+
+level_write :: proc(k: ^Kernel, l: LevelId, buf: ^strings.Builder) {
+	n := level_get(k, l)
+	switch n.kind {
+	case .Zero:
+		strings.write_string(buf, "0")
+	case .Param:
+		strings.write_string(buf, env_name_str(k.env, NameId(n.a)))
+	case .Succ:
+		strings.write_string(buf, "succ(")
+		level_write(k, LevelId(n.a), buf)
+		strings.write_string(buf, ")")
+	case .Max:
+		strings.write_string(buf, "max(")
+		level_write(k, LevelId(n.a), buf)
+		strings.write_string(buf, ",")
+		level_write(k, LevelId(n.b), buf)
+		strings.write_string(buf, ")")
+	case .IMax:
+		strings.write_string(buf, "imax(")
+		level_write(k, LevelId(n.a), buf)
+		strings.write_string(buf, ",")
+		level_write(k, LevelId(n.b), buf)
+		strings.write_string(buf, ")")
+	}
+}
+
+expr_write :: proc(k: ^Kernel, id: ExprId, buf: ^strings.Builder, depth: int) {
+	if id == EXPR_NIL { strings.write_string(buf, "<nil>"); return }
+	if depth > 8 { strings.write_string(buf, "..."); return }
+	e := expr_get(k, id)
+	switch e.kind {
+	case .BVar: fmt.sbprintf(buf, "#%d", e.a)
+	case .FVar: fmt.sbprintf(buf, "f%d", e.a)
+	case .Sort:
+		strings.write_string(buf, "Sort(")
+		level_write(k, LevelId(e.a), buf)
+		strings.write_string(buf, ")")
+	case .Const:
+		strings.write_string(buf, env_name_str(k.env, NameId(e.a)))
+		lvls := const_lvls_slice(k, e)
+		if len(lvls) > 0 {
+			strings.write_string(buf, ".{")
+			for lv, i in lvls {
+				if i > 0 { strings.write_string(buf, ",") }
+				level_write(k, lv, buf)
+			}
+			strings.write_string(buf, "}")
+		}
+	case .App:
+		strings.write_string(buf, "(")
+		expr_write(k, ExprId(e.a), buf, depth + 1)
+		strings.write_string(buf, " ")
+		expr_write(k, ExprId(e.b), buf, depth + 1)
+		strings.write_string(buf, ")")
+	case .Lam:
+		fmt.sbprintf(buf, "(lam %s:", env_name_str(k.env, NameId(e.a)))
+		expr_write(k, ExprId(e.b), buf, depth + 1)
+		strings.write_string(buf, " => ")
+		expr_write(k, ExprId(e.c), buf, depth + 1)
+		strings.write_string(buf, ")")
+	case .ForallE:
+		fmt.sbprintf(buf, "(forall %s:", env_name_str(k.env, NameId(e.a)))
+		expr_write(k, ExprId(e.b), buf, depth + 1)
+		strings.write_string(buf, " => ")
+		expr_write(k, ExprId(e.c), buf, depth + 1)
+		strings.write_string(buf, ")")
+	case .LetE:
+		fmt.sbprintf(buf, "(let %s)", env_name_str(k.env, NameId(e.a)))
+	case .Proj:
+		fmt.sbprintf(buf, "(%s.%d ", env_name_str(k.env, NameId(e.a)), e.b)
+		expr_write(k, ExprId(e.c), buf, depth + 1)
+		strings.write_string(buf, ")")
+	case .LitNat:
+		v := u64(e.a) | (u64(e.b) << 32)
+		fmt.sbprintf(buf, "%d", v)
+	case .LitStr:
+		fmt.sbprintf(buf, "\"%s\"", litstr_get(k, e.a))
+	}
+}
+
+expr_repr :: proc(k: ^Kernel, id: ExprId) -> string {
+	b: strings.Builder
+	strings.builder_init(&b, context.temp_allocator)
+	expr_write(k, id, &b, 0)
+	return strings.to_string(b)
+}
+
+// ---------- Worker Level Interning & Equivalence ----------
+
+k_level_grow_ht :: proc(k: ^Kernel) {
+	old := k.level_ht.slots
+	new_cap := u32(len(old) * 2)
+	if new_cap < 256 { new_cap = 256 }
+	k.level_ht.slots = make([]u32, int(new_cap))
+	k.level_ht.mask = new_cap - 1
+	k.level_ht.count = 0
+	for slot in old {
+		if slot != 0 {
+			id := LevelId(slot - 1)
+			n := level_get(k, id)
+			h := level_hash_node(n)
+			idx := u32(h) & k.level_ht.mask
+			for k.level_ht.slots[idx] != 0 { idx = (idx + 1) & k.level_ht.mask }
+			k.level_ht.slots[idx] = slot
+			k.level_ht.count += 1
+		}
+	}
+	delete(old)
+}
+
+k_level_intern_raw :: proc(k: ^Kernel, n: Level_Node) -> LevelId {
+	if n.kind == .Zero { return LEVEL_ZERO }
+	if n.kind == .Succ && n.a == 0 { return LEVEL_ONE }
+
+	all_base := true
+	switch n.kind {
+	case .Zero, .Param:
+	case .Succ:
+		all_base = n.a < k.base_level_n
+	case .Max, .IMax:
+		all_base = n.a < k.base_level_n && n.b < k.base_level_n
+	}
+
+	h := level_hash_node(n)
+	if all_base && len(k.env.base_level_ht.slots) > 0 {
+		bidx := u32(h) & k.env.base_level_ht.mask
+		for {
+			slot := k.env.base_level_ht.slots[bidx]
+			if slot == 0 { break }
+			cand := k.env.base_levels[slot - 1]
+			if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
+				return LevelId(slot - 1)
+			}
+			bidx = (bidx + 1) & k.env.base_level_ht.mask
+		}
+	}
+
+	if k.level_ht.count * 10 >= u32(len(k.level_ht.slots)) * 6 {
+		k_level_grow_ht(k)
+	}
+	idx := u32(h) & k.level_ht.mask
+	for {
+		slot := k.level_ht.slots[idx]
+		if slot == 0 {
+			id := LevelId(k.base_level_n + u32(len(k.scratch_levels)))
+			append(&k.scratch_levels, n)
+			k.level_ht.slots[idx] = u32(id) + 1
+			k.level_ht.count += 1
+			return id
+		}
+		cand := level_get(k, LevelId(slot - 1))
+		if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
+			return LevelId(slot - 1)
+		}
+		idx = (idx + 1) & k.level_ht.mask
+	}
+}
+
+k_level_succ :: proc(k: ^Kernel, a: LevelId) -> LevelId {
+	na := level_get(k, a)
+	return k_level_intern_raw(k, Level_Node{kind = .Succ, has_param = na.has_param, a = u32(a)})
+}
+
+k_flatten_max :: proc(k: ^Kernel, l: LevelId, buf: ^[64]LevelId, count: ^int) {
+	n := level_get(k, l)
+	if n.kind == .Max {
+		k_flatten_max(k, LevelId(n.a), buf, count)
+		k_flatten_max(k, LevelId(n.b), buf, count)
+	} else if count^ < len(buf) {
+		buf[count^] = l
+		count^ += 1
+	}
+}
+
+k_level_numeric_depth :: proc(k: ^Kernel, l: LevelId) -> (u32, bool) {
+	cur := l
+	depth: u32 = 0
+	for {
+		n := level_get(k, cur)
+		if n.kind == .Zero { return depth, true }
+		if n.kind != .Succ { return 0, false }
+		depth += 1
+		cur = LevelId(n.a)
+	}
+}
+
+k_level_max :: proc(k: ^Kernel, a, b_: LevelId) -> LevelId {
+	if a == LEVEL_ZERO { return b_ }
+	if b_ == LEVEL_ZERO { return a }
+	if a == b_ { return a }
+	buf: [64]LevelId
+	cnt := 0
+	k_flatten_max(k, a, &buf, &cnt)
+	k_flatten_max(k, b_, &buf, &cnt)
+
+	kept: [64]LevelId
+	kcnt := 0
+	max_num_k: u32 = 0
+	max_num_id := LEVEL_ZERO
+	for i in 0 ..< cnt {
+		p := buf[i]
+		if p == LEVEL_ZERO { continue }
+		if nk, is_num := k_level_numeric_depth(k, p); is_num {
+			if nk > max_num_k {
+				max_num_k = nk
+				max_num_id = p
+			}
+			continue
+		}
+		dup := false
+		for j in 0 ..< kcnt {
+			if kept[j] == p { dup = true; break }
+		}
+		if !dup && kcnt < len(kept) {
+			kept[kcnt] = p
+			kcnt += 1
+		}
+	}
+	if max_num_k > 0 && kcnt < len(kept) {
+		kept[kcnt] = max_num_id
+		kcnt += 1
+	}
+	if kcnt == 0 { return LEVEL_ZERO }
+	if kcnt == 1 { return kept[0] }
+	for i in 1 ..< kcnt {
+		j := i
+		for j > 0 && u32(kept[j - 1]) > u32(kept[j]) {
+			kept[j - 1], kept[j] = kept[j], kept[j - 1]
+			j -= 1
+		}
+	}
+	acc := kept[0]
+	for i in 1 ..< kcnt {
+		na := level_get(k, acc)
+		nb := level_get(k, kept[i])
+		acc = k_level_intern_raw(k, Level_Node{kind = .Max, has_param = na.has_param || nb.has_param, a = u32(acc), b = u32(kept[i])})
+	}
+	return acc
+}
+
+k_level_imax :: proc(k: ^Kernel, a, b_: LevelId) -> LevelId {
+	if b_ == LEVEL_ZERO { return LEVEL_ZERO }
+	if a == LEVEL_ZERO || a == LEVEL_ONE { return b_ }
+	if a == b_ { return a }
+	nb := level_get(k, b_)
+	if nb.kind == .Succ { return k_level_max(k, a, b_) }
+	na := level_get(k, a)
+	return k_level_intern_raw(k, Level_Node{kind = .IMax, has_param = na.has_param || nb.has_param, a = u32(a), b = u32(b_)})
+}
+
+level_leq :: proc(k: ^Kernel, a, b_: LevelId) -> bool {
+	if a == b_ || a == LEVEL_ZERO { return true }
+	na := level_get(k, a)
+	nb := level_get(k, b_)
+	if na.kind == .IMax || na.kind == .Max {
+		return level_leq(k, LevelId(na.a), b_) && level_leq(k, LevelId(na.b), b_)
+	}
+	if nb.kind == .IMax || nb.kind == .Max {
+		return level_leq(k, a, LevelId(nb.a)) || level_leq(k, a, LevelId(nb.b))
+	}
+	if nb.kind == .Succ {
+		if na.kind == .Succ {
+			return level_leq(k, LevelId(na.a), LevelId(nb.a))
+		}
+		return level_leq(k, a, LevelId(nb.a))
+	}
+	return false
+}
+
+level_equiv :: #force_inline proc(k: ^Kernel, a, b_: LevelId) -> bool {
+	return a == b_ || (level_leq(k, a, b_) && level_leq(k, b_, a))
+}
+
+k_level_subst_params :: proc(k: ^Kernel, l: LevelId, params: []NameId, lvls: []LevelId) -> LevelId {
+	if len(params) == 0 { return l }
+	n := level_get(k, l)
+	if !n.has_param { return l }
+	switch n.kind {
+	case .Zero:
+		return LEVEL_ZERO
+	case .Param:
+		pid := NameId(n.a)
+		for p, i in params {
+			if p == pid && i < len(lvls) { return lvls[i] }
+		}
+		return l
+	case .Succ:
+		na := k_level_subst_params(k, LevelId(n.a), params, lvls)
+		if na == LevelId(n.a) { return l }
+		return k_level_succ(k, na)
+	case .Max:
+		na := k_level_subst_params(k, LevelId(n.a), params, lvls)
+		nb := k_level_subst_params(k, LevelId(n.b), params, lvls)
+		if na == LevelId(n.a) && nb == LevelId(n.b) { return l }
+		return k_level_max(k, na, nb)
+	case .IMax:
+		na := k_level_subst_params(k, LevelId(n.a), params, lvls)
+		nb := k_level_subst_params(k, LevelId(n.b), params, lvls)
+		if na == LevelId(n.a) && nb == LevelId(n.b) { return l }
+		return k_level_imax(k, na, nb)
+	}
+	return LEVEL_ZERO
+}
+
+// ---------- Worker Expr Interning ----------
+
+k_expr_grow_ht :: proc(k: ^Kernel) {
+	old := k.expr_ht.slots
+	new_cap := u32(len(old) * 2)
+	if new_cap < 1024 { new_cap = 1024 }
+	k.expr_ht.slots = make([]u32, int(new_cap))
+	k.expr_ht.mask = new_cap - 1
+	k.expr_ht.count = 0
+	for slot in old {
+		if slot != 0 {
+			n := expr_get(k, ExprId(slot))
+			lvls := n.kind == .Const ? const_lvls_slice(k, n) : nil
+			h := expr_node_hash(n, lvls)
+			idx := u32(h) & k.expr_ht.mask
+			for k.expr_ht.slots[idx] != 0 { idx = (idx + 1) & k.expr_ht.mask }
+			k.expr_ht.slots[idx] = slot
+			k.expr_ht.count += 1
+		}
+	}
+	delete(old)
+}
+
+k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil) -> ExprId {
+	n := n_in
+	all_base := true
+	switch n.kind {
+	case .BVar, .LitNat:
+	case .FVar, .LitStr:
+		all_base = false
+	case .Sort:
+		all_base = n.a < k.base_level_n
+	case .Const:
+		for lv in lvls {
+			if u32(lv) >= k.base_level_n { all_base = false; break }
+		}
+	case .App:
+		all_base = n.a < k.base_expr_n && n.b < k.base_expr_n
+	case .Lam, .ForallE:
+		all_base = n.b < k.base_expr_n && n.c < k.base_expr_n
+	case .LetE:
+		all_base = n.b < k.base_expr_n && n.c < k.base_expr_n && n.d < k.base_expr_n
+	case .Proj:
+		all_base = n.c < k.base_expr_n
+	}
+
+	h := expr_node_hash(n, lvls)
+	if all_base && len(k.env.base_expr_ht.slots) > 0 {
+		bidx := u32(h) & k.env.base_expr_ht.mask
+		for {
+			slot := k.env.base_expr_ht.slots[bidx]
+			if slot == 0 { break }
+			cand := k.env.base_exprs[slot]
+			cand_lvls := cand.kind == .Const ? base_const_lvls(k.env, cand) : nil
+			if expr_node_match(cand, cand_lvls, n, lvls) {
+				return ExprId(slot)
+			}
+			bidx = (bidx + 1) & k.env.base_expr_ht.mask
+		}
+	}
+
+	if k.expr_ht.count * 10 >= u32(len(k.expr_ht.slots)) * 6 {
+		k_expr_grow_ht(k)
+	}
+	idx := u32(h) & k.expr_ht.mask
+	for {
+		slot := k.expr_ht.slots[idx]
+		if slot == 0 {
+			if n.kind == .Const && len(lvls) > 0 {
+				n.b = k.base_lvl_pool_n + u32(len(k.scratch_lvl_pool))
+				n.c = u32(len(lvls))
+				for lv in lvls { append(&k.scratch_lvl_pool, lv) }
+			}
+			id := ExprId(k.base_expr_n + u32(len(k.scratch_exprs)))
+			append(&k.scratch_exprs, n)
+			k.expr_ht.slots[idx] = u32(id)
+			k.expr_ht.count += 1
+			return id
+		}
+		cand := expr_get(k, ExprId(slot))
+		cand_lvls := cand.kind == .Const ? const_lvls_slice(k, cand) : nil
+		if expr_node_match(cand, cand_lvls, n, lvls) {
+			return ExprId(slot)
+		}
+		idx = (idx + 1) & k.expr_ht.mask
+	}
+}
+
+k_mk_bvar :: #force_inline proc(k: ^Kernel, bidx: u32) -> ExprId {
+	return k_expr_intern(k, Expr_Node{kind = .BVar, loose_bvar_range = bidx + 1, a = bidx})
+}
+
+k_mk_fvar :: #force_inline proc(k: ^Kernel, fid: u32) -> ExprId {
+	return k_expr_intern(k, Expr_Node{kind = .FVar, flags = {.Has_FVar}, a = fid})
+}
+
+k_mk_sort :: #force_inline proc(k: ^Kernel, l: LevelId) -> ExprId {
+	ln := level_get(k, l)
+	fl: Expr_Flags = ln.has_param ? {.Has_Univ_Param} : {}
+	return k_expr_intern(k, Expr_Node{kind = .Sort, flags = fl, a = u32(l)})
+}
+
+k_mk_const :: proc(k: ^Kernel, name_id: NameId, lvls: []LevelId = nil) -> ExprId {
+	fl: Expr_Flags
+	for lv in lvls {
+		if level_get(k, lv).has_param { fl += {.Has_Univ_Param} }
+	}
+	return k_expr_intern(k, Expr_Node{kind = .Const, flags = fl, a = u32(name_id)}, lvls)
+}
+
+k_mk_app :: #force_inline proc(k: ^Kernel, fn, arg: ExprId) -> ExprId {
+	nf := expr_get(k, fn)
+	na := expr_get(k, arg)
+	lbr := nf.loose_bvar_range > na.loose_bvar_range ? nf.loose_bvar_range : na.loose_bvar_range
+	return k_expr_intern(k, Expr_Node{kind = .App, flags = nf.flags | na.flags, loose_bvar_range = lbr, a = u32(fn), b = u32(arg)})
+}
+
+k_mk_lam :: proc(k: ^Kernel, name_id: NameId, dom, body: ExprId, info: u8 = 0) -> ExprId {
+	nd := expr_get(k, dom)
+	nb := expr_get(k, body)
+	bl := nb.loose_bvar_range > 0 ? nb.loose_bvar_range - 1 : 0
+	lbr := nd.loose_bvar_range > bl ? nd.loose_bvar_range : bl
+	return k_expr_intern(k, Expr_Node{kind = .Lam, flags = nd.flags | nb.flags, binder_info = info, loose_bvar_range = lbr, a = u32(name_id), b = u32(dom), c = u32(body)})
+}
+
+k_mk_forall :: proc(k: ^Kernel, name_id: NameId, dom, body: ExprId, info: u8 = 0) -> ExprId {
+	nd := expr_get(k, dom)
+	nb := expr_get(k, body)
+	bl := nb.loose_bvar_range > 0 ? nb.loose_bvar_range - 1 : 0
+	lbr := nd.loose_bvar_range > bl ? nd.loose_bvar_range : bl
+	return k_expr_intern(k, Expr_Node{kind = .ForallE, flags = nd.flags | nb.flags, binder_info = info, loose_bvar_range = lbr, a = u32(name_id), b = u32(dom), c = u32(body)})
+}
+
+k_mk_let :: proc(k: ^Kernel, name_id: NameId, ty, val, body: ExprId) -> ExprId {
+	nt := expr_get(k, ty)
+	nv := expr_get(k, val)
+	nb := expr_get(k, body)
+	bl := nb.loose_bvar_range > 0 ? nb.loose_bvar_range - 1 : 0
+	lbr := nt.loose_bvar_range > nv.loose_bvar_range ? nt.loose_bvar_range : nv.loose_bvar_range
+	if bl > lbr { lbr = bl }
+	return k_expr_intern(k, Expr_Node{kind = .LetE, flags = nt.flags | nv.flags | nb.flags, loose_bvar_range = lbr, a = u32(name_id), b = u32(ty), c = u32(val), d = u32(body)})
+}
+
+k_mk_proj :: #force_inline proc(k: ^Kernel, struct_id: NameId, idx: u32, s: ExprId) -> ExprId {
+	ns := expr_get(k, s)
+	return k_expr_intern(k, Expr_Node{kind = .Proj, flags = ns.flags, loose_bvar_range = ns.loose_bvar_range, a = u32(struct_id), b = idx, c = u32(s)})
+}
+
+k_mk_litnat :: #force_inline proc(k: ^Kernel, v: u64) -> ExprId {
+	return k_expr_intern(k, Expr_Node{kind = .LitNat, a = u32(v & 0xFFFF_FFFF), b = u32(v >> 32)})
+}
+
+k_app_spine :: proc(k: ^Kernel, head: ExprId, args: []ExprId) -> ExprId {
+	out := head
+	for a in args { out = k_mk_app(k, out, a) }
+	return out
+}
+
+// Stack-buffered spine collector (zero heap alloc for <= 64 args).
+collect_spine :: proc(k: ^Kernel, e: ExprId, buf: []ExprId) -> (head: ExprId, args: []ExprId) {
+	cur := e
+	count := 0
+	for cur != EXPR_NIL {
+		n := expr_get(k, cur)
+		if n.kind != .App { break }
+		count += 1
+		cur = ExprId(n.a)
+	}
+	if count == 0 { return e, nil }
+	out: []ExprId
+	if count <= len(buf) {
+		out = buf[:count]
+	} else {
+		out = make([]ExprId, count, context.temp_allocator)
+	}
+	cur = e
+	for i := count - 1; i >= 0; i -= 1 {
+		n := expr_get(k, cur)
+		out[i] = ExprId(n.b)
+		cur = ExprId(n.a)
+	}
+	return cur, out
+}
+
+// ---------- DAG-Preserving Substitution ----------
+
+pack_u32_pair :: #force_inline proc(a, b: u32) -> u64 {
+	return u64(a) | (u64(b) << 32)
+}
+
+lift_expr :: proc(k: ^Kernel, e: ExprId, amt: u32) -> ExprId {
+	if e == EXPR_NIL || amt == 0 { return e }
+	if expr_get(k, e).loose_bvar_range == 0 { return e }
+	gen_subst_clear(&k.lift_memo)
+	return lift_rec(k, e, amt, 0)
+}
+
+lift_rec :: proc(k: ^Kernel, e: ExprId, amt: u32, depth: u32) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	n := expr_get(k, e)
+	if n.loose_bvar_range <= depth { return e }
+	mkey := pack_u32_pair(u32(e), depth)
+	if cached, hit := gen_subst_get(&k.lift_memo, mkey); hit { return cached }
+	res := e
+	switch n.kind {
+	case .BVar:
+		res = k_mk_bvar(k, n.a + amt)
+	case .App:
+		nf := lift_rec(k, ExprId(n.a), amt, depth)
+		na := lift_rec(k, ExprId(n.b), amt, depth)
+		if nf != ExprId(n.a) || na != ExprId(n.b) { res = k_mk_app(k, nf, na) }
+	case .Lam:
+		nd := lift_rec(k, ExprId(n.b), amt, depth)
+		nb := lift_rec(k, ExprId(n.c), amt, depth + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_lam(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .ForallE:
+		nd := lift_rec(k, ExprId(n.b), amt, depth)
+		nb := lift_rec(k, ExprId(n.c), amt, depth + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_forall(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .LetE:
+		nt := lift_rec(k, ExprId(n.b), amt, depth)
+		nv := lift_rec(k, ExprId(n.c), amt, depth)
+		nb := lift_rec(k, ExprId(n.d), amt, depth + 1)
+		if nt != ExprId(n.b) || nv != ExprId(n.c) || nb != ExprId(n.d) { res = k_mk_let(k, NameId(n.a), nt, nv, nb) }
+	case .Proj:
+		ns := lift_rec(k, ExprId(n.c), amt, depth)
+		if ns != ExprId(n.c) { res = k_mk_proj(k, NameId(n.a), n.b, ns) }
+	case .FVar, .Sort, .Const, .LitNat, .LitStr:
+	}
+	gen_subst_put(&k.lift_memo, mkey, res)
+	return res
+}
+
+instantiate :: proc(k: ^Kernel, e: ExprId, arg: ExprId) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	if expr_get(k, e).loose_bvar_range == 0 { return e }
+	gen_subst_clear(&k.subst_memo)
+	return instantiate_rec(k, e, arg, 0)
+}
+
+instantiate_rec :: proc(k: ^Kernel, e: ExprId, arg: ExprId, lift: u32) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	n := expr_get(k, e)
+	if n.loose_bvar_range <= lift { return e }
+	mkey := pack_u32_pair(u32(e), lift)
+	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached }
+	res := e
+	switch n.kind {
+	case .BVar:
+		if n.a == lift {
+			res = lift_expr(k, arg, lift)
+		} else {
+			res = k_mk_bvar(k, n.a - 1)
+		}
+	case .App:
+		nf := instantiate_rec(k, ExprId(n.a), arg, lift)
+		na := instantiate_rec(k, ExprId(n.b), arg, lift)
+		if nf != ExprId(n.a) || na != ExprId(n.b) { res = k_mk_app(k, nf, na) }
+	case .Lam:
+		nd := instantiate_rec(k, ExprId(n.b), arg, lift)
+		nb := instantiate_rec(k, ExprId(n.c), arg, lift + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_lam(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .ForallE:
+		nd := instantiate_rec(k, ExprId(n.b), arg, lift)
+		nb := instantiate_rec(k, ExprId(n.c), arg, lift + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_forall(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .LetE:
+		nt := instantiate_rec(k, ExprId(n.b), arg, lift)
+		nv := instantiate_rec(k, ExprId(n.c), arg, lift)
+		nb := instantiate_rec(k, ExprId(n.d), arg, lift + 1)
+		if nt != ExprId(n.b) || nv != ExprId(n.c) || nb != ExprId(n.d) { res = k_mk_let(k, NameId(n.a), nt, nv, nb) }
+	case .Proj:
+		ns := instantiate_rec(k, ExprId(n.c), arg, lift)
+		if ns != ExprId(n.c) { res = k_mk_proj(k, NameId(n.a), n.b, ns) }
+	case .FVar, .Sort, .Const, .LitNat, .LitStr:
+	}
+	gen_subst_put(&k.subst_memo, mkey, res)
+	return res
+}
+
+// Simultaneous multi-beta instantiation: args[0] replaces outermost binder (BVar(n-1)),
+// args[n-1] replaces innermost binder (BVar(0)).
+instantiate_rev :: proc(k: ^Kernel, e: ExprId, args: []ExprId) -> ExprId {
+	if len(args) == 0 || e == EXPR_NIL { return e }
+	if len(args) == 1 { return instantiate(k, e, args[0]) }
+	if expr_get(k, e).loose_bvar_range == 0 { return e }
+	gen_subst_clear(&k.subst_memo)
+	return instantiate_rev_rec(k, e, args, 0)
+}
+
+instantiate_rev_rec :: proc(k: ^Kernel, e: ExprId, args: []ExprId, lift: u32) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	n := expr_get(k, e)
+	if n.loose_bvar_range <= lift { return e }
+	mkey := pack_u32_pair(u32(e), lift)
+	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached }
+	res := e
+	cnt := u32(len(args))
+	switch n.kind {
+	case .BVar:
+		eff := n.a - lift
+		if eff < cnt {
+			res = lift_expr(k, args[cnt - 1 - eff], lift)
+		} else {
+			res = k_mk_bvar(k, n.a - cnt)
+		}
+	case .App:
+		nf := instantiate_rev_rec(k, ExprId(n.a), args, lift)
+		na := instantiate_rev_rec(k, ExprId(n.b), args, lift)
+		if nf != ExprId(n.a) || na != ExprId(n.b) { res = k_mk_app(k, nf, na) }
+	case .Lam:
+		nd := instantiate_rev_rec(k, ExprId(n.b), args, lift)
+		nb := instantiate_rev_rec(k, ExprId(n.c), args, lift + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_lam(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .ForallE:
+		nd := instantiate_rev_rec(k, ExprId(n.b), args, lift)
+		nb := instantiate_rev_rec(k, ExprId(n.c), args, lift + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_forall(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .LetE:
+		nt := instantiate_rev_rec(k, ExprId(n.b), args, lift)
+		nv := instantiate_rev_rec(k, ExprId(n.c), args, lift)
+		nb := instantiate_rev_rec(k, ExprId(n.d), args, lift + 1)
+		if nt != ExprId(n.b) || nv != ExprId(n.c) || nb != ExprId(n.d) { res = k_mk_let(k, NameId(n.a), nt, nv, nb) }
+	case .Proj:
+		ns := instantiate_rev_rec(k, ExprId(n.c), args, lift)
+		if ns != ExprId(n.c) { res = k_mk_proj(k, NameId(n.a), n.b, ns) }
+	case .FVar, .Sort, .Const, .LitNat, .LitStr:
+	}
+	gen_subst_put(&k.subst_memo, mkey, res)
+	return res
+}
+
+abstract_fvar :: proc(k: ^Kernel, e: ExprId, fid: u32) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	if .Has_FVar not_in expr_get(k, e).flags { return e }
+	gen_subst_clear(&k.subst_memo)
+	return abstract_rec(k, e, fid, 0)
+}
+
+abstract_rec :: proc(k: ^Kernel, e: ExprId, fid: u32, depth: u32) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	n := expr_get(k, e)
+	if .Has_FVar not_in n.flags { return e }
+	mkey := pack_u32_pair(u32(e), depth)
+	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached }
+	res := e
+	switch n.kind {
+	case .FVar:
+		if n.a == fid { res = k_mk_bvar(k, depth) }
+	case .App:
+		nf := abstract_rec(k, ExprId(n.a), fid, depth)
+		na := abstract_rec(k, ExprId(n.b), fid, depth)
+		if nf != ExprId(n.a) || na != ExprId(n.b) { res = k_mk_app(k, nf, na) }
+	case .Lam:
+		nd := abstract_rec(k, ExprId(n.b), fid, depth)
+		nb := abstract_rec(k, ExprId(n.c), fid, depth + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_lam(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .ForallE:
+		nd := abstract_rec(k, ExprId(n.b), fid, depth)
+		nb := abstract_rec(k, ExprId(n.c), fid, depth + 1)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_forall(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .LetE:
+		nt := abstract_rec(k, ExprId(n.b), fid, depth)
+		nv := abstract_rec(k, ExprId(n.c), fid, depth)
+		nb := abstract_rec(k, ExprId(n.d), fid, depth + 1)
+		if nt != ExprId(n.b) || nv != ExprId(n.c) || nb != ExprId(n.d) { res = k_mk_let(k, NameId(n.a), nt, nv, nb) }
+	case .Proj:
+		ns := abstract_rec(k, ExprId(n.c), fid, depth)
+		if ns != ExprId(n.c) { res = k_mk_proj(k, NameId(n.a), n.b, ns) }
+	case .BVar, .Sort, .Const, .LitNat, .LitStr:
+	}
+	gen_subst_put(&k.subst_memo, mkey, res)
+	return res
+}
+
+instantiate_level_params :: proc(k: ^Kernel, e: ExprId, params: []NameId, lvls: []LevelId) -> ExprId {
+	if e == EXPR_NIL || len(params) == 0 { return e }
+	if .Has_Univ_Param not_in expr_get(k, e).flags { return e }
+	gen_subst_clear(&k.subst_memo)
+	return instantiate_lvl_rec(k, e, params, lvls)
+}
+
+instantiate_lvl_rec :: proc(k: ^Kernel, e: ExprId, params: []NameId, lvls: []LevelId) -> ExprId {
+	if e == EXPR_NIL { return EXPR_NIL }
+	n := expr_get(k, e)
+	if .Has_Univ_Param not_in n.flags { return e }
+	mkey := u64(e)
+	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached }
+	res := e
+	switch n.kind {
+	case .Sort:
+		nl := k_level_subst_params(k, LevelId(n.a), params, lvls)
+		if nl != LevelId(n.a) { res = k_mk_sort(k, nl) }
+	case .Const:
+		old_lvls := const_lvls_slice(k, n)
+		if len(old_lvls) > 0 {
+			buf: [16]LevelId
+			new_lvls := len(old_lvls) <= len(buf) ? buf[:len(old_lvls)] : make([]LevelId, len(old_lvls), context.temp_allocator)
+			changed := false
+			for lv, i in old_lvls {
+				nl := k_level_subst_params(k, lv, params, lvls)
+				new_lvls[i] = nl
+				if nl != lv { changed = true }
+			}
+			if changed { res = k_mk_const(k, NameId(n.a), new_lvls) }
+		}
+	case .App:
+		nf := instantiate_lvl_rec(k, ExprId(n.a), params, lvls)
+		na := instantiate_lvl_rec(k, ExprId(n.b), params, lvls)
+		if nf != ExprId(n.a) || na != ExprId(n.b) { res = k_mk_app(k, nf, na) }
+	case .Lam:
+		nd := instantiate_lvl_rec(k, ExprId(n.b), params, lvls)
+		nb := instantiate_lvl_rec(k, ExprId(n.c), params, lvls)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_lam(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .ForallE:
+		nd := instantiate_lvl_rec(k, ExprId(n.b), params, lvls)
+		nb := instantiate_lvl_rec(k, ExprId(n.c), params, lvls)
+		if nd != ExprId(n.b) || nb != ExprId(n.c) { res = k_mk_forall(k, NameId(n.a), nd, nb, n.binder_info) }
+	case .LetE:
+		nt := instantiate_lvl_rec(k, ExprId(n.b), params, lvls)
+		nv := instantiate_lvl_rec(k, ExprId(n.c), params, lvls)
+		nb := instantiate_lvl_rec(k, ExprId(n.d), params, lvls)
+		if nt != ExprId(n.b) || nv != ExprId(n.c) || nb != ExprId(n.d) { res = k_mk_let(k, NameId(n.a), nt, nv, nb) }
+	case .Proj:
+		ns := instantiate_lvl_rec(k, ExprId(n.c), params, lvls)
+		if ns != ExprId(n.c) { res = k_mk_proj(k, NameId(n.a), n.b, ns) }
+	case .BVar, .FVar, .LitNat, .LitStr:
+	}
+	gen_subst_put(&k.subst_memo, mkey, res)
+	return res
+}
+
+instantiate_rec_rhs :: proc(k: ^Kernel, e: ExprId, spine: []ExprId, fields: []ExprId) -> (ExprId, string) {
+	if e == EXPR_NIL { return EXPR_NIL, "recursor rule rhs is nil" }
+	if expr_get(k, e).loose_bvar_range == 0 { return e, "" }
+	gen_subst_clear(&k.subst_memo)
+	return instantiate_rec_rhs_rec(k, e, spine, fields, 0)
+}
+
+instantiate_rec_rhs_rec :: proc(k: ^Kernel, e: ExprId, spine: []ExprId, fields: []ExprId, lift: u32) -> (ExprId, string) {
+	if e == EXPR_NIL { return EXPR_NIL, "recursor rule rhs is nil" }
+	n := expr_get(k, e)
+	if n.loose_bvar_range <= lift { return e, "" }
+	mkey := pack_u32_pair(u32(e), lift)
+	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached, "" }
+	res := e
+	switch n.kind {
+	case .BVar:
+		eff := int(n.a) - int(lift)
+		if eff < 0 { return e, "" }
+		if eff < len(fields) {
+			res = lift_expr(k, fields[len(fields) - 1 - eff], lift)
+		} else {
+			si := eff - len(fields)
+			if si < len(spine) {
+				res = lift_expr(k, spine[len(spine) - 1 - si], lift)
+			} else {
+				return EXPR_NIL, fmt.tprintf("recursor rule rhs: unbound variable #%d", n.a)
+			}
+		}
+	case .App:
+		f1, e1 := instantiate_rec_rhs_rec(k, ExprId(n.a), spine, fields, lift)
+		if e1 != "" { return EXPR_NIL, e1 }
+		a1, e2 := instantiate_rec_rhs_rec(k, ExprId(n.b), spine, fields, lift)
+		if e2 != "" { return EXPR_NIL, e2 }
+		if f1 != ExprId(n.a) || a1 != ExprId(n.b) { res = k_mk_app(k, f1, a1) }
+	case .Lam:
+		d1, e1 := instantiate_rec_rhs_rec(k, ExprId(n.b), spine, fields, lift)
+		if e1 != "" { return EXPR_NIL, e1 }
+		b1, e2 := instantiate_rec_rhs_rec(k, ExprId(n.c), spine, fields, lift + 1)
+		if e2 != "" { return EXPR_NIL, e2 }
+		if d1 != ExprId(n.b) || b1 != ExprId(n.c) { res = k_mk_lam(k, NameId(n.a), d1, b1, n.binder_info) }
+	case .ForallE:
+		d1, e1 := instantiate_rec_rhs_rec(k, ExprId(n.b), spine, fields, lift)
+		if e1 != "" { return EXPR_NIL, e1 }
+		b1, e2 := instantiate_rec_rhs_rec(k, ExprId(n.c), spine, fields, lift + 1)
+		if e2 != "" { return EXPR_NIL, e2 }
+		if d1 != ExprId(n.b) || b1 != ExprId(n.c) { res = k_mk_forall(k, NameId(n.a), d1, b1, n.binder_info) }
+	case .LetE:
+		t1, e1 := instantiate_rec_rhs_rec(k, ExprId(n.b), spine, fields, lift)
+		if e1 != "" { return EXPR_NIL, e1 }
+		v1, e2 := instantiate_rec_rhs_rec(k, ExprId(n.c), spine, fields, lift)
+		if e2 != "" { return EXPR_NIL, e2 }
+		b1, e3 := instantiate_rec_rhs_rec(k, ExprId(n.d), spine, fields, lift + 1)
+		if e3 != "" { return EXPR_NIL, e3 }
+		if t1 != ExprId(n.b) || v1 != ExprId(n.c) || b1 != ExprId(n.d) { res = k_mk_let(k, NameId(n.a), t1, v1, b1) }
+	case .Proj:
+		a1, e1 := instantiate_rec_rhs_rec(k, ExprId(n.c), spine, fields, lift)
+		if e1 != "" { return EXPR_NIL, e1 }
+		if a1 != ExprId(n.c) { res = k_mk_proj(k, NameId(n.a), n.b, a1) }
+	case .FVar, .Sort, .Const, .LitNat, .LitStr:
+	}
+	gen_subst_put(&k.subst_memo, mkey, res)
+	return res, ""
+}
+
+// ---------- whnf ----------
+
+is_nat_binop_id :: #force_inline proc(ids: ^Builtin_Ids, cid: NameId) -> bool {
+	return cid == ids.nat_add || cid == ids.nat_mul || cid == ids.nat_sub ||
+		cid == ids.nat_div || cid == ids.nat_mod || cid == ids.nat_pow ||
+		cid == ids.nat_land || cid == ids.nat_lor || cid == ids.nat_xor ||
+		cid == ids.nat_shiftLeft || cid == ids.nat_shiftRight
+}
+
+eval_nat_binop :: proc(k: ^Kernel, cid: NameId, args: []ExprId) -> (u128, bool) {
+	if len(args) != 2 { return 0, false }
+	na, oka := expr_to_nat(k, args[0])
+	nb, okb := expr_to_nat(k, args[1])
+	if !oka || !okb { return 0, false }
+	ids := &k.env.ids
+	switch cid {
+	case ids.nat_add:
+		if na > max(u128) - nb { return 0, false }
+		return na + nb, true
+	case ids.nat_mul:
+		if nb != 0 && na > max(u128) / nb { return 0, false }
+		return na * nb, true
+	case ids.nat_sub:
+		return na >= nb ? na - nb : 0, true
+	case ids.nat_div:
+		if nb == 0 { return 0, true }
+		return na / nb, true
+	case ids.nat_mod:
+		if nb == 0 { return na, true }
+		return na % nb, true
+	case ids.nat_pow:
+		if na == 0 { return nb == 0 ? 1 : 0, true }
+		if na == 1 { return 1, true }
+		res: u128 = 1
+		i: u128 = 0
+		for i < nb {
+			if res > max(u128) / na { return 0, false }
+			res *= na
+			i += 1
+		}
+		return res, true
+	case ids.nat_land:
+		return na & nb, true
+	case ids.nat_lor:
+		return na | nb, true
+	case ids.nat_xor:
+		return na ~ nb, true
+	case ids.nat_shiftLeft:
+		if na == 0 { return 0, true }
+		if nb >= 128 { return 0, false }
+		mult := u128(1) << u128(nb)
+		if na > max(u128) / mult { return 0, false }
+		return na * mult, true
+	case ids.nat_shiftRight:
+		if nb >= 128 { return 0, true }
+		return na / (u128(1) << u128(nb)), true
+	}
+	return 0, false
+}
+
+expr_to_nat :: proc(k: ^Kernel, e: ExprId) -> (u128, bool) {
+	if e == EXPR_NIL { return 0, false }
+	ids := &k.env.ids
+	{
+		buf: [16]ExprId
+		head, args := collect_spine(k, e, buf[:])
+		hn := expr_get(k, head)
+		if hn.kind == .Const && is_nat_binop_id(ids, NameId(hn.a)) {
+			if v, ok := eval_nat_binop(k, NameId(hn.a), args); ok { return v, true }
+		}
+	}
+	nf, err := whnf(k, e)
+	if err != "" { return 0, false }
+	{
+		buf: [16]ExprId
+		head, args := collect_spine(k, nf, buf[:])
+		hn := expr_get(k, head)
+		if hn.kind == .Const && is_nat_binop_id(ids, NameId(hn.a)) {
+			if v, ok := eval_nat_binop(k, NameId(hn.a), args); ok { return v, true }
+		}
+	}
+	return nat_of_nf(k, nf, 0)
+}
+
+nat_of_nf :: proc(k: ^Kernel, e: ExprId, depth: int) -> (u128, bool) {
+	if e == EXPR_NIL || depth > 10000 { return 0, false }
+	n := expr_get(k, e)
+	if n.kind == .LitNat {
+		return u128(u64(n.a) | (u64(n.b) << 32)), true
+	}
+	buf: [8]ExprId
+	head, args := collect_spine(k, e, buf[:])
+	hn := expr_get(k, head)
+	if hn.kind == .Const {
+		cid := NameId(hn.a)
+		if cid == k.env.ids.nat_zero && len(args) == 0 {
+			return 0, true
+		}
+		if cid == k.env.ids.nat_succ && len(args) == 1 {
+			sub, ok := nat_of_nf(k, args[0], depth + 1)
+			if ok {
+				if sub == max(u128) { return 0, false }
+				return sub + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+bool_const :: #force_inline proc(k: ^Kernel, b: bool) -> ExprId {
+	return k_mk_const(k, b ? k.env.ids.bool_true : k.env.ids.bool_false)
+}
+
+// O(1) constructor view: LitNat(0) -> Nat.zero, LitNat(n>0) -> Nat.succ [LitNat(n-1)].
+whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprId) -> (ctor_id: NameId, fields: []ExprId, ok: bool, err: string) {
+	nf, werr := whnf_no_delta(k, e)
+	if werr != "" { return NAME_ANON, nil, false, werr }
+
+	match_nf :: proc(k: ^Kernel, term: ExprId, ind_id: NameId, field_buf: []ExprId) -> (NameId, []ExprId, bool) {
+		tn := expr_get(k, term)
+		if tn.kind == .LitNat && ind_id == k.env.ids.nat {
+			v := u64(tn.a) | (u64(tn.b) << 32)
+			if v > 100000 { return NAME_ANON, nil, false }
+			if v == 0 {
+				return k.env.ids.nat_zero, nil, true
+			}
+			field_buf[0] = k_mk_litnat(k, v - 1)
+			return k.env.ids.nat_succ, field_buf[:1], true
+		}
+		sbuf: [64]ExprId
+		head, args := collect_spine(k, term, sbuf[:])
+		hn := expr_get(k, head)
+		if hn.kind == .Const {
+			cd, cok := env_get_id(k.env, NameId(hn.a))
+			if cok && cd.kind == .Ctor && cd.ind_id == ind_id {
+				ind, iok := env_get_id(k.env, ind_id)
+				nparams := iok ? int(ind.num_params) : 0
+				if len(args) >= nparams {
+					nfields := len(args) - nparams
+					if nfields == 0 { return NameId(hn.a), nil, true }
+					out := nfields <= len(field_buf) ? field_buf[:nfields] : make([]ExprId, nfields, context.temp_allocator)
+					for i in 0 ..< nfields { out[i] = args[nparams + i] }
+					return NameId(hn.a), out, true
+				}
+			}
+		}
+		return NAME_ANON, nil, false
+	}
+
+	if cid, fs, matched := match_nf(k, nf, ind_id, field_buf); matched {
+		return cid, fs, true, ""
+	}
+	nf2, werr2 := whnf(k, e)
+	if werr2 != "" { return NAME_ANON, nil, false, "" }
+	if nf2 != nf {
+		if cid, fs, matched := match_nf(k, nf2, ind_id, field_buf); matched {
+			return cid, fs, true, ""
+		}
+	}
+	return NAME_ANON, nil, false, ""
+}
+
+is_ctor_of :: proc(k: ^Kernel, e: ExprId, ind_id: NameId) -> bool {
+	fbuf: [16]ExprId
+	_, _, ok, _ := whnf_ctor_view(k, e, ind_id, fbuf[:])
+	return ok
+}
+
+special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, args: []ExprId) -> (result: ExprId, handled: bool, err: string) {
+	ids := &k.env.ids
+	if head_id == ids.nat_succ && len(args) == 1 {
+		if n, okk := expr_to_nat(k, args[0]); okk && n < u128(max(u64)) {
+			return k_mk_litnat(k, u64(n + 1)), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_add || head_id == ids.nat_mul || head_id == ids.nat_sub {
+		if len(args) == 2 {
+			na, oka := expr_to_nat(k, args[0])
+			nb, okb := expr_to_nat(k, args[1])
+			if !oka || !okb {
+				fbuf: [4]ExprId
+				cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
+				if okb2 && head_id == ids.nat_add {
+					if cb == ids.nat_zero { return args[0], true, "" }
+					if len(fb) >= 1 {
+						return k_mk_app(k, k_mk_const(k, ids.nat_succ), k_app_spine(k, k_mk_const(k, ids.nat_add), []ExprId{args[0], fb[0]})), true, ""
+					}
+				}
+				if okb2 && head_id == ids.nat_mul {
+					if cb == ids.nat_zero { return k_mk_litnat(k, 0), true, "" }
+					if len(fb) >= 1 {
+						return k_app_spine(k, k_mk_const(k, ids.nat_add), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{args[0], fb[0]}), args[0]}), true, ""
+					}
+				}
+				if okb2 && head_id == ids.nat_sub {
+					if cb == ids.nat_zero { return args[0], true, "" }
+					if len(fb) >= 1 {
+						return k_mk_app(k, k_mk_const(k, ids.nat_pred), k_app_spine(k, k_mk_const(k, ids.nat_sub), []ExprId{args[0], fb[0]})), true, ""
+					}
+				}
+			}
+			if oka && okb {
+				v: u128
+				if head_id == ids.nat_add {
+					if na > max(u128) - nb { return EXPR_NIL, false, "" }
+					v = na + nb
+				} else if head_id == ids.nat_mul {
+					if nb != 0 && na > max(u128) / nb { return EXPR_NIL, false, "" }
+					v = na * nb
+				} else {
+					v = na >= nb ? na - nb : 0
+				}
+				if v > u128(max(u64)) { return EXPR_NIL, false, "" }
+				return k_mk_litnat(k, u64(v)), true, ""
+			}
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_beq && len(args) == 2 {
+		na, oka := expr_to_nat(k, args[0])
+		nb, okb := expr_to_nat(k, args[1])
+		if oka && okb { return bool_const(k, na == nb), true, "" }
+		fbuf1: [4]ExprId
+		fbuf2: [4]ExprId
+		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf1[:])
+		cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf2[:])
+		if oka2 && okb2 {
+			if ca == ids.nat_zero && cb == ids.nat_zero { return bool_const(k, true), true, "" }
+			if ca == ids.nat_zero || cb == ids.nat_zero { return bool_const(k, false), true, "" }
+			if len(fa) >= 1 && len(fb) >= 1 {
+				return k_app_spine(k, k_mk_const(k, ids.nat_beq), []ExprId{fa[0], fb[0]}), true, ""
+			}
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_ble && len(args) == 2 {
+		na, oka := expr_to_nat(k, args[0])
+		nb, okb := expr_to_nat(k, args[1])
+		if oka && okb { return bool_const(k, na <= nb), true, "" }
+		fbuf1: [4]ExprId
+		fbuf2: [4]ExprId
+		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf1[:])
+		cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf2[:])
+		if oka2 && okb2 {
+			if ca == ids.nat_zero { return bool_const(k, true), true, "" }
+			if cb == ids.nat_zero { return bool_const(k, false), true, "" }
+			if len(fa) >= 1 && len(fb) >= 1 {
+				return k_app_spine(k, k_mk_const(k, ids.nat_ble), []ExprId{fa[0], fb[0]}), true, ""
+			}
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_div && len(args) == 2 {
+		if v, okv := eval_nat_binop(k, head_id, args); okv {
+			if v > u128(max(u64)) { return EXPR_NIL, false, "" }
+			return k_mk_litnat(k, u64(v)), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_mod && len(args) == 2 {
+		na, oka := expr_to_nat(k, args[0])
+		nb, okb := expr_to_nat(k, args[1])
+		if oka && okb {
+			v := nb == 0 ? na : na % nb
+			if v > u128(max(u64)) { return EXPR_NIL, false, "" }
+			return k_mk_litnat(k, u64(v)), true, ""
+		}
+		fbuf: [4]ExprId
+		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf[:])
+		if oka2 && ca == ids.nat_zero { return k_mk_litnat(k, 0), true, "" }
+		if oka2 && ca == ids.nat_succ && len(fa) >= 1 {
+			succ_a := k_mk_app(k, k_mk_const(k, ids.nat_succ), fa[0])
+			le_app := k_app_spine(k, k_mk_const(k, ids.le_le, []LevelId{LEVEL_ZERO}), []ExprId{k_mk_const(k, ids.nat), k_mk_const(k, ids.instLENat), args[1], succ_a})
+			dec_app := k_app_spine(k, k_mk_const(k, ids.nat_decLe), []ExprId{args[1], succ_a})
+			core_app := k_app_spine(k, k_mk_const(k, ids.nat_modCore), []ExprId{succ_a, args[1]})
+			return k_app_spine(k, k_mk_const(k, ids.ite, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), le_app, dec_app, core_app, succ_a}), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_pow && len(args) == 2 {
+		_, oka := expr_to_nat(k, args[0])
+		_, okb := expr_to_nat(k, args[1])
+		if !oka || !okb {
+			fbuf: [4]ExprId
+			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
+			if okb2 {
+				if cb == ids.nat_zero { return k_mk_litnat(k, 1), true, "" }
+				if len(fb) >= 1 {
+					return k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_pow), []ExprId{args[0], fb[0]}), args[0]}), true, ""
+				}
+			}
+		}
+		if oka && okb {
+			v, okv := eval_nat_binop(k, head_id, args)
+			if !okv || v > u128(max(u64)) { return EXPR_NIL, false, "" }
+			return k_mk_litnat(k, u64(v)), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if (head_id == ids.nat_land || head_id == ids.nat_lor || head_id == ids.nat_xor) && len(args) == 2 {
+		if v, okv := eval_nat_binop(k, head_id, args); okv {
+			if v > u128(max(u64)) { return EXPR_NIL, false, "" }
+			return k_mk_litnat(k, u64(v)), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_shiftLeft && len(args) == 2 {
+		_, oka := expr_to_nat(k, args[0])
+		_, okb := expr_to_nat(k, args[1])
+		if !oka || !okb {
+			fbuf: [4]ExprId
+			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
+			if okb2 && cb == ids.nat_zero { return args[0], true, "" }
+			if okb2 && cb == ids.nat_succ && len(fb) >= 1 {
+				return k_app_spine(k, k_mk_const(k, ids.nat_shiftLeft), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{k_mk_litnat(k, 2), args[0]}), fb[0]}), true, ""
+			}
+		}
+		if oka && okb {
+			v, okv := eval_nat_binop(k, head_id, args)
+			if !okv || v > u128(max(u64)) { return EXPR_NIL, false, "" }
+			return k_mk_litnat(k, u64(v)), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_shiftRight && len(args) == 2 {
+		_, oka := expr_to_nat(k, args[0])
+		_, okb := expr_to_nat(k, args[1])
+		if !oka || !okb {
+			fbuf: [4]ExprId
+			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
+			if okb2 && cb == ids.nat_zero { return args[0], true, "" }
+			if okb2 && cb == ids.nat_succ && len(fb) >= 1 {
+				return k_app_spine(k, k_mk_const(k, ids.nat_div), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_shiftRight), []ExprId{args[0], fb[0]}), k_mk_litnat(k, 2)}), true, ""
+			}
+		}
+		if oka && okb {
+			v, okv := eval_nat_binop(k, head_id, args)
+			if !okv || v > u128(max(u64)) { return EXPR_NIL, false, "" }
+			return k_mk_litnat(k, u64(v)), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.nat_decEq && len(args) == 2 {
+		na, oka := expr_to_nat(k, args[0])
+		nb, okb := expr_to_nat(k, args[1])
+		if oka && okb && na == nb && na <= u128(max(u64)) {
+			lt := k_mk_litnat(k, u64(na))
+			eq_ty := k_app_spine(k, k_mk_const(k, ids.eq, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), lt, lt})
+			proof := k_app_spine(k, k_mk_const(k, ids.eq_refl, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), lt})
+			return k_app_spine(k, k_mk_const(k, ids.decidable_isTrue), []ExprId{eq_ty, proof}), true, ""
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.bool_reflects && len(args) == 2 {
+		bw, werr := whnf_no_delta(k, args[0])
+		if werr != "" { return EXPR_NIL, false, werr }
+		sbuf: [8]ExprId
+		bhead, _ := collect_spine(k, bw, sbuf[:])
+		bn := expr_get(k, bhead)
+		if bn.kind == .Const {
+			if NameId(bn.a) == ids.bool_true { return args[1], true, "" }
+			if NameId(bn.a) == ids.bool_false { return k_mk_app(k, k_mk_const(k, ids.not_), args[1]), true, "" }
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.quot_lift && len(args) >= 6 {
+		q := args[5]
+		f := args[3]
+		fbuf: [4]ExprId
+		cn, _, okk, werr := whnf_ctor_view(k, q, ids.quot, fbuf[:])
+		if werr != "" { return EXPR_NIL, false, werr }
+		if okk && cn == ids.quot_mk {
+			qnf, _ := whnf_no_delta(k, q)
+			qbuf: [8]ExprId
+			_, qargs := collect_spine(k, qnf, qbuf[:])
+			if len(qargs) >= 1 {
+				res := k_mk_app(k, f, qargs[len(qargs) - 1])
+				if len(args) > 6 { res = k_app_spine(k, res, args[6:]) }
+				return res, true, ""
+			}
+		}
+		return EXPR_NIL, false, ""
+	}
+	if head_id == ids.quot_ind && len(args) >= 5 {
+		q := args[4]
+		h := args[3]
+		fbuf: [4]ExprId
+		cn, _, okk, werr := whnf_ctor_view(k, q, ids.quot, fbuf[:])
+		if werr != "" { return EXPR_NIL, false, werr }
+		if okk && cn == ids.quot_mk {
+			qnf, _ := whnf_no_delta(k, q)
+			qbuf: [8]ExprId
+			_, qargs := collect_spine(k, qnf, qbuf[:])
+			if len(qargs) >= 1 {
+				res := k_mk_app(k, h, qargs[len(qargs) - 1])
+				if len(args) > 5 { res = k_app_spine(k, res, args[5:]) }
+				return res, true, ""
+			}
+		}
+		return EXPR_NIL, false, ""
+	}
+
+	// Recursor iota
+	decl, dok := env_get_id(k.env, head_id)
+	if dok && decl.kind == .Recursor {
+		needed := int(decl.num_params + decl.num_motives + decl.num_minors + decl.num_indices + 1)
+		if needed <= 0 || len(args) < needed { return EXPR_NIL, false, "" }
+		major := args[needed - 1]
+		fbuf: [32]ExprId
+		ctor_id, fields, is_ctor, werr := whnf_ctor_view(k, major, decl.rec_ind_id, fbuf[:])
+		if werr != "" { return EXPR_NIL, false, werr }
+		if !is_ctor && decl.k_flag && len(decl.rules) == 1 {
+			rc := decl.rules[0]
+			cd, cok := env_get_id(k.env, rc.ctor_id)
+			if cok && cd.num_fields == 0 {
+				maj_ty, e1 := infer_type_only(k, major)
+				cand_ty := EXPR_NIL
+				e2 := "no type"
+				if e1 == "" {
+					mw, werrk := whnf(k, maj_ty)
+					if werrk == "" {
+						mbuf: [16]ExprId
+						mhead, _ := collect_spine(k, mw, mbuf[:])
+						mhn := expr_get(k, mhead)
+						if mhn.kind == .Const {
+							cand_args := args[:int(decl.num_params)]
+							lbuf: [16]LevelId
+							cand := k_app_spine(k, k_mk_const(k, rc.ctor_id, copy_const_lvls(k, mhn, lbuf[:])), cand_args)
+							cand_ty, e2 = infer_type_only(k, cand)
+						}
+					}
+				}
+				if e1 == "" && e2 == "" {
+					eqk, derr := is_def_eq(k, cand_ty, maj_ty)
+					if derr != "" { return EXPR_NIL, true, derr }
+					if eqk {
+						ctor_id = rc.ctor_id
+						fields = nil
+						is_ctor = true
+					}
+				}
+			}
+		}
+		if !is_ctor { return EXPR_NIL, false, "" }
+		rule_rhs := EXPR_NIL
+		rule_found := false
+		for r in decl.rules {
+			if r.ctor_id == ctor_id { rule_rhs = r.rhs; rule_found = true; break }
+		}
+		spine := args[:needed]
+		if rule_found && rule_rhs != EXPR_NIL {
+			tmpl := instantiate_level_params(k, rule_rhs, decl.level_params, head_lvls)
+			res, rerr := instantiate_rec_rhs(k, tmpl, spine, fields)
+			if rerr != "" { return EXPR_NIL, true, rerr }
+			if len(args) > needed { res = k_app_spine(k, res, args[needed:]) }
+			return res, true, ""
+		}
+		// Generic fallback (when rules have nil rhs)
+		cd, cok := env_get_id(k.env, ctor_id)
+		if !cok { return EXPR_NIL, false, "" }
+		minor_pos := int(decl.num_params + decl.num_motives + cd.ctor_idx)
+		if minor_pos >= needed - 1 { return EXPR_NIL, false, "" }
+		minor := args[minor_pos]
+		res_args: [dynamic]ExprId
+		res_args.allocator = context.temp_allocator
+		head_expr := k_mk_const(k, head_id, head_lvls)
+		for f in fields {
+			append(&res_args, f)
+			if is_ctor_of(k, f, decl.rec_ind_id) || expr_get(k, f).kind == .LitNat {
+				rcall := k_app_spine(k, head_expr, args[:needed - 1])
+				rcall = k_mk_app(k, rcall, f)
+				append(&res_args, rcall)
+			}
+		}
+		res := k_app_spine(k, minor, res_args[:])
+		if len(args) > needed { res = k_app_spine(k, res, args[needed:]) }
+		return res, true, ""
+	}
+	return EXPR_NIL, false, ""
+}
+
+whnf_no_delta :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
+	if e_in == EXPR_NIL { return EXPR_NIL, "whnf of nil expression" }
+	cur := e_in
+	sbuf: [64]ExprId
+	lbuf: [32]ExprId
+	for _ in 0 ..< 100000 {
+		if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
+		cn := expr_get(k, cur)
+		switch cn.kind {
+		case .LetE:
+			cur = instantiate(k, ExprId(cn.d), ExprId(cn.c))
+			continue
+		case .FVar:
+			if _, lval, ok := local_lookup(&k.local, cn.a); ok && lval != EXPR_NIL {
+				cur = lval
+				continue
+			}
+			return cur, ""
+		case .Proj:
+			sc_nf, serr := whnf_no_delta(k, ExprId(cn.c))
+			if serr != "" { return EXPR_NIL, serr }
+			proj_extract :: proc(k: ^Kernel, sc: ExprId, struct_id: NameId, pidx: u32, sbuf: []ExprId) -> (ExprId, bool) {
+				shead, sargs := collect_spine(k, sc, sbuf)
+				shn := expr_get(k, shead)
+				if shn.kind == .Const {
+					cd, cok := env_get_id(k.env, NameId(shn.a))
+					if cok && cd.kind == .Ctor && cd.ind_id == struct_id {
+						ind, iok := env_get_id(k.env, struct_id)
+						nparams := iok ? ind.num_params : 0
+						if u32(len(sargs)) >= nparams + cd.num_fields {
+							fi := nparams + pidx
+							if fi >= nparams && fi < u32(len(sargs)) {
+								return sargs[fi], true
+							}
+						}
+					}
+				}
+				return EXPR_NIL, false
+			}
+			if val, ok := proj_extract(k, sc_nf, NameId(cn.a), cn.b, sbuf[:]); ok {
+				cur = val
+				continue
+			}
+			sc2, werr2 := whnf(k, ExprId(cn.c))
+			if werr2 == "" && sc2 != sc_nf {
+				if val, ok := proj_extract(k, sc2, NameId(cn.a), cn.b, sbuf[:]); ok {
+					cur = val
+					continue
+				}
+			}
+			return cur, ""
+		case .App:
+			head, args := collect_spine(k, cur, sbuf[:])
+			hn := expr_get(k, head)
+			if hn.kind == .Lam && len(args) > 0 {
+				// Peel consecutive Lam binders and beta-reduce simultaneously.
+				n_lams := 0
+				lam_body := head
+				for n_lams < len(args) && n_lams < len(lbuf) {
+					ln := expr_get(k, lam_body)
+					if ln.kind != .Lam { break }
+					lbuf[n_lams] = args[n_lams]
+					lam_body = ExprId(ln.c)
+					n_lams += 1
+				}
+				res := instantiate_rev(k, lam_body, lbuf[:n_lams])
+				if n_lams < len(args) {
+					res = k_app_spine(k, res, args[n_lams:])
+				}
+				cur = res
+				continue
+			}
+			if hn.kind == .FVar {
+				if _, lval, ok := local_lookup(&k.local, hn.a); ok && lval != EXPR_NIL {
+					cur = k_app_spine(k, lval, args)
+					continue
+				}
+				return cur, ""
+			}
+			if hn.kind == .LetE {
+				cur = k_app_spine(k, instantiate(k, ExprId(hn.d), ExprId(hn.c)), args)
+				continue
+			}
+			if hn.kind == .Proj {
+				nh, serr := whnf_no_delta(k, head)
+				if serr != "" { return EXPR_NIL, serr }
+				if nh != head {
+					cur = k_app_spine(k, nh, args)
+					continue
+				}
+				return cur, ""
+			}
+			if hn.kind == .Const {
+				lbuf2: [16]LevelId
+				res, handled, rerr := special_const_reduce(k, NameId(hn.a), copy_const_lvls(k, hn, lbuf2[:]), args)
+				if rerr != "" { return EXPR_NIL, rerr }
+				if handled {
+					cur = res
+					continue
+				}
+				return cur, ""
+			}
+			return cur, ""
+		case .BVar, .Sort, .Const, .Lam, .ForallE, .LitNat, .LitStr:
+			return cur, ""
+		}
+	}
+	return EXPR_NIL, "whnf_no_delta iteration limit exceeded"
+}
+
+delta_unfold :: proc(k: ^Kernel, e: ExprId) -> (ExprId, bool, string) {
+	sbuf: [64]ExprId
+	head, args := collect_spine(k, e, sbuf[:])
+	hn := expr_get(k, head)
+	if hn.kind != .Const { return e, false, "" }
+	cid := NameId(hn.a)
+	decl, ok := env_get_id(k.env, cid)
+	if !ok || decl.kind != .Def || decl.value == EXPR_NIL { return e, false, "" }
+	lbuf: [16]LevelId
+	hlvls := copy_const_lvls(k, hn, lbuf[:])
+	if len(hlvls) != len(decl.level_params) {
+		return EXPR_NIL, false, fmt.tprintf("constant %s: level arity mismatch in delta unfold", env_name_str(k.env, cid))
+	}
+	unfolded := instantiate_level_params(k, decl.value, decl.level_params, hlvls)
+	if len(args) > 0 { unfolded = k_app_spine(k, unfolded, args) }
+	return unfolded, true, ""
+}
+
+whnf :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
+	if e == EXPR_NIL { return whnf_impl(k, e) }
+	cacheable := !k.in_proof_irrel && !k.in_struct_eta
+	if cacheable {
+		if r, hit := flat_u32_get(&k.whnf_cache, u32(e)); hit { return ExprId(r), "" }
+	}
+	if k.depth > 1500 { return EXPR_NIL, "whnf recursion depth exceeded" }
+	k.depth += 1
+	r, err := whnf_impl(k, e)
+	k.depth -= 1
+	if err == "" && cacheable {
+		flat_u32_put(&k.whnf_cache, u32(e), u32(r))
+	}
+	return r, err
+}
+
+whnf_impl :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
+	cur := e
+	for _ in 0 ..< 10000 {
+		if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
+		nf, err := whnf_no_delta(k, cur)
+		if err != "" { return EXPR_NIL, err }
+		unf, did, derr := delta_unfold(k, nf)
+		if derr != "" { return EXPR_NIL, derr }
+		if !did { return nf, "" }
+		cur = unf
+	}
+	return EXPR_NIL, "whnf iteration limit exceeded"
+}
+
+// ---------- Type inference ----------
+
+ensure_sort :: proc(k: ^Kernel, ty: ExprId) -> (LevelId, string) {
+	w, err := whnf(k, ty)
+	if err != "" { return LEVEL_ZERO, err }
+	wn := expr_get(k, w)
+	if wn.kind != .Sort {
+		return LEVEL_ZERO, fmt.tprintf("expected Sort, got %s", expr_repr(k, w))
+	}
+	return LevelId(wn.a), ""
+}
+
+infer_type :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
+	return infer_type_core(k, e, false)
+}
+
+infer_type_only :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
+	return infer_type_core(k, e, true)
+}
+
+infer_type_core :: proc(k: ^Kernel, e: ExprId, infer_only: bool) -> (ExprId, string) {
+	if e == EXPR_NIL { return infer_type_impl(k, e, infer_only) }
+	cacheable := !k.in_proof_irrel && !k.in_struct_eta
+	if cacheable {
+		if infer_only {
+			if ty, hit := flat_u32_get(&k.infer_only_cache, u32(e)); hit { return ExprId(ty), "" }
+		} else {
+			if ty, hit := flat_u32_get(&k.infer_cache, u32(e)); hit { return ExprId(ty), "" }
+		}
+	}
+	if k.depth > 1500 { return EXPR_NIL, "infer recursion depth exceeded" }
+	k.depth += 1
+	ty, err := infer_type_impl(k, e, infer_only)
+	k.depth -= 1
+	if err == "" && cacheable {
+		if !infer_only {
+			flat_u32_put(&k.infer_cache, u32(e), u32(ty))
+		}
+		flat_u32_put(&k.infer_only_cache, u32(e), u32(ty))
+	}
+	return ty, err
+}
+
+eta_expand_rec :: proc(k: ^Kernel, e: ExprId) -> (ExprId, bool) {
+	sbuf: [64]ExprId
+	head, args := collect_spine(k, e, sbuf[:])
+	hn := expr_get(k, head)
+	if hn.kind != .Const { return EXPR_NIL, false }
+	decl, dok := env_get_id(k.env, NameId(hn.a))
+	if !dok || decl.kind != .Recursor { return EXPR_NIL, false }
+	needed := int(decl.num_params + decl.num_motives + decl.num_minors + decl.num_indices + 1)
+	if needed <= 0 || len(args) < needed { return EXPR_NIL, false }
+	ind, iok := env_get_id(k.env, decl.rec_ind_id)
+	if !iok || ind.kind != .Inductive || len(ind.ctor_ids) != 1 { return EXPR_NIL, false }
+	ctor, cok := env_get_id(k.env, ind.ctor_ids[0])
+	if !cok || ctor.kind != .Ctor { return EXPR_NIL, false }
+	minor_pos := int(decl.num_params + decl.num_motives)
+	major := args[needed - 1]
+	res := args[minor_pos]
+	for j in 0 ..< ctor.num_fields {
+		res = k_mk_app(k, res, k_mk_proj(k, decl.rec_ind_id, j, major))
+	}
+	for i in needed ..< len(args) {
+		res = k_mk_app(k, res, args[i])
+	}
+	return res, true
+}
+
+infer_type_impl :: proc(k: ^Kernel, e: ExprId, infer_only: bool) -> (ExprId, string) {
+	if e == EXPR_NIL { return EXPR_NIL, "infer_type of nil expression" }
+	if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
+	n := expr_get(k, e)
+	switch n.kind {
+	case .BVar:
+		return EXPR_NIL, fmt.tprintf("unbound de Bruijn variable #%d", n.a)
+	case .FVar:
+		if ty, _, ok := local_lookup(&k.local, n.a); ok {
+			return ty, ""
+		}
+		return EXPR_NIL, fmt.tprintf("unbound free variable f%d", n.a)
+	case .Sort:
+		return k_mk_sort(k, k_level_succ(k, LevelId(n.a))), ""
+	case .Const:
+		cid := NameId(n.a)
+		decl, ok := env_get_id(k.env, cid)
+		if !ok {
+			return EXPR_NIL, fmt.tprintf("unknown constant %s", env_name_str(k.env, cid))
+		}
+		if decl.type == EXPR_NIL {
+			return EXPR_NIL, fmt.tprintf("constant %s has no type", env_name_str(k.env, cid))
+		}
+		lbuf: [16]LevelId
+		lvls := copy_const_lvls(k, n, lbuf[:])
+		if len(lvls) != len(decl.level_params) {
+			return EXPR_NIL, fmt.tprintf("constant %s: expected %d level argument(s), got %d", env_name_str(k.env, cid), len(decl.level_params), len(lvls))
+		}
+		return instantiate_level_params(k, decl.type, decl.level_params, lvls), ""
+	case .App:
+		fn_ty, err := infer_type_core(k, ExprId(n.a), infer_only)
+		if err != "" { return EXPR_NIL, err }
+		w, werr := whnf(k, fn_ty)
+		if werr != "" { return EXPR_NIL, werr }
+		wn := expr_get(k, w)
+		for wn.kind != .ForallE {
+			ew, eok := eta_expand_rec(k, w)
+			if !eok { break }
+			nw, werr2 := whnf(k, ew)
+			if werr2 != "" { return EXPR_NIL, werr2 }
+			w = nw
+			wn = expr_get(k, w)
+		}
+		if wn.kind != .ForallE {
+			return EXPR_NIL, fmt.tprintf("application of non-function: head type %s is not a Pi type", expr_repr(k, w))
+		}
+		if !infer_only {
+			arg_ty, aerr := infer_type_core(k, ExprId(n.b), false)
+			if aerr != "" { return EXPR_NIL, aerr }
+			eq, derr := is_def_eq(k, arg_ty, ExprId(wn.b))
+			if derr != "" { return EXPR_NIL, derr }
+			if !eq {
+				return EXPR_NIL, fmt.tprintf("argument type mismatch: got %s, expected %s", expr_repr(k, arg_ty), expr_repr(k, ExprId(wn.b)))
+			}
+		}
+		return instantiate(k, ExprId(wn.c), ExprId(n.b)), ""
+	case .Lam:
+		if !infer_only {
+			dom_ty, err := infer_type_core(k, ExprId(n.b), false)
+			if err != "" { return EXPR_NIL, err }
+			if _, serr := ensure_sort(k, dom_ty); serr != "" {
+				return EXPR_NIL, fmt.tprintf("lambda domain is not a sort: %s", serr)
+			}
+		}
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(n.b), EXPR_NIL)
+		body_ty, berr := infer_type_core(k, instantiate(k, ExprId(n.c), k_mk_fvar(k, fid)), infer_only)
+		local_pop_to(&k.local, saved)
+		if berr != "" { return EXPR_NIL, berr }
+		return k_mk_forall(k, NameId(n.a), ExprId(n.b), abstract_fvar(k, body_ty, fid), n.binder_info), ""
+	case .ForallE:
+		dom_ty, err := infer_type_core(k, ExprId(n.b), infer_only)
+		if err != "" { return EXPR_NIL, err }
+		u, serr := ensure_sort(k, dom_ty)
+		if serr != "" { return EXPR_NIL, serr }
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(n.b), EXPR_NIL)
+		body_ty, berr := infer_type_core(k, instantiate(k, ExprId(n.c), k_mk_fvar(k, fid)), infer_only)
+		local_pop_to(&k.local, saved)
+		if berr != "" { return EXPR_NIL, berr }
+		v, serr2 := ensure_sort(k, body_ty)
+		if serr2 != "" { return EXPR_NIL, serr2 }
+		return k_mk_sort(k, k_level_imax(k, u, v)), ""
+	case .LetE:
+		if !infer_only {
+			ty_ty, err := infer_type_core(k, ExprId(n.b), false)
+			if err != "" { return EXPR_NIL, err }
+			if _, serr := ensure_sort(k, ty_ty); serr != "" { return EXPR_NIL, serr }
+			val_ty, verr := infer_type_core(k, ExprId(n.c), false)
+			if verr != "" { return EXPR_NIL, verr }
+			eq, derr := is_def_eq(k, val_ty, ExprId(n.b))
+			if derr != "" { return EXPR_NIL, derr }
+			if !eq {
+				return EXPR_NIL, fmt.tprintf("let value type mismatch: got %s, expected %s", expr_repr(k, val_ty), expr_repr(k, ExprId(n.b)))
+			}
+		}
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(n.b), ExprId(n.c))
+		res, rerr := infer_type_core(k, instantiate(k, ExprId(n.d), k_mk_fvar(k, fid)), infer_only)
+		local_pop_to(&k.local, saved)
+		if rerr != "" { return EXPR_NIL, rerr }
+		return k_mk_let(k, NameId(n.a), ExprId(n.b), ExprId(n.c), abstract_fvar(k, res, fid)), ""
+	case .Proj:
+		return infer_proj(k, n, infer_only)
+	case .LitNat:
+		return k_mk_const(k, k.env.ids.nat), ""
+	case .LitStr:
+		return k_mk_const(k, k.env.ids.str), ""
+	}
+	return EXPR_NIL, "infer_type: unknown expression kind"
+}
+
+infer_proj :: proc(k: ^Kernel, n: Expr_Node, infer_only: bool) -> (ExprId, string) {
+	struct_id := NameId(n.a)
+	pidx := n.b
+	scrut := ExprId(n.c)
+	struct_name := env_name_str(k.env, struct_id)
+	s_ty, err := infer_type_core(k, scrut, infer_only)
+	if err != "" { return EXPR_NIL, err }
+	w, werr := whnf(k, s_ty)
+	if werr != "" { return EXPR_NIL, werr }
+	sbuf: [32]ExprId
+	head, sargs := collect_spine(k, w, sbuf[:])
+	hn := expr_get(k, head)
+	if hn.kind != .Const {
+		return EXPR_NIL, fmt.tprintf("projection %s.%d: scrutinee type %s is not an inductive", struct_name, pidx, expr_repr(k, w))
+	}
+	hid := NameId(hn.a)
+	if hid != struct_id {
+		return EXPR_NIL, fmt.tprintf("projection: expected structure %s, got %s", struct_name, env_name_str(k.env, hid))
+	}
+	ind, iok := env_get_id(k.env, hid)
+	if !iok || ind.kind != .Inductive {
+		return EXPR_NIL, fmt.tprintf("projection: %s is not an inductive", struct_name)
+	}
+	if len(ind.ctor_ids) != 1 {
+		return EXPR_NIL, fmt.tprintf("projection %s.%d: %s does not have exactly one constructor", struct_name, pidx, struct_name)
+	}
+	ctor, cok := env_get_id(k.env, ind.ctor_ids[0])
+	if !cok || ctor.kind != .Ctor {
+		return EXPR_NIL, fmt.tprintf("projection: constructor %s not found", env_name_str(k.env, ind.ctor_ids[0]))
+	}
+	if pidx >= ctor.num_fields {
+		return EXPR_NIL, fmt.tprintf("projection index %d out of range for %s (%d field(s))", pidx, struct_name, ctor.num_fields)
+	}
+	lbuf: [16]LevelId
+	hlvls := copy_const_lvls(k, hn, lbuf[:])
+	if len(hlvls) != len(ctor.level_params) {
+		return EXPR_NIL, fmt.tprintf("projection: level arity mismatch for %s", struct_name)
+	}
+	if u32(len(sargs)) < ind.num_params {
+		return EXPR_NIL, fmt.tprintf("projection: %s applied to too few parameters", struct_name)
+	}
+	cur := instantiate_level_params(k, ctor.type, ctor.level_params, hlvls)
+	for i in 0 ..< ind.num_params {
+		cn := expr_get(k, cur)
+		if cn.kind != .ForallE {
+			return EXPR_NIL, fmt.tprintf("projection: constructor %s type malformed (params)", env_name_str(k.env, ctor.name_id))
+		}
+		cur = instantiate(k, ExprId(cn.c), sargs[i])
+	}
+	var_result := EXPR_NIL
+	for j in 0 ..< ctor.num_fields {
+		cn := expr_get(k, cur)
+		if cn.kind != .ForallE {
+			return EXPR_NIL, fmt.tprintf("projection: constructor %s type malformed (fields)", env_name_str(k.env, ctor.name_id))
+		}
+		if j == pidx { var_result = ExprId(cn.b) }
+		cur = instantiate(k, ExprId(cn.c), k_mk_proj(k, struct_id, j, scrut))
+	}
+	if var_result == EXPR_NIL {
+		return EXPR_NIL, fmt.tprintf("projection index %d out of range", pidx)
+	}
+	if !infer_only {
+		eq, derr := is_def_eq(k, cur, w)
+		if derr != "" { return EXPR_NIL, derr }
+		if !eq {
+			return EXPR_NIL, fmt.tprintf("projection: constructor result %s does not match scrutinee type %s", expr_repr(k, cur), expr_repr(k, w))
+		}
+	}
+	return var_result, ""
+}
+
+// ---------- Definitional Equality ----------
+
+head_const_decl :: proc(k: ^Kernel, e: ExprId) -> (^Decl, bool) {
+	cur := e
+	for cur != EXPR_NIL {
+		n := expr_get(k, cur)
+		if n.kind == .App {
+			cur = ExprId(n.a)
+			continue
+		}
+		if n.kind == .Const {
+			return env_get_id(k.env, NameId(n.a))
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+try_structure_eta :: proc(k: ^Kernel, a, b_: ExprId) -> (bool, bool, string) {
+	ty_a, ea := infer_type_only(k, a)
+	if ea != "" { return false, false, "" }
+	ty_b, eb := infer_type_only(k, b_)
+	if eb != "" { return false, false, "" }
+	prev := k.in_struct_eta
+	k.in_struct_eta = true
+	eq_t, derr := is_def_eq(k, ty_a, ty_b)
+	k.in_struct_eta = prev
+	if derr != "" || !eq_t { return false, false, "" }
+	wa, werr := whnf(k, ty_a)
+	if werr != "" { return false, false, "" }
+	sbuf: [32]ExprId
+	head, _ := collect_spine(k, wa, sbuf[:])
+	hn := expr_get(k, head)
+	if hn.kind != .Const { return false, false, "" }
+	ind_id := NameId(hn.a)
+	ind, iok := env_get_id(k.env, ind_id)
+	if !iok || !ind.is_nonrec_single_ctor { return false, false, "" }
+	ctor, cok := env_get_id(k.env, ind.ctor_ids[0])
+	if !cok || ctor.kind != .Ctor { return false, false, "" }
+
+	pair := [2]ExprId{a, b_}
+	ctor_side := false
+	for e in pair {
+		nf, nerr := whnf(k, e)
+		if nerr != "" { return false, false, "" }
+		fbuf: [32]ExprId
+		fh, _ := collect_spine(k, nf, fbuf[:])
+		fhn := expr_get(k, fh)
+		if fhn.kind == .Const {
+			fd, fok := env_get_id(k.env, NameId(fhn.a))
+			if fok && fd.kind == .Ctor && fd.ind_id == ind_id {
+				ctor_side = true
+				break
+			}
+		}
+	}
+	if !ctor_side { return false, false, "" }
+	for i in 0 ..< ctor.num_fields {
+		pa := k_mk_proj(k, ind_id, i, a)
+		pb := k_mk_proj(k, ind_id, i, b_)
+		feq, ferr := is_def_eq(k, pa, pb)
+		if ferr != "" { return false, true, ferr }
+		if !feq { return false, true, "" }
+	}
+	return true, true, ""
+}
+
+is_full_app :: proc(k: ^Kernel, e: ExprId) -> bool {
+	cur := e
+	arg_count := 0
+	for cur != EXPR_NIL {
+		n := expr_get(k, cur)
+		if n.kind == .App {
+			arg_count += 1
+			cur = ExprId(n.a)
+			continue
+		}
+		if n.kind == .Const {
+			d, ok := env_get_id(k.env, NameId(n.a))
+			return ok && int(d.arity) == arg_count
+		}
+		return false
+	}
+	return false
+}
+
+nat_headish :: proc(k: ^Kernel, e: ExprId) -> bool {
+	if e == EXPR_NIL { return false }
+	cur := e
+	for cur != EXPR_NIL {
+		n := expr_get(k, cur)
+		if n.kind == .LitNat { return true }
+		if n.kind == .App {
+			cur = ExprId(n.a)
+			continue
+		}
+		if n.kind == .Const {
+			cid := NameId(n.a)
+			ids := &k.env.ids
+			return cid == ids.nat_succ || cid == ids.nat_zero ||
+				cid == ids.nat_add || cid == ids.nat_mul || cid == ids.nat_sub ||
+				cid == ids.nat_div || cid == ids.nat_mod || cid == ids.nat_pow ||
+				cid == ids.nat_land || cid == ids.nat_lor || cid == ids.nat_xor ||
+				cid == ids.nat_shiftLeft || cid == ids.nat_shiftRight
+		}
+		return false
+	}
+	return false
+}
+
+defeq_cache_key :: #force_inline proc(k: ^Kernel, a, b: ExprId) -> u64 {
+	lo := u32(a) < u32(b) ? u32(a) : u32(b)
+	hi := u32(a) < u32(b) ? u32(b) : u32(a)
+	flags: u64 = 0
+	if k.in_proof_irrel { flags |= (1 << 63) }
+	if k.in_struct_eta { flags |= (1 << 62) }
+	return (u64(lo) | (u64(hi) << 32)) ~ flags
+}
+
+is_def_eq :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
+	if a_in == b_in && a_in != EXPR_NIL { return true, "" }
+	if a_in == EXPR_NIL || b_in == EXPR_NIL { return is_def_eq_impl(k, a_in, b_in) }
+	key := defeq_cache_key(k, a_in, b_in)
+	if eq, hit := flat_u64_get(&k.defeq_cache, key); hit { return eq, "" }
+	if k.depth > 1500 { return false, "defeq recursion depth exceeded" }
+	k.depth += 1
+	eq, err := is_def_eq_impl(k, a_in, b_in)
+	k.depth -= 1
+	if err == "" {
+		flat_u64_put(&k.defeq_cache, key, eq)
+	}
+	return eq, err
+}
+
+is_prop_type :: proc(k: ^Kernel, ty: ExprId) -> bool {
+	t_ty, err := infer_type_only(k, ty)
+	if err != "" { return false }
+	w, werr := whnf(k, t_ty)
+	if werr != "" { return false }
+	wn := expr_get(k, w)
+	return wn.kind == .Sort && LevelId(wn.a) == LEVEL_ZERO
+}
+
+is_def_eq_impl :: proc(k: ^Kernel, a_in, b_in: ExprId) -> (bool, string) {
+	if a_in == EXPR_NIL || b_in == EXPR_NIL { return false, "is_def_eq on nil expression" }
+	if serr := kernel_step(k); serr != "" { return false, serr }
+	if a_in == b_in { return true, "" }
+
+	// Fast syntactic checks for non-proof-irrelevant pairs before whnf/infer_type.
+	na := expr_get(k, a_in)
+	nb := expr_get(k, b_in)
+	if na.kind == .Sort && nb.kind == .Sort {
+		return level_equiv(k, LevelId(na.a), LevelId(nb.a)), ""
+	}
+	if na.kind == .LitNat && nb.kind == .LitNat { return false, "" }
+	if na.kind == .LitStr && nb.kind == .LitStr { return false, "" }
+	if na.kind == .ForallE && nb.kind == .ForallE {
+		eqd, derr := is_def_eq(k, ExprId(na.b), ExprId(nb.b))
+		if derr != "" || !eqd { return false, derr }
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(na.b), EXPR_NIL)
+		fv := k_mk_fvar(k, fid)
+		eqb, berr2 := is_def_eq(k, instantiate(k, ExprId(na.c), fv), instantiate(k, ExprId(nb.c), fv))
+		local_pop_to(&k.local, saved)
+		return eqb, berr2
+	}
+
+	// Whnf without delta.
+	an, aerr := whnf_no_delta(k, a_in)
+	if aerr != "" { return false, aerr }
+	bn, berr := whnf_no_delta(k, b_in)
+	if berr != "" { return false, berr }
+	if an == bn { return true, "" }
+
+	ann := expr_get(k, an)
+	bnn := expr_get(k, bn)
+	if ann.kind == .Sort && bnn.kind == .Sort {
+		return level_equiv(k, LevelId(ann.a), LevelId(bnn.a)), ""
+	}
+	if ann.kind == .LitNat && bnn.kind == .LitNat { return false, "" }
+	if ann.kind == .LitStr && bnn.kind == .LitStr { return false, "" }
+	if ann.kind == .ForallE && bnn.kind == .ForallE {
+		eqd, derr := is_def_eq(k, ExprId(ann.b), ExprId(bnn.b))
+		if derr != "" || !eqd { return false, derr }
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(ann.b), EXPR_NIL)
+		fv := k_mk_fvar(k, fid)
+		eqb, berr2 := is_def_eq(k, instantiate(k, ExprId(ann.c), fv), instantiate(k, ExprId(bnn.c), fv))
+		local_pop_to(&k.local, saved)
+		return eqb, berr2
+	}
+
+	// Guarded numeral cross-check (only when at least one side looks numeral-headed).
+	if nat_headish(k, an) || nat_headish(k, bn) {
+		if n1, oka := expr_to_nat(k, an); oka {
+			if n2, okb := expr_to_nat(k, bn); okb && n1 == n2 { return true, "" }
+		}
+	}
+
+	// Short-circuiting proof irrelevance: bail immediately if an's type is not in Prop.
+	if !k.in_proof_irrel &&
+	   ann.kind != .Sort && bnn.kind != .Sort &&
+	   ann.kind != .ForallE && bnn.kind != .ForallE &&
+	   ann.kind != .LitNat && bnn.kind != .LitNat &&
+	   ann.kind != .LitStr && bnn.kind != .LitStr {
+		ty_a, ea := infer_type_only(k, an)
+		if ea == "" && is_prop_type(k, ty_a) {
+			ty_b, eb := infer_type_only(k, bn)
+			if eb == "" && is_prop_type(k, ty_b) {
+				prev := k.in_proof_irrel
+				k.in_proof_irrel = true
+				eq, derr := is_def_eq(k, ty_a, ty_b)
+				k.in_proof_irrel = prev
+				if derr == "" && eq { return true, "" }
+			}
+		}
+	}
+
+	// Both Lam.
+	if ann.kind == .Lam && bnn.kind == .Lam {
+		eqd, derr := is_def_eq(k, ExprId(ann.b), ExprId(bnn.b))
+		if derr != "" || !eqd { return false, derr }
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(ann.b), EXPR_NIL)
+		fv := k_mk_fvar(k, fid)
+		eqb, berr2 := is_def_eq(k, instantiate(k, ExprId(ann.c), fv), instantiate(k, ExprId(bnn.c), fv))
+		local_pop_to(&k.local, saved)
+		return eqb, berr2
+	}
+
+	// Eta: Lam vs non-Lam with Pi type.
+	if ann.kind == .Lam || bnn.kind == .Lam {
+		if ann.kind == .ForallE || bnn.kind == .ForallE { return false, "" }
+		lam := ann
+		other := bn
+		if bnn.kind == .Lam { lam = bnn; other = an }
+		oty, oerr := infer_type_only(k, other)
+		if oerr != "" { return false, "" }
+		ow, werr := whnf(k, oty)
+		if werr != "" { return false, werr }
+		if expr_get(k, ow).kind != .ForallE { return false, "" }
+		saved := len(k.local.stack)
+		fid := local_push(&k.local, ExprId(lam.b), EXPR_NIL)
+		fv := k_mk_fvar(k, fid)
+		eq, eerr := is_def_eq(k, instantiate(k, ExprId(lam.c), fv), k_mk_app(k, other, fv))
+		local_pop_to(&k.local, saved)
+		return eq, eerr
+	}
+
+	// Same-kind head comparison.
+	if ann.kind == bnn.kind {
+		switch ann.kind {
+		case .Sort:
+			return level_equiv(k, LevelId(ann.a), LevelId(bnn.a)), ""
+		case .FVar:
+			return ann.a == bnn.a, ""
+		case .BVar:
+			return ann.a == bnn.a, ""
+		case .Const:
+			if ann.a == bnn.a {
+				al := const_lvls_slice(k, ann)
+				bl := const_lvls_slice(k, bnn)
+				if len(al) != len(bl) { return false, "" }
+				for i in 0 ..< len(al) {
+					if !level_equiv(k, al[i], bl[i]) { return false, "" }
+				}
+				return true, ""
+			}
+			// differing constants: fall through to lazy delta below
+		case .App:
+			sbuf_a: [64]ExprId
+			sbuf_b: [64]ExprId
+			ha, args_a := collect_spine(k, an, sbuf_a[:])
+			hb, args_b := collect_spine(k, bn, sbuf_b[:])
+			same_head := false
+			if ha == hb {
+				same_head = true
+			} else {
+				han := expr_get(k, ha)
+				hbn := expr_get(k, hb)
+				if han.kind == .Const && hbn.kind == .Const {
+					if han.a == hbn.a {
+						al := const_lvls_slice(k, han)
+						bl := const_lvls_slice(k, hbn)
+						if len(al) == len(bl) {
+							same_head = true
+							for i in 0 ..< len(al) {
+								if !level_equiv(k, al[i], bl[i]) { same_head = false; break }
+							}
+						}
+					}
+				} else if len(args_a) == len(args_b) {
+					eqh, herr := is_def_eq(k, ha, hb)
+					if herr != "" { return false, herr }
+					same_head = eqh
+				}
+			}
+			if same_head && len(args_a) == len(args_b) {
+				all_eq := true
+				for i in 0 ..< len(args_a) {
+					eqa, aerr2 := is_def_eq(k, args_a[i], args_b[i])
+					if aerr2 != "" { return false, aerr2 }
+					if !eqa { all_eq = false; break }
+				}
+				if all_eq { return true, "" }
+				if is_full_app(k, an) {
+					wa, werr1 := whnf(k, an)
+					if werr1 != "" { return false, werr1 }
+					wb, werr2 := whnf(k, bn)
+					if werr2 != "" { return false, werr2 }
+					if wa != an || wb != bn {
+						eqr, errr := is_def_eq(k, wa, wb)
+						if errr != "" { return false, errr }
+						if eqr { return true, "" }
+					} else {
+						return false, ""
+					}
+				} else {
+					return false, ""
+				}
+			} else if is_full_app(k, an) {
+				wa, werr1 := whnf(k, an)
+				if werr1 != "" { return false, werr1 }
+				wb, werr2 := whnf(k, bn)
+				if werr2 != "" { return false, werr2 }
+				if wa != an || wb != bn {
+					eqr, errr := is_def_eq(k, wa, wb)
+					if errr != "" { return false, errr }
+					if eqr { return true, "" }
+				}
+			}
+			return try_lazy_delta(k, a_in, b_in, an, bn)
+		case .Proj:
+			if ann.a != bnn.a || ann.b != bnn.b { return false, "" }
+			return is_def_eq(k, ExprId(ann.c), ExprId(bnn.c))
+		case .LitNat:
+			return ann.a == bnn.a && ann.b == bnn.b, ""
+		case .LitStr:
+			return litstr_get(k, ann.a) == litstr_get(k, bnn.a), ""
+		case .LetE:
+			eq1, e1 := is_def_eq(k, ExprId(ann.b), ExprId(bnn.b))
+			if e1 != "" || !eq1 { return eq1, e1 }
+			eq2, e2 := is_def_eq(k, ExprId(ann.c), ExprId(bnn.c))
+			if e2 != "" || !eq2 { return eq2, e2 }
+			return is_def_eq(k, ExprId(ann.d), ExprId(bnn.d))
+		case .Lam, .ForallE:
+			return false, ""
+		}
+	}
+
+	if !k.in_struct_eta {
+		eqs, applicable, serr := try_structure_eta(k, a_in, b_in)
+		if serr != "" { return false, serr }
+		if applicable { return eqs, "" }
+	}
+
+	return try_lazy_delta(k, a_in, b_in, an, bn)
+}
+
+try_lazy_delta :: proc(k: ^Kernel, a_in, b_in, an, bn: ExprId) -> (bool, string) {
+	da, oka := head_const_decl(k, an)
+	db, okb := head_const_decl(k, bn)
+	ua := oka && da.kind == .Def && da.value != EXPR_NIL
+	ub := okb && db.kind == .Def && db.value != EXPR_NIL
+	if !ua && !ub { return false, "" }
+	if ua && ub {
+		ea, ea_ok, ea_err := delta_unfold(k, an)
+		if ea_err != "" { return false, ea_err }
+		eb, eb_ok, eb_err := delta_unfold(k, bn)
+		if eb_err != "" { return false, eb_err }
+		if ea_ok && eb_ok { return is_def_eq(k, ea, eb) }
+		return false, ""
+	}
+	if ua {
+		ea, ea_ok, ea_err := delta_unfold(k, an)
+		if ea_err != "" { return false, ea_err }
+		if ea_ok { return is_def_eq(k, ea, b_in) }
+	}
+	if ub {
+		eb, eb_ok, eb_err := delta_unfold(k, bn)
+		if eb_err != "" { return false, eb_err }
+		if eb_ok { return is_def_eq(k, a_in, eb) }
+	}
+	return false, ""
+}
+
+// ---------- Declaration Checking & Parallel Env Replay ----------
+
+is_whitelisted_axiom :: proc(ids: ^Builtin_Ids, id: NameId) -> bool {
+	return id == ids.propext || id == ids.classical_choice || id == ids.quot_sound
+}
+
+strip_binders :: proc(k: ^Kernel, ty: ExprId, count: u32) -> (ExprId, string) {
+	cur := ty
+	for _ in 0 ..< count {
+		cn := expr_get(k, cur)
+		if cur == EXPR_NIL || cn.kind != .ForallE {
+			return EXPR_NIL, fmt.tprintf("expected %d Pi binders in %s", count, expr_repr(k, ty))
+		}
+		cur = ExprId(cn.c)
+	}
+	return cur, ""
+}
+
+check_decl :: proc(k: ^Kernel, d: ^Decl) -> string {
+	if k.cached_env_ver != k.env.ver {
+		kernel_sync_env(k)
+	} else if len(k.scratch_exprs) > MAX_SCRATCH_EXPRS || k.local.next_id > MAX_SCRATCH_FVARS {
+		kernel_reset_scratch(k)
+	} else if len(k.local.stack) != 0 {
+		local_ctx_reset(&k.local)
+	}
+	return check_decl_impl(k, d)
+}
+
+check_decl_impl :: proc(k: ^Kernel, d: ^Decl) -> string {
+	if d == nil { return "nil declaration" }
+	k.steps = 0
+	dname := env_name_str(k.env, d.name_id)
+	switch d.kind {
+	case .Axiom:
+		if !is_whitelisted_axiom(&k.env.ids, d.name_id) {
+			return fmt.tprintf("disallowed axiom %s (whitelist: propext, Classical.choice, Quot.sound)", dname)
+		}
+		ty, err := infer_type(k, d.type)
+		if err != "" { return fmt.tprintf("axiom %s type: %s", dname, err) }
+		if _, serr := ensure_sort(k, ty); serr != "" {
+			return fmt.tprintf("axiom %s type is not a sort: %s", dname, serr)
+		}
+		return ""
+	case .Inductive:
+		ty, err := infer_type(k, d.type)
+		if err != "" { return fmt.tprintf("inductive %s type: %s", dname, err) }
+		if _, serr := ensure_sort(k, ty); serr != "" {
+			return fmt.tprintf("inductive %s type is not a sort: %s", dname, serr)
+		}
+		rest, serr := strip_binders(k, d.type, d.num_params + d.num_indices)
+		if serr != "" && d.num_params + d.num_indices > 0 {
+			return fmt.tprintf("inductive %s: %s", dname, serr)
+		}
+		if rest == EXPR_NIL || expr_get(k, rest).kind != .Sort {
+			return fmt.tprintf("inductive %s: type after parameters is not a Sort", dname)
+		}
+		for cid in d.ctor_ids {
+			cd, ok := env_get_id(k.env, cid)
+			if !ok || cd.kind != .Ctor || cd.ind_id != d.name_id {
+				return fmt.tprintf("inductive %s: constructor %s missing or mismatched", dname, env_name_str(k.env, cid))
+			}
+		}
+		return ""
+	case .Ctor:
+		ty, err := infer_type(k, d.type)
+		if err != "" { return fmt.tprintf("constructor %s type: %s", dname, err) }
+		if _, serr := ensure_sort(k, ty); serr != "" {
+			return fmt.tprintf("constructor %s type is not a sort: %s", dname, serr)
+		}
+		ind, iok := env_get_id(k.env, d.ind_id)
+		if !iok || ind.kind != .Inductive {
+			return fmt.tprintf("constructor %s: unknown inductive %s", dname, env_name_str(k.env, d.ind_id))
+		}
+		rest, serr := strip_binders(k, d.type, ind.num_params + d.num_fields)
+		if serr != "" {
+			return fmt.tprintf("constructor %s: %s", dname, serr)
+		}
+		sbuf: [32]ExprId
+		head, sargs := collect_spine(k, rest, sbuf[:])
+		hn := expr_get(k, head)
+		if hn.kind != .Const || NameId(hn.a) != d.ind_id {
+			return fmt.tprintf("constructor %s: result %s is not %s", dname, expr_repr(k, rest), env_name_str(k.env, d.ind_id))
+		}
+		if u32(len(sargs)) != ind.num_params + ind.num_indices {
+			return fmt.tprintf("constructor %s: result arity mismatch", dname)
+		}
+		return ""
+	case .Recursor:
+		ty, err := infer_type(k, d.type)
+		if err != "" { return fmt.tprintf("recursor %s type: %s", dname, err) }
+		if _, serr := ensure_sort(k, ty); serr != "" {
+			return fmt.tprintf("recursor %s type is not a sort: %s", dname, serr)
+		}
+		ind, iok := env_get_id(k.env, d.rec_ind_id)
+		if !iok || ind.kind != .Inductive {
+			return fmt.tprintf("recursor %s: unknown inductive %s", dname, env_name_str(k.env, d.rec_ind_id))
+		}
+		expected := d.num_params + d.num_motives + d.num_minors + d.num_indices + 1
+		if _, serr := strip_binders(k, d.type, expected); serr != "" {
+			return fmt.tprintf("recursor %s: %s", dname, serr)
+		}
+		for r in d.rules {
+			cd, ok := env_get_id(k.env, r.ctor_id)
+			if !ok || cd.kind != .Ctor || cd.ind_id != d.rec_ind_id {
+				return fmt.tprintf("recursor %s: rule for unknown constructor %s", dname, env_name_str(k.env, r.ctor_id))
+			}
+			if r.nfields != cd.num_fields {
+				return fmt.tprintf("recursor %s: rule %s field count %d != %d", dname, env_name_str(k.env, r.ctor_id), r.nfields, cd.num_fields)
+			}
+		}
+		return ""
+	case .Def, .Theorem:
+		kind_str := d.kind == .Theorem ? "theorem" : "definition"
+		ty, err := infer_type(k, d.type)
+		if err != "" { return fmt.tprintf("%s %s type: %s", kind_str, dname, err) }
+		if _, serr := ensure_sort(k, ty); serr != "" {
+			return fmt.tprintf("%s %s type is not a sort: %s", kind_str, dname, serr)
+		}
+		if d.value == EXPR_NIL { return "" }
+		val_ty, verr := infer_type(k, d.value)
+		if verr != "" { return fmt.tprintf("%s %s value: %s", kind_str, dname, verr) }
+		eq, derr := is_def_eq(k, val_ty, d.type)
+		if derr != "" { return fmt.tprintf("%s %s defeq: %s", kind_str, dname, derr) }
+		if !eq {
+			return fmt.tprintf("%s %s: value type %s is not definitionally equal to declared type %s", kind_str, dname, expr_repr(k, val_ty), expr_repr(k, d.type))
+		}
+		return ""
+	}
+	return "unknown declaration kind"
+}
+
+Check_Worker :: struct {
+	env:     ^Env,
+	next:    ^u32,
+	failed:  ^bool,
+	err_msg: string,
+}
+
+check_worker_proc :: proc(t: ^thread.Thread) {
+	w := (^Check_Worker)(t.data)
+	check_worker_run(w)
+}
+
+check_worker_run :: proc(w: ^Check_Worker) {
+	k := kernel_new(w.env)
+	defer kernel_destroy(k)
+	n := len(w.env.order)
+	for {
+		if sync.atomic_load(w.failed) { return }
+		slot := int(sync.atomic_add(w.next, 1))
+		if slot >= n { return }
+		// Reverse order: heavy top-level theorems start immediately.
+		d := w.env.order[n - 1 - slot]
+		cerr := check_decl(k, d)
+		if cerr != "" {
+			w.err_msg = fmt.aprintf("%s: %s", env_name_str(w.env, d.name_id), cerr)
+			sync.atomic_store(w.failed, true)
+			return
+		}
+	}
+}
+
+check_env :: proc(env: ^Env, jobs: int = 1) -> (checked: int, theorems: int, axioms: [dynamic]string, err: string) {
+	env_finalize(env)
+	n := len(env.order)
+	if n == 0 { return 0, 0, axioms, "" }
+
+	j := jobs
+	if j < 1 { j = 1 }
+	if j > n { j = n }
+
+	if j == 1 {
+		k := kernel_new(env)
+		defer kernel_destroy(k)
+		for d in env.order {
+			cerr := check_decl(k, d)
+			if cerr != "" {
+				return checked, theorems, axioms, fmt.tprintf("%s: %s", env_name_str(env, d.name_id), cerr)
+			}
+			checked += 1
+			if d.kind == .Theorem { theorems += 1 }
+		}
+	} else {
+		next: u32 = 0
+		failed := false
+		workers := make([]Check_Worker, j)
+		defer delete(workers)
+		for i in 0 ..< j {
+			workers[i] = Check_Worker{env = env, next = &next, failed = &failed}
+		}
+		threads := make([]^thread.Thread, j - 1)
+		defer delete(threads)
+		for i in 0 ..< j - 1 {
+			t := thread.create(check_worker_proc)
+			t.data = &workers[i + 1]
+			threads[i] = t
+			thread.start(t)
+		}
+		check_worker_run(&workers[0])
+		thread.join_multiple(..threads)
+		for t in threads { thread.destroy(t) }
+		for w in workers {
+			if w.err_msg != "" {
+				return 0, 0, axioms, w.err_msg
+			}
+		}
+		checked = n
+		for d in env.order {
+			if d.kind == .Theorem { theorems += 1 }
+		}
+	}
+
+	seen_ax := make(map[NameId]bool)
+	defer delete(seen_ax)
+	for d in env.order {
+		if d.kind == .Axiom && !seen_ax[d.name_id] {
+			seen_ax[d.name_id] = true
+			append(&axioms, env_name_str(env, d.name_id))
+		}
+	}
+	slice.sort(axioms[:])
+	return checked, theorems, axioms, ""
+}
+
+// ---------- Builtins ----------
+
+mk_decl_id :: proc(kind: Decl_Kind, name_id: NameId, ty, val: ExprId, lvl_params: []NameId = nil) -> ^Decl {
+	d := new(Decl)
+	d.kind = kind
+	d.name_id = name_id
+	d.type = ty
+	d.value = val
+	if lvl_params != nil {
+		cp := make([]NameId, len(lvl_params))
+		copy(cp, lvl_params)
+		d.level_params = cp
+	}
+	return d
+}
+
+mk_decl :: proc(env: ^Env, kind: Decl_Kind, name: string, ty, val: ExprId, lvl_param_names: []string = nil) -> ^Decl {
+	nid := env_intern_name(env, name)
+	ups: []NameId
+	if lvl_param_names != nil {
+		ups = make([]NameId, len(lvl_param_names))
+		for s, i in lvl_param_names { ups[i] = env_intern_name(env, s) }
+	}
+	return mk_decl_id(kind, nid, ty, val, ups)
+}
+
+make_name_ids :: proc(ids: []NameId) -> []NameId {
+	out := make([]NameId, len(ids))
+	copy(out, ids)
+	return out
+}
+
+register_builtins :: proc(env: ^Env) {
+	b := &env.ids
+	u := base_level_param(env, b.u_param)
+	u1 := base_level_param(env, b.u1_param)
+	v := base_level_param(env, b.v_param)
+
+	nat_c := base_mk_const(env, b.nat)
+	nat_zero_c := base_mk_const(env, b.nat_zero)
+	nat_succ_c := base_mk_const(env, b.nat_succ)
+	bool_c := base_mk_const(env, b.bool_)
+	false_c := base_mk_const(env, b.false_)
+
+	// --- Nat ---
+	nat_ind := mk_decl_id(.Inductive, b.nat, base_mk_sort(env, LEVEL_ONE), EXPR_NIL)
+	nat_ind.ctor_ids = make_name_ids([]NameId{b.nat_zero, b.nat_succ})
+	env_put_builtin(env, nat_ind)
+
+	zd := mk_decl_id(.Ctor, b.nat_zero, nat_c, EXPR_NIL)
+	zd.ind_id = b.nat; zd.num_fields = 0; zd.ctor_idx = 0
+	env_put_builtin(env, zd)
+
+	sd := mk_decl_id(.Ctor, b.nat_succ, base_mk_forall(env, env_intern_name(env, "n"), nat_c, nat_c), EXPR_NIL)
+	sd.ind_id = b.nat; sd.num_fields = 1; sd.ctor_idx = 1
+	env_put_builtin(env, sd)
+
+	// Nat.rec
+	{
+		n_nm := env_intern_name(env, "n")
+		motive_ty := base_mk_forall(env, n_nm, nat_c, base_mk_sort(env, u))
+		zero_ty := base_mk_app(env, base_mk_bvar(env, 0), nat_zero_c)
+		succ_ty := base_mk_forall(env, n_nm, nat_c,
+			base_mk_forall(env, env_intern_name(env, "ih"), base_mk_app(env, base_mk_bvar(env, 2), base_mk_bvar(env, 0)),
+				base_mk_app(env, base_mk_bvar(env, 3), base_mk_app(env, nat_succ_c, base_mk_bvar(env, 1)))))
+		body := base_mk_app(env, base_mk_bvar(env, 3), base_mk_bvar(env, 0))
+		rec_ty := base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+			base_mk_forall(env, env_intern_name(env, "zeroCase"), zero_ty,
+				base_mk_forall(env, env_intern_name(env, "succCase"), succ_ty,
+					base_mk_forall(env, n_nm, nat_c, body))))
+		d := mk_decl_id(.Recursor, b.nat_rec, rec_ty, EXPR_NIL, []NameId{b.u_param})
+		d.rec_ind_id = b.nat; d.num_motives = 1; d.num_minors = 2
+		rec_app := base_app_spine(env, base_mk_const(env, b.nat_rec, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 2), base_mk_bvar(env, 0)})
+		succ_rhs := base_app_spine(env, base_mk_bvar(env, 2), []ExprId{base_mk_bvar(env, 0), rec_app})
+		rules := make([]Rec_Rule, 2)
+		rules[0] = Rec_Rule{ctor_id = b.nat_zero, nfields = 0, rhs = base_mk_bvar(env, 2)}
+		rules[1] = Rec_Rule{ctor_id = b.nat_succ, nfields = 1, rhs = succ_rhs}
+		d.rules = rules
+		env_put_builtin(env, d)
+	}
+	// Nat ops
+	{
+		anm := env_intern_name(env, "a")
+		bnm := env_intern_name(env, "b")
+		nat_bin_ty := base_mk_forall(env, anm, nat_c, base_mk_forall(env, bnm, nat_c, nat_c))
+		bool_bin_ty := base_mk_forall(env, anm, nat_c, base_mk_forall(env, bnm, nat_c, bool_c))
+		eq_ty := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{LEVEL_ONE}), []ExprId{nat_c, base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+		dec_ty := base_mk_forall(env, anm, nat_c, base_mk_forall(env, bnm, nat_c, base_mk_app(env, base_mk_const(env, b.decidable), eq_ty)))
+		for nid in ([]NameId{b.nat_add, b.nat_mul, b.nat_sub, b.nat_div, b.nat_mod, b.nat_pow, b.nat_shiftLeft, b.nat_shiftRight}) {
+			env_put_builtin(env, mk_decl_id(.Def, nid, nat_bin_ty, EXPR_NIL))
+		}
+		env_put_builtin(env, mk_decl_id(.Def, b.nat_beq, bool_bin_ty, EXPR_NIL))
+		env_put_builtin(env, mk_decl_id(.Def, b.nat_ble, bool_bin_ty, EXPR_NIL))
+		env_put_builtin(env, mk_decl_id(.Def, b.nat_decEq, dec_ty, EXPR_NIL))
+	}
+	// --- Bool ---
+	{
+		d := mk_decl_id(.Inductive, b.bool_, base_mk_sort(env, LEVEL_ONE), EXPR_NIL)
+		d.ctor_ids = make_name_ids([]NameId{b.bool_true, b.bool_false})
+		env_put_builtin(env, d)
+		t := mk_decl_id(.Ctor, b.bool_true, bool_c, EXPR_NIL); t.ind_id = b.bool_; t.ctor_idx = 0
+		f := mk_decl_id(.Ctor, b.bool_false, bool_c, EXPR_NIL); f.ind_id = b.bool_; f.ctor_idx = 1
+		env_put_builtin(env, t); env_put_builtin(env, f)
+	}
+	// --- String ---
+	{
+		env_put_builtin(env, mk_decl_id(.Inductive, b.str, base_mk_sort(env, LEVEL_ONE), EXPR_NIL))
+	}
+	// --- Eq ---
+	{
+		alpha_nm := env_intern_name(env, "α")
+		a_nm := env_intern_name(env, "a")
+		b_nm := env_intern_name(env, "b")
+		eq_ind_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u),
+			base_mk_forall(env, a_nm, base_mk_bvar(env, 0),
+				base_mk_forall(env, b_nm, base_mk_bvar(env, 1), base_mk_sort0(env))))
+		d := mk_decl_id(.Inductive, b.eq, eq_ind_ty, EXPR_NIL, []NameId{b.u_param})
+		d.num_params = 2; d.num_indices = 1; d.ctor_ids = make_name_ids([]NameId{b.eq_refl})
+		env_put_builtin(env, d)
+
+		refl_eq := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{u}), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0), base_mk_bvar(env, 0)})
+		refl_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u), base_mk_forall(env, a_nm, base_mk_bvar(env, 0), refl_eq))
+		rd := mk_decl_id(.Ctor, b.eq_refl, refl_ty, EXPR_NIL, []NameId{b.u_param})
+		rd.ind_id = b.eq; rd.num_fields = 0; rd.ctor_idx = 0
+		env_put_builtin(env, rd)
+
+		eq_ab := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{u1}), []ExprId{base_mk_bvar(env, 2), base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+		motive_ty := base_mk_forall(env, b_nm, base_mk_bvar(env, 1), base_mk_forall(env, env_intern_name(env, "h"), eq_ab, base_mk_sort(env, u)))
+		refl_app := base_app_spine(env, base_mk_const(env, b.eq_refl, []LevelId{u1}), []ExprId{base_mk_bvar(env, 2), base_mk_bvar(env, 1)})
+		minor_ty := base_app_spine(env, base_mk_bvar(env, 0), []ExprId{base_mk_bvar(env, 1), refl_app})
+		h_eq := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{u1}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 0)})
+		body := base_app_spine(env, base_mk_bvar(env, 3), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+		rec_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u1),
+			base_mk_forall(env, a_nm, base_mk_bvar(env, 0),
+				base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+					base_mk_forall(env, env_intern_name(env, "minor"), minor_ty,
+						base_mk_forall(env, b_nm, base_mk_bvar(env, 3),
+							base_mk_forall(env, env_intern_name(env, "h"), h_eq, body))))))
+		eqd := mk_decl_id(.Recursor, b.eq_rec, rec_ty, EXPR_NIL, []NameId{b.u_param, b.u1_param})
+		eqd.rec_ind_id = b.eq; eqd.num_params = 2; eqd.num_motives = 1; eqd.num_minors = 1; eqd.num_indices = 1; eqd.k_flag = true
+		rules := make([]Rec_Rule, 1)
+		rules[0] = Rec_Rule{ctor_id = b.eq_refl, nfields = 0, rhs = base_mk_bvar(env, 2)}
+		eqd.rules = rules
+		env_put_builtin(env, eqd)
+	}
+	// --- False ---
+	{
+		env_put_builtin(env, mk_decl_id(.Inductive, b.false_, base_mk_sort0(env), EXPR_NIL))
+		motive_ty := base_mk_forall(env, env_intern_name(env, "x"), false_c, base_mk_sort(env, u))
+		rec_ty := base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+			base_mk_forall(env, env_intern_name(env, "h"), false_c, base_mk_app(env, base_mk_bvar(env, 1), base_mk_bvar(env, 0))))
+		rd := mk_decl_id(.Recursor, b.false_rec, rec_ty, EXPR_NIL, []NameId{b.u_param})
+		rd.rec_ind_id = b.false_; rd.num_motives = 1; rd.num_minors = 0
+		env_put_builtin(env, rd)
+		elim_ty := base_mk_forall(env, env_intern_name(env, "C"), base_mk_sort(env, u),
+			base_mk_forall(env, env_intern_name(env, "h"), false_c, base_mk_bvar(env, 1)))
+		env_put_builtin(env, mk_decl_id(.Def, b.false_elim, elim_ty, EXPR_NIL, []NameId{b.u_param}))
+	}
+	// --- And ---
+	{
+		a_nm := env_intern_name(env, "a")
+		b_nm := env_intern_name(env, "b")
+		ind_ty := base_mk_forall(env, a_nm, base_mk_sort0(env), base_mk_forall(env, b_nm, base_mk_sort0(env), base_mk_sort0(env)))
+		d := mk_decl_id(.Inductive, b.and_, ind_ty, EXPR_NIL)
+		d.num_params = 2; d.ctor_ids = make_name_ids([]NameId{b.and_intro}); d.is_structure = true
+		env_put_builtin(env, d)
+
+		and_res := base_app_spine(env, base_mk_const(env, b.and_), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2)})
+		intro_ty := base_mk_forall(env, a_nm, base_mk_sort0(env),
+			base_mk_forall(env, b_nm, base_mk_sort0(env),
+				base_mk_forall(env, env_intern_name(env, "ha"), base_mk_bvar(env, 1),
+					base_mk_forall(env, env_intern_name(env, "hb"), base_mk_bvar(env, 1), and_res))))
+		cd := mk_decl_id(.Ctor, b.and_intro, intro_ty, EXPR_NIL)
+		cd.ind_id = b.and_; cd.num_fields = 2; cd.ctor_idx = 0
+		env_put_builtin(env, cd)
+
+		motive_ty := base_mk_forall(env, env_intern_name(env, "h"), base_app_spine(env, base_mk_const(env, b.and_), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)}), base_mk_sort(env, u))
+		intro_app := base_app_spine(env, base_mk_const(env, b.and_intro), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+		minor_ty := base_mk_forall(env, env_intern_name(env, "x"), base_mk_bvar(env, 2),
+			base_mk_forall(env, env_intern_name(env, "y"), base_mk_bvar(env, 2), base_mk_app(env, base_mk_bvar(env, 2), intro_app)))
+		major_ty := base_app_spine(env, base_mk_const(env, b.and_), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2)})
+		body := base_mk_app(env, base_mk_bvar(env, 2), base_mk_bvar(env, 0))
+		rec_ty := base_mk_forall(env, a_nm, base_mk_sort0(env),
+			base_mk_forall(env, b_nm, base_mk_sort0(env),
+				base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+					base_mk_forall(env, env_intern_name(env, "minor"), minor_ty,
+						base_mk_forall(env, env_intern_name(env, "h"), major_ty, body)))))
+		eqd := mk_decl_id(.Recursor, b.and_rec, rec_ty, EXPR_NIL, []NameId{b.u_param})
+		eqd.rec_ind_id = b.and_; eqd.num_params = 2; eqd.num_motives = 1; eqd.num_minors = 1
+		rules := make([]Rec_Rule, 1)
+		rules[0] = Rec_Rule{ctor_id = b.and_intro, nfields = 2, rhs = base_app_spine(env, base_mk_bvar(env, 3), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})}
+		eqd.rules = rules
+		env_put_builtin(env, eqd)
+	}
+	// --- Bool.Reflects + Decidable ---
+	{
+		p_nm := env_intern_name(env, "p")
+		refl_ty := base_mk_forall(env, env_intern_name(env, "b"), bool_c, base_mk_forall(env, p_nm, base_mk_sort0(env), base_mk_sort0(env)))
+		env_put_builtin(env, mk_decl_id(.Def, b.bool_reflects, refl_ty, EXPR_NIL))
+
+		ind_ty := base_mk_forall(env, p_nm, base_mk_sort0(env), base_mk_sort0(env))
+		d := mk_decl_id(.Inductive, b.decidable, ind_ty, EXPR_NIL)
+		d.num_params = 1; d.ctor_ids = make_name_ids([]NameId{b.decidable_intro})
+		env_put_builtin(env, d)
+
+		refl_app := base_app_spine(env, base_mk_const(env, b.bool_reflects), []ExprId{base_mk_bvar(env, 0), base_mk_bvar(env, 1)})
+		dec_res := base_mk_app(env, base_mk_const(env, b.decidable), base_mk_bvar(env, 2))
+		intro_ty := base_mk_forall(env, p_nm, base_mk_sort0(env),
+			base_mk_forall(env, env_intern_name(env, "decide"), bool_c,
+				base_mk_forall(env, env_intern_name(env, "reflects"), refl_app, dec_res)))
+		cd := mk_decl_id(.Ctor, b.decidable_intro, intro_ty, EXPR_NIL)
+		cd.ind_id = b.decidable; cd.num_fields = 2; cd.ctor_idx = 0
+		env_put_builtin(env, cd)
+
+		true_ty := base_mk_forall(env, p_nm, base_mk_sort0(env), base_mk_forall(env, env_intern_name(env, "h"), base_mk_bvar(env, 0), base_mk_app(env, base_mk_const(env, b.decidable), base_mk_bvar(env, 1))))
+		env_put_builtin(env, mk_decl_id(.Def, b.decidable_isTrue, true_ty, EXPR_NIL))
+		not_ty := base_mk_forall(env, env_intern_name(env, "x"), base_mk_bvar(env, 0), false_c)
+		false_ty := base_mk_forall(env, p_nm, base_mk_sort0(env), base_mk_forall(env, env_intern_name(env, "h"), not_ty, base_mk_app(env, base_mk_const(env, b.decidable), base_mk_bvar(env, 1))))
+		env_put_builtin(env, mk_decl_id(.Def, b.decidable_isFalse, false_ty, EXPR_NIL))
+	}
+	register_quot(env)
+	_ = v
+}
+
+register_quot :: proc(env: ^Env) {
+	b := &env.ids
+	u := base_level_param(env, b.u_param)
+	v := base_level_param(env, b.v_param)
+
+	alpha_nm := env_intern_name(env, "α")
+	r_nm := env_intern_name(env, "r")
+	a_nm := env_intern_name(env, "a")
+	b_nm := env_intern_name(env, "b")
+
+	r_ty := base_mk_forall(env, a_nm, base_mk_bvar(env, 0), base_mk_forall(env, b_nm, base_mk_bvar(env, 1), base_mk_sort0(env)))
+	ind_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u), base_mk_forall(env, r_nm, r_ty, base_mk_sort(env, u)))
+	d := mk_decl_id(.Inductive, b.quot, ind_ty, EXPR_NIL, []NameId{b.u_param})
+	d.num_params = 2; d.ctor_ids = make_name_ids([]NameId{b.quot_mk})
+	env_put_builtin(env, d)
+
+	mk_res := base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 2), base_mk_bvar(env, 1)})
+	mk_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u), base_mk_forall(env, r_nm, r_ty, base_mk_forall(env, a_nm, base_mk_bvar(env, 1), mk_res)))
+	cd := mk_decl_id(.Ctor, b.quot_mk, mk_ty, EXPR_NIL, []NameId{b.u_param})
+	cd.ind_id = b.quot; cd.num_fields = 1; cd.ctor_idx = 0
+	env_put_builtin(env, cd)
+
+	f_ty := base_mk_forall(env, env_intern_name(env, "x"), base_mk_bvar(env, 2), base_mk_bvar(env, 1))
+	r_ab := base_app_spine(env, base_mk_bvar(env, 4), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+	fa := base_mk_app(env, base_mk_bvar(env, 3), base_mk_bvar(env, 2))
+	fb := base_mk_app(env, base_mk_bvar(env, 3), base_mk_bvar(env, 1))
+	eq_f := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{v}), []ExprId{base_mk_bvar(env, 4), fa, fb})
+	h_ty := base_mk_forall(env, a_nm, base_mk_bvar(env, 3), base_mk_forall(env, b_nm, base_mk_bvar(env, 4), base_mk_forall(env, env_intern_name(env, "hab"), r_ab, eq_f)))
+	q_ty := base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3)})
+	lift_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u),
+		base_mk_forall(env, r_nm, r_ty,
+			base_mk_forall(env, env_intern_name(env, "β"), base_mk_sort(env, v),
+				base_mk_forall(env, env_intern_name(env, "f"), f_ty,
+					base_mk_forall(env, env_intern_name(env, "h"), h_ty,
+						base_mk_forall(env, env_intern_name(env, "q"), q_ty, base_mk_bvar(env, 3)))))))
+	env_put_builtin(env, mk_decl_id(.Def, b.quot_lift, lift_ty, EXPR_NIL, []NameId{b.u_param, b.v_param}))
+
+	motive_ty := base_mk_forall(env, env_intern_name(env, "x"), base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)}), base_mk_sort0(env))
+	mk_app_ind := base_app_spine(env, base_mk_const(env, b.quot_mk, []LevelId{u}), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2), base_mk_bvar(env, 0)})
+	h_ind_ty := base_mk_forall(env, a_nm, base_mk_bvar(env, 2), base_mk_app(env, base_mk_bvar(env, 1), mk_app_ind))
+	q_ind_ty := base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 3), base_mk_bvar(env, 2)})
+	quot_ind_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u),
+		base_mk_forall(env, r_nm, r_ty,
+			base_mk_forall(env, env_intern_name(env, "motive"), motive_ty,
+				base_mk_forall(env, env_intern_name(env, "h"), h_ind_ty,
+					base_mk_forall(env, env_intern_name(env, "q"), q_ind_ty, base_mk_app(env, base_mk_bvar(env, 2), base_mk_bvar(env, 0)))))))
+	env_put_builtin(env, mk_decl_id(.Def, b.quot_ind, quot_ind_ty, EXPR_NIL, []NameId{b.u_param}))
+
+	q_app := base_app_spine(env, base_mk_const(env, b.quot, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3)})
+	mka := base_app_spine(env, base_mk_const(env, b.quot_mk, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 2)})
+	mkb := base_app_spine(env, base_mk_const(env, b.quot_mk, []LevelId{u}), []ExprId{base_mk_bvar(env, 4), base_mk_bvar(env, 3), base_mk_bvar(env, 1)})
+	eq_q := base_app_spine(env, base_mk_const(env, b.eq, []LevelId{u}), []ExprId{q_app, mka, mkb})
+	r_ab2 := base_app_spine(env, base_mk_bvar(env, 2), []ExprId{base_mk_bvar(env, 1), base_mk_bvar(env, 0)})
+	sound_ty := base_mk_forall(env, alpha_nm, base_mk_sort(env, u),
+		base_mk_forall(env, r_nm, r_ty,
+			base_mk_forall(env, a_nm, base_mk_bvar(env, 1),
+				base_mk_forall(env, b_nm, base_mk_bvar(env, 2),
+					base_mk_forall(env, env_intern_name(env, "h"), r_ab2, eq_q)))))
+	env_put_builtin(env, mk_decl_id(.Def, b.quot_sound, sound_ty, EXPR_NIL, []NameId{b.u_param}))
+}

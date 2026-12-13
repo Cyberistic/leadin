@@ -336,4 +336,46 @@ expect_reject "neg_audit_unproved_ir_cert" "missing kernel-checked" \
   "$LEADIN" audit --receipts=/private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/unproved_ir_receipt.json
 rm -f /private/var/folders/yd/qy2_4vk13kq_b0dsnv_71wvr0000gn/T/opencode/unproved_ir_receipt.json
 
+FORGED_EXPORT="$(mktemp "${TMPDIR:-/tmp}/bb5_forged.XXXXXX")"
+lake env .lake/build/bin/leadin-export \
+  --proof-mod=BB5Verified.ChampionProof \
+  --theorems=BB5Verified.ChampionProof.bb5_trans_no_ub \
+  --format=text \
+  --out="$FORGED_EXPORT" >/dev/null
+python3 -c '
+import sys
+path = sys.argv[1]
+lines = open(path).read().splitlines()
+for i in range(len(lines) - 1, -1, -1):
+    toks = lines[i].split()
+    if toks and toks[0] == "#THM":
+        toks[2], toks[3] = toks[3], toks[2]
+        lines[i] = " ".join(toks)
+        break
+open(path, "w").write("\n".join(lines) + "\n")
+' "$FORGED_EXPORT"
+
+expect_reject "neg_odin_kernel_forged_export" "ODIN-KERNEL REJECTED" \
+  "$ROOT/build/odin-kernel" "$FORGED_EXPORT" --check-thm=BB5Verified.ChampionProof.bb5_trans_no_ub
+rm -f "$FORGED_EXPORT"
+
+FORGED_LDX="$(mktemp "${TMPDIR:-/tmp}/bb5_forged_ldx.XXXXXX")"
+lake env .lake/build/bin/leadin-export \
+  --proof-mod=BB5Verified.ChampionProof \
+  --theorems=BB5Verified.ChampionProof.bb5_trans_no_ub \
+  --format=bin \
+  --out="$FORGED_LDX" >/dev/null
+python3 -c '
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+# Corrupt the final #THM type/value u32 fields near the end of the file (last decl has 0 ups: tag(1)+nid(4)+tid(4)+vid(4)+nups(2) = 15 bytes).
+data[-10:-6], data[-6:-2] = data[-6:-2], data[-10:-6]
+open(path, "wb").write(data)
+' "$FORGED_LDX"
+
+expect_reject "neg_odin_kernel_forged_ldx" "ODIN-KERNEL REJECTED" \
+  "$ROOT/build/odin-kernel" "$FORGED_LDX" --check-thm=BB5Verified.ChampionProof.bb5_trans_no_ub
+rm -f "$FORGED_LDX"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."
