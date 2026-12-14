@@ -165,6 +165,31 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Per-target dual-kernel receipt stats:** `sha256_receipt.json` replays `2,848` decls / `1,363` theorems; `curve25519_receipt.json` replays `3,890` decls / `2,254` theorems (`leadin verify` cold rebuild + dual-kernel replay: `25,964 ms`). The heavier `odin-kernel` time in the 33-target union (`12.02 s` vs. `1.90 s` in Stage 15) is dominated by Curve25519's 255-bit modular field multiplication/squaring and 32-byte pack/unpack proof terms in `SepHeap`.
 
+---
+
+## Stage 17: Official Odin `core:crypto` Poly1305 & X25519 (35 Receipts, 285 Theorems, 10,356 Decls)
+
+Stage 17 adds two more unmodified official Odin standard-library cryptographic targets — **Target 34 (`CryptoVerified.Poly1305Proof`)** over `core:crypto/_fiat/field_poly1305/{field4344.odin,field.odin}` + `_fiat/fiat.odin` under `--profile=sep-heap --total-folds` (21 theorems over the radix-$2^{44}/2^{43}$ field mod $p = 2^{130} - 5$ with pointer-aliasing & frame soundness; `odin-kernel` replays `3,818` decls / `2,244` theorems) and **Target 35 (`CryptoVerified.X25519Proof`)** over `core:crypto/x25519/x25519.odin` (`_scalar_bit`, `_scalarmult`) + `core:crypto/_fiat/field_curve25519/{field.odin,field51.odin}` + `_fiat/fiat.odin` under `--profile=sep-heap --total-folds --mono=T=^field.Tight_Field_Element` (31 theorems: all field primitives, 250-bit addition-chain `fe_carry_sqrt_ratio_m1`, Fermat/Euler `fe_carry_inv`, Monocypher-to-RFC-7748 ladder step equivalence, full 255-iteration constant-time Montgomery ladder `_scalarmult` with 16-slot stack zeroization & frame soundness, and end-to-end RFC 7748 §5.2 Test Vector 1; `odin-kernel` replays `4,677` decls / `2,864` theorems) — plus `--profile-ms=<N>` per-declaration profiling and stall diagnostics in `trusted/odin-kernel/`, bringing the full dual-kernel corpus to **35/35 receipts, 285/285 theorems, and 10,356 union declarations** (`0 sorry`, `0 custom axioms`, `0 native_decide`).
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run wall-clock watchdog, 3 interleaved A/B noise-floor rounds first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-14T17:30–17:35Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `5,211–7,652 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `21.13–23.9` (gate refuses `> 24.0`; enforced between `verify-all` rounds) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit`) | med A `31.2 ms` (`93.9, 31.2, 30.1`) vs. med B `29.4 ms` (`39.7, 29.4, 28.4`), `Δ = -1.7 ms (-5.6%)`, peak RSS `16.0 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (114 files preflighted + 35 receipts SHA-256; internal audit `20 ms`) | 27.9 | **28.4** | 30.1 | 16.0 | `30.1, 27.9, 28.4` |
+| `./build/leadin verify-all --jobs=12` (35 receipts, 285 theorems, 10,356 union decls; median round: `build=436 ms`, `audit_export=5,587 ms`, `odin_kernel=12,738 ms`) | 18,682.9 | **18,889.1** | 21,370.8 | 2,838.2 | `21370.8, 18889.1, 18682.9` |
+
+- **Per-target dual-kernel receipt stats:** `poly1305_receipt.json` replays `3,818` decls / `2,244` theorems (`leadin verify`: `3.34 s` warm); `x25519_receipt.json` replays `4,677` decls / `2,864` theorems (`leadin verify`: `14.23 s` warm, `18.88 s` fresh build). Adding 52 new theorems and 1,227 union declarations across Poly1305 and full 255-bit X25519 added only **`0.72 s`** to `odin-kernel`'s median parallel replay (`12.74 s` vs. `12.02 s` in Stage 16), aided by `--profile-ms` bottleneck profiling.
+
+
 
 
 

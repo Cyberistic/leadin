@@ -13,3 +13,9 @@ import CryptoVerified.SHA256Proof
 import CryptoVerified.Curve25519Captured
 import CryptoVerified.Curve25519Spec
 import CryptoVerified.Curve25519Proof
+import CryptoVerified.Poly1305Captured
+import CryptoVerified.Poly1305Spec
+import CryptoVerified.Poly1305Proof
+import CryptoVerified.X25519Captured
+import CryptoVerified.X25519Spec
+import CryptoVerified.X25519Proof

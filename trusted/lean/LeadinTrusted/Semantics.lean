@@ -173,6 +173,8 @@ def i8ToU8 (x : Int8) : UInt8 := x.toUInt8
 def i8ToI64 (x : Int8) : Int64 := x.toInt64
 def u8ToI8 (x : UInt8) : Int8 := x.toInt8
 def boolToI64 (b : Bool) : Int64 := if b then 1 else 0
+def boolToU8 (b : Bool) : UInt8 := if b then 1 else 0
+def boolToU64 (b : Bool) : UInt64 := if b then 1 else 0
 
 def odinStringCompareAux (a b : Array UInt8) (i : Nat) : Int64 :=
   if h : i < a.size ∧ i < b.size then

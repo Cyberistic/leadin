@@ -166,6 +166,9 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		if pinfo.uses_heap {
 			strings.write_string(&sb, " (h : SepHeap)")
 		}
+		if pinfo.uses_stack_alloc {
+			strings.write_string(&sb, " (stackBase : AllocId)")
+		}
 		for prm in pinfo.params {
 			fmt.sbprintf(&sb, " (%s : %s)", lean_ident(prm.name), lean_type_name(prm.type))
 		}

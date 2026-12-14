@@ -28,6 +28,7 @@ main :: proc() {
 	check_thms: [dynamic]string
 	jobs := os.get_processor_core_count()
 	if jobs < 1 { jobs = 1 }
+	profile_ms := -1
 
 	for a in args[1:] {
 		if strings.has_prefix(a, "--check-thm=") {
@@ -57,6 +58,16 @@ main :: proc() {
 		} else if a == "--jobs" {
 			fmt.printf("ODIN-KERNEL REJECTED: --jobs requires =<N>\n")
 			os.exit(1)
+		} else if strings.has_prefix(a, "--profile-ms=") {
+			v, ok := strconv.parse_int(a[len("--profile-ms="):])
+			if !ok || v < 0 {
+				fmt.printf("ODIN-KERNEL REJECTED: --profile-ms requires a non-negative integer\n")
+				os.exit(1)
+			}
+			profile_ms = v
+		} else if a == "--profile-ms" {
+			fmt.printf("ODIN-KERNEL REJECTED: --profile-ms requires =<N>\n")
+			os.exit(1)
 		} else if strings.has_prefix(a, "--") {
 			fmt.printf("ODIN-KERNEL REJECTED: unknown flag %s\n", a)
 			os.exit(1)
@@ -68,7 +79,7 @@ main :: proc() {
 		}
 	}
 	if file == "" {
-		fmt.printf("ODIN-KERNEL REJECTED: usage: odin-kernel <export_file> [--check-thm=<Name>] [--jobs=<N>]\n")
+		fmt.printf("ODIN-KERNEL REJECTED: usage: odin-kernel <export_file> [--check-thm=<Name>] [--jobs=<N>] [--profile-ms=<N>]\n")
 		os.exit(1)
 	}
 	raw, rerr := os.read_entire_file(file, context.allocator)
@@ -92,7 +103,7 @@ main :: proc() {
 			os.exit(1)
 		}
 	}
-	checked, theorems, axioms, cerr := check_env(env, jobs)
+	checked, theorems, axioms, cerr := check_env(env, jobs, profile_ms)
 	if cerr != "" {
 		fmt.printf("ODIN-KERNEL REJECTED: %s\n", cerr)
 		os.exit(1)

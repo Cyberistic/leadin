@@ -981,4 +981,64 @@ def writeArrByte (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) (v : UInt8) : R
     let q ← ptrAdd p idx
     writeByte h q v
 
+def zeroBytes (h : SepHeap) (p : Ptr) (n : Nat) : Result SepHeap :=
+  match h p.alloc with
+  | none => .ub "dangling pointer dereference (zeroBytes)"
+  | some blk =>
+    if p.offset.toInt < 0 then .ub "negative pointer offset (zeroBytes)"
+    else
+      let off := p.offset.toInt.toNat
+      if off + n ≤ blk.size then
+        let blk' := blk.mapIdx fun i b => if off ≤ i ∧ i < off + n then (0 : UInt8) else b
+        .ok (fun k => if k = p.alloc then some blk' else h k)
+      else .ub "out-of-bounds memory write (zeroBytes)"
+
+def copyBytes (h : SepHeap) (dst src : Ptr) (n : Nat) : Result SepHeap :=
+  match h dst.alloc, h src.alloc with
+  | none, _ => .ub "dangling pointer dereference (copyBytes dst)"
+  | _, none => .ub "dangling pointer dereference (copyBytes src)"
+  | some dstBlk, some srcBlk =>
+    if dst.offset.toInt < 0 || src.offset.toInt < 0 then .ub "negative pointer offset (copyBytes)"
+    else
+      let doff := dst.offset.toInt.toNat
+      let soff := src.offset.toInt.toNat
+      if hbounds : doff + n ≤ dstBlk.size ∧ soff + n ≤ srcBlk.size then
+        let dstBlk' := dstBlk.mapIdx fun i b =>
+          if hlt : doff ≤ i ∧ i < doff + n then
+            srcBlk[soff + (i - doff)]'(by omega)
+          else b
+        .ok (fun k => if k = dst.alloc then some dstBlk' else h k)
+      else .ub "out-of-bounds memory copy (copyBytes)"
+
+def compareBytesCTAux (b1 b2 : Block) (o1 o2 : Nat) (h1 : o1 + n ≤ b1.size) (h2 : o2 + n ≤ b2.size) :
+    (k : Nat) → k ≤ n → UInt8 → UInt8
+  | 0, _, acc => acc
+  | m + 1, hm, acc =>
+    let idx := n - (m + 1)
+    let x := b1[o1 + idx]'(by omega)
+    let y := b2[o2 + idx]'(by omega)
+    compareBytesCTAux b1 b2 o1 o2 h1 h2 m (by omega) (acc ||| (x ^^^ y))
+
+def compareBytesCT (h : SepHeap) (p1 p2 : Ptr) (n : Nat) : Result Int64 :=
+  match h p1.alloc, h p2.alloc with
+  | none, _ => .ub "dangling pointer dereference (compareBytesCT)"
+  | _, none => .ub "dangling pointer dereference (compareBytesCT)"
+  | some b1, some b2 =>
+    if p1.offset.toInt < 0 || p2.offset.toInt < 0 then .ub "negative pointer offset (compareBytesCT)"
+    else
+      let o1 := p1.offset.toInt.toNat
+      let o2 := p2.offset.toInt.toNat
+      if hbounds : o1 + n ≤ b1.size ∧ o2 + n ≤ b2.size then
+        let diff := compareBytesCTAux b1 b2 o1 o2 hbounds.1 hbounds.2 n (Nat.le_refl n) (0 : UInt8)
+        .ok (if diff == (0 : UInt8) then (1 : Int64) else (0 : Int64))
+      else .ub "out-of-bounds memory read (compareBytesCT)"
+
+def allocConstU64Arr (h : SepHeap) (id : AllocId) (vals : Array UInt64) : Result SepHeap :=
+  match h id with
+  | some _ => .ub "allocation id already live"
+  | none =>
+    let blk : Block := Array.ofFn (n := vals.size * 8) fun i =>
+      unpackU64LEByte (vals[i.1 / 8]'(Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_eq i.2 (Nat.mul_comm _ _)))) (i.1 % 8)
+    .ok (fun k => if k = id then some blk else h k)
+
 end LeadinTrusted

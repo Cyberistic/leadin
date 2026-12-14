@@ -16,6 +16,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 KERNEL_STEP_LIMIT :: 20_000_000
 KERNEL_DEPTH_LIMIT :: 4096
@@ -3351,10 +3352,41 @@ check_decl_impl :: proc(k: ^Kernel, d: ^Decl) -> string {
 }
 
 Check_Worker :: struct {
-	env:     ^Env,
-	next:    ^u32,
-	failed:  ^bool,
-	err_msg: string,
+	env:        ^Env,
+	next:       ^u32,
+	failed:     ^bool,
+	err_msg:    string,
+	profile_ms: int,
+	cur_idx:    i32,
+	cur_ns:     i64,
+}
+
+Profile_Watch :: struct {
+	env:        ^Env,
+	workers:    []Check_Worker,
+	done:       ^bool,
+	profile_ms: int,
+}
+
+profile_watch_proc :: proc(t: ^thread.Thread) {
+	pw := (^Profile_Watch)(t.data)
+	thresh := pw.profile_ms
+	if thresh < 100 { thresh = 100 }
+	for !sync.atomic_load(pw.done) {
+		time.sleep(time.Duration(thresh) * time.Millisecond)
+		if sync.atomic_load(pw.done) { return }
+		now_ns := time.tick_now()._nsec
+		for &w in pw.workers {
+			idx := sync.atomic_load(&w.cur_idx)
+			start_ns := sync.atomic_load(&w.cur_ns)
+			if idx >= 0 && start_ns > 0 {
+				ms := int((now_ns - start_ns) / 1_000_000)
+				if ms >= thresh {
+					fmt.eprintf("STALLED %dms %s\n", ms, env_name_str(pw.env, pw.env.order[idx].name_id))
+				}
+			}
+		}
+	}
 }
 
 check_worker_proc :: proc(t: ^thread.Thread) {
@@ -3371,8 +3403,22 @@ check_worker_run :: proc(w: ^Check_Worker) {
 		slot := int(sync.atomic_add(w.next, 1))
 		if slot >= n { return }
 		// Reverse order: heavy top-level theorems start immediately.
-		d := w.env.order[n - 1 - slot]
+		ord_idx := n - 1 - slot
+		d := w.env.order[ord_idx]
+		t0: time.Tick
+		if w.profile_ms >= 0 {
+			t0 = time.tick_now()
+			sync.atomic_store(&w.cur_ns, t0._nsec)
+			sync.atomic_store(&w.cur_idx, i32(ord_idx))
+		}
 		cerr := check_decl(k, d)
+		if w.profile_ms >= 0 {
+			sync.atomic_store(&w.cur_idx, -1)
+			ms := int(time.duration_milliseconds(time.tick_since(t0)))
+			if ms >= w.profile_ms {
+				fmt.eprintf("PROFILE %dms %s\n", ms, env_name_str(w.env, d.name_id))
+			}
+		}
 		if cerr != "" {
 			w.err_msg = fmt.aprintf("%s: %s", env_name_str(w.env, d.name_id), cerr)
 			sync.atomic_store(w.failed, true)
@@ -3381,7 +3427,7 @@ check_worker_run :: proc(w: ^Check_Worker) {
 	}
 }
 
-check_env :: proc(env: ^Env, jobs: int = 1) -> (checked: int, theorems: int, axioms: [dynamic]string, err: string) {
+check_env :: proc(env: ^Env, jobs: int = 1, profile_ms: int = -1) -> (checked: int, theorems: int, axioms: [dynamic]string, err: string) {
 	env_finalize(env)
 	n := len(env.order)
 	if n == 0 { return 0, 0, axioms, "" }
@@ -3390,7 +3436,7 @@ check_env :: proc(env: ^Env, jobs: int = 1) -> (checked: int, theorems: int, axi
 	if j < 1 { j = 1 }
 	if j > n { j = n }
 
-	if j == 1 {
+	if j == 1 && profile_ms < 0 {
 		k := kernel_new(env)
 		defer kernel_destroy(k)
 		for d in env.order {
@@ -3407,7 +3453,15 @@ check_env :: proc(env: ^Env, jobs: int = 1) -> (checked: int, theorems: int, axi
 		workers := make([]Check_Worker, j)
 		defer delete(workers)
 		for i in 0 ..< j {
-			workers[i] = Check_Worker{env = env, next = &next, failed = &failed}
+			workers[i] = Check_Worker{env = env, next = &next, failed = &failed, profile_ms = profile_ms, cur_idx = -1}
+		}
+		watch_done := false
+		var_pw := Profile_Watch{env = env, workers = workers, done = &watch_done, profile_ms = profile_ms}
+		watch_t: ^thread.Thread = nil
+		if profile_ms >= 0 {
+			watch_t = thread.create(profile_watch_proc)
+			watch_t.data = &var_pw
+			thread.start(watch_t)
 		}
 		threads := make([]^thread.Thread, j - 1)
 		defer delete(threads)
@@ -3420,6 +3474,11 @@ check_env :: proc(env: ^Env, jobs: int = 1) -> (checked: int, theorems: int, axi
 		check_worker_run(&workers[0])
 		thread.join_multiple(..threads)
 		for t in threads { thread.destroy(t) }
+		if watch_t != nil {
+			sync.atomic_store(&watch_done, true)
+			thread.join(watch_t)
+			thread.destroy(watch_t)
+		}
 		for w in workers {
 			if w.err_msg != "" {
 				return 0, 0, axioms, w.err_msg
