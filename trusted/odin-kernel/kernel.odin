@@ -54,6 +54,7 @@ Kernel :: struct {
 	infer_cache:      Flat_U32_Map,
 	infer_only_cache: Flat_U32_Map,
 	whnf_cache:       Flat_U32_Map,
+	unfold_cache:     Flat_U32_Map,
 	defeq_cache:      Flat_U64_Map,
 	subst_memo:       Gen_Subst_Map,
 	lift_memo:        Gen_Subst_Map,
@@ -68,6 +69,7 @@ kernel_new :: proc(env: ^Env) -> ^Kernel {
 	flat_u32_init(&k.infer_cache, 4096)
 	flat_u32_init(&k.infer_only_cache, 4096)
 	flat_u32_init(&k.whnf_cache, 4096)
+	flat_u32_init(&k.unfold_cache, 1024)
 	flat_u64_init(&k.defeq_cache, 8192)
 	gen_subst_init(&k.subst_memo, 1024)
 	gen_subst_init(&k.lift_memo, 512)
@@ -93,6 +95,7 @@ kernel_destroy :: proc(k: ^Kernel) {
 	delete(k.infer_cache.entries)
 	delete(k.infer_only_cache.entries)
 	delete(k.whnf_cache.entries)
+	delete(k.unfold_cache.entries)
 	delete(k.defeq_cache.entries)
 	delete(k.subst_memo.entries)
 	delete(k.lift_memo.entries)
@@ -111,6 +114,7 @@ kernel_reset_scratch :: proc(k: ^Kernel) {
 	flat_u32_clear(&k.infer_cache)
 	flat_u32_clear(&k.infer_only_cache)
 	flat_u32_clear(&k.whnf_cache)
+	flat_u32_clear(&k.unfold_cache)
 	flat_u64_clear(&k.defeq_cache)
 	local_ctx_reset(&k.local)
 }
@@ -316,16 +320,16 @@ k_level_grow_ht :: proc(k: ^Kernel) {
 	old := k.level_ht.slots
 	new_cap := u32(len(old) * 2)
 	if new_cap < 256 { new_cap = 256 }
-	k.level_ht.slots = make([]u32, int(new_cap))
+	k.level_ht.slots = make([]HT_U32_Slot, int(new_cap))
 	k.level_ht.mask = new_cap - 1
 	k.level_ht.count = 0
 	for slot in old {
-		if slot != 0 {
-			id := LevelId(slot - 1)
+		if slot.id != 0 {
+			id := LevelId(slot.id - 1)
 			n := level_get(k, id)
 			h := level_hash_node(n)
 			idx := u32(h) & k.level_ht.mask
-			for k.level_ht.slots[idx] != 0 { idx = (idx + 1) & k.level_ht.mask }
+			for k.level_ht.slots[idx].id != 0 { idx = (idx + 1) & k.level_ht.mask }
 			k.level_ht.slots[idx] = slot
 			k.level_ht.count += 1
 		}
@@ -347,14 +351,17 @@ k_level_intern_raw :: proc(k: ^Kernel, n: Level_Node) -> LevelId {
 	}
 
 	h := level_hash_node(n)
+	tag := u32(h >> 32)
 	if all_base && len(k.env.base_level_ht.slots) > 0 {
 		bidx := u32(h) & k.env.base_level_ht.mask
 		for {
 			slot := k.env.base_level_ht.slots[bidx]
-			if slot == 0 { break }
-			cand := k.env.base_levels[slot - 1]
-			if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
-				return LevelId(slot - 1)
+			if slot.id == 0 { break }
+			if slot.tag == tag {
+				cand := k.env.base_levels[slot.id - 1]
+				if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
+					return LevelId(slot.id - 1)
+				}
 			}
 			bidx = (bidx + 1) & k.env.base_level_ht.mask
 		}
@@ -366,16 +373,18 @@ k_level_intern_raw :: proc(k: ^Kernel, n: Level_Node) -> LevelId {
 	idx := u32(h) & k.level_ht.mask
 	for {
 		slot := k.level_ht.slots[idx]
-		if slot == 0 {
+		if slot.id == 0 {
 			id := LevelId(k.base_level_n + u32(len(k.scratch_levels)))
 			append(&k.scratch_levels, n)
-			k.level_ht.slots[idx] = u32(id) + 1
+			k.level_ht.slots[idx] = HT_U32_Slot{id = u32(id) + 1, tag = tag}
 			k.level_ht.count += 1
 			return id
 		}
-		cand := level_get(k, LevelId(slot - 1))
-		if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
-			return LevelId(slot - 1)
+		if slot.tag == tag {
+			cand := level_get(k, LevelId(slot.id - 1))
+			if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
+				return LevelId(slot.id - 1)
+			}
 		}
 		idx = (idx + 1) & k.level_ht.mask
 	}
@@ -554,17 +563,17 @@ k_expr_grow_ht :: proc(k: ^Kernel) {
 	old := k.expr_ht.slots
 	new_cap := u32(len(old) * 2)
 	if new_cap < 1024 { new_cap = 1024 }
-	k.expr_ht.slots = make([]u32, int(new_cap))
+	k.expr_ht.slots = make([]HT_U32_Slot, int(new_cap))
 	k.expr_ht.mask = new_cap - 1
 	k.expr_ht.count = 0
 	for slot in old {
-		if slot != 0 {
-			n := expr_get(k, ExprId(slot))
+		if slot.id != 0 {
+			n := k.scratch_exprs[slot.id - k.base_expr_n]
 			lvls := n.kind == .Const ? const_lvls_slice(k, n) : nil
 			limbs := (n.kind == .LitNat && n.c != 0) ? bignat_limbs_slice(k, n) : nil
 			h := expr_node_hash(n, lvls, limbs)
 			idx := u32(h) & k.expr_ht.mask
-			for k.expr_ht.slots[idx] != 0 { idx = (idx + 1) & k.expr_ht.mask }
+			for k.expr_ht.slots[idx].id != 0 { idx = (idx + 1) & k.expr_ht.mask }
 			k.expr_ht.slots[idx] = slot
 			k.expr_ht.count += 1
 		}
@@ -596,16 +605,21 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil, limbs:
 	}
 
 	h := expr_node_hash(n, lvls, limbs)
+	tag := u32(h >> 32)
 	if all_base && len(k.env.base_expr_ht.slots) > 0 {
 		bidx := u32(h) & k.env.base_expr_ht.mask
 		for {
 			slot := k.env.base_expr_ht.slots[bidx]
-			if slot == 0 { break }
-			cand := k.env.base_exprs[slot]
-			cand_lvls := cand.kind == .Const ? base_const_lvls(k.env, cand) : nil
-			cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? base_bignat_limbs_of(k.env, cand) : nil
-			if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
-				return ExprId(slot)
+			if slot.id == 0 { break }
+			if slot.tag == tag {
+				cand := k.env.base_exprs[slot.id]
+				if cand.kind == n.kind {
+					cand_lvls := cand.kind == .Const ? base_const_lvls(k.env, cand) : nil
+					cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? base_bignat_limbs_of(k.env, cand) : nil
+					if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
+						return ExprId(slot.id)
+					}
+				}
 			}
 			bidx = (bidx + 1) & k.env.base_expr_ht.mask
 		}
@@ -617,7 +631,7 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil, limbs:
 	idx := u32(h) & k.expr_ht.mask
 	for {
 		slot := k.expr_ht.slots[idx]
-		if slot == 0 {
+		if slot.id == 0 {
 			if n.kind == .Const && len(lvls) > 0 {
 				n.b = k.base_lvl_pool_n + u32(len(k.scratch_lvl_pool))
 				n.c = u32(len(lvls))
@@ -631,15 +645,19 @@ k_expr_intern :: proc(k: ^Kernel, n_in: Expr_Node, lvls: []LevelId = nil, limbs:
 			}
 			id := ExprId(k.base_expr_n + u32(len(k.scratch_exprs)))
 			append(&k.scratch_exprs, n)
-			k.expr_ht.slots[idx] = u32(id)
+			k.expr_ht.slots[idx] = HT_U32_Slot{id = u32(id), tag = tag}
 			k.expr_ht.count += 1
 			return id
 		}
-		cand := expr_get(k, ExprId(slot))
-		cand_lvls := cand.kind == .Const ? const_lvls_slice(k, cand) : nil
-		cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? bignat_limbs_slice(k, cand) : nil
-		if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
-			return ExprId(slot)
+		if slot.tag == tag {
+			cand := k.scratch_exprs[slot.id - k.base_expr_n]
+			if cand.kind == n.kind {
+				cand_lvls := cand.kind == .Const ? const_lvls_slice(k, cand) : nil
+				cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? bignat_limbs_slice(k, cand) : nil
+				if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
+					return ExprId(slot.id)
+				}
+			}
 		}
 		idx = (idx + 1) & k.expr_ht.mask
 	}
@@ -834,16 +852,17 @@ instantiate_rec :: proc(k: ^Kernel, e: ExprId, arg: ExprId, lift: u32) -> ExprId
 	if e == EXPR_NIL { return EXPR_NIL }
 	n := expr_get(k, e)
 	if n.loose_bvar_range <= lift { return e }
+	if n.kind == .BVar {
+		if n.a == lift {
+			return lift == 0 ? arg : lift_expr(k, arg, lift)
+		}
+		return k_mk_bvar(k, n.a - 1)
+	}
 	mkey := pack_u32_pair(u32(e), lift)
 	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached }
 	res := e
 	switch n.kind {
 	case .BVar:
-		if n.a == lift {
-			res = lift_expr(k, arg, lift)
-		} else {
-			res = k_mk_bvar(k, n.a - 1)
-		}
 	case .App:
 		nf := instantiate_rec(k, ExprId(n.a), arg, lift)
 		na := instantiate_rec(k, ExprId(n.b), arg, lift)
@@ -884,18 +903,20 @@ instantiate_rev_rec :: proc(k: ^Kernel, e: ExprId, args: []ExprId, lift: u32) ->
 	if e == EXPR_NIL { return EXPR_NIL }
 	n := expr_get(k, e)
 	if n.loose_bvar_range <= lift { return e }
+	cnt := u32(len(args))
+	if n.kind == .BVar {
+		eff := n.a - lift
+		if eff < cnt {
+			a := args[cnt - 1 - eff]
+			return lift == 0 ? a : lift_expr(k, a, lift)
+		}
+		return k_mk_bvar(k, n.a - cnt)
+	}
 	mkey := pack_u32_pair(u32(e), lift)
 	if cached, hit := gen_subst_get(&k.subst_memo, mkey); hit { return cached }
 	res := e
-	cnt := u32(len(args))
 	switch n.kind {
 	case .BVar:
-		eff := n.a - lift
-		if eff < cnt {
-			res = lift_expr(k, args[cnt - 1 - eff], lift)
-		} else {
-			res = k_mk_bvar(k, n.a - cnt)
-		}
 	case .App:
 		nf := instantiate_rev_rec(k, ExprId(n.a), args, lift)
 		na := instantiate_rev_rec(k, ExprId(n.b), args, lift)
@@ -1453,9 +1474,6 @@ bool_const :: #force_inline proc(k: ^Kernel, b: bool) -> ExprId {
 
 // Constructor view: LitNat(0) -> Nat.zero, LitNat(n>0) -> Nat.succ [LitNat(n-1)], LitStr -> String.ofList [...].
 whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprId, allow_large_lit := false) -> (ctor_id: NameId, fields: []ExprId, ok: bool, err: string) {
-	nf, werr := whnf_no_delta(k, e)
-	if werr != "" { return NAME_ANON, nil, false, werr }
-
 	match_nf :: proc(k: ^Kernel, term: ExprId, ind_id: NameId, field_buf: []ExprId, allow_large_lit: bool) -> (NameId, []ExprId, bool) {
 		tn := expr_get(k, term)
 		if tn.kind == .LitNat && ind_id == k.env.ids.nat {
@@ -1498,6 +1516,21 @@ whnf_ctor_view :: proc(k: ^Kernel, e: ExprId, ind_id: NameId, field_buf: []ExprI
 		return NAME_ANON, nil, false
 	}
 
+	if !k.in_struct_eta {
+		if cached, hit := flat_u32_get(&k.whnf_cache, u32(e)); hit {
+			ce := ExprId(cached)
+			if cid, fs, matched := match_nf(k, ce, ind_id, field_buf, allow_large_lit); matched {
+				return cid, fs, true, ""
+			}
+			if allow_large_lit || expr_get(k, ce).kind != .LitNat {
+				return NAME_ANON, nil, false, ""
+			}
+		}
+	}
+
+	nf, werr := whnf_no_delta(k, e)
+	if werr != "" { return NAME_ANON, nil, false, werr }
+
 	if cid, fs, matched := match_nf(k, nf, ind_id, field_buf, allow_large_lit); matched {
 		return cid, fs, true, ""
 	}
@@ -1517,15 +1550,15 @@ is_ctor_of :: proc(k: ^Kernel, e: ExprId, ind_id: NameId) -> bool {
 	return ok
 }
 
-special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, args: []ExprId) -> (result: ExprId, handled: bool, err: string) {
+special_const_reduce :: proc(k: ^Kernel, head_expr_id: ExprId, head_id: NameId, head_lvls: []LevelId, args: []ExprId) -> (result: ExprId, consumed: int, handled: bool, err: string) {
 	ids := &k.env.ids
 	if head_id == ids.nat_succ && len(args) == 1 {
 		if n, okk := expr_to_nat_val(k, args[0]); okk {
 			if n1, ok1 := nat_val_add_one(n); ok1 {
-				return k_mk_nat_val(k, n1), true, ""
+				return k_mk_nat_val(k, n1), 1, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_add || head_id == ids.nat_mul || head_id == ids.nat_sub {
 		if len(args) == 2 {
@@ -1535,87 +1568,87 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 				fbuf: [4]ExprId
 				cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
 				if okb2 && head_id == ids.nat_add {
-					if cb == ids.nat_zero { return args[0], true, "" }
+					if cb == ids.nat_zero { return args[0], 2, true, "" }
 					if len(fb) >= 1 {
-						return k_mk_app(k, k_mk_const(k, ids.nat_succ), k_app_spine(k, k_mk_const(k, ids.nat_add), []ExprId{args[0], fb[0]})), true, ""
+						return k_mk_app(k, k_mk_const(k, ids.nat_succ), k_app_spine(k, k_mk_const(k, ids.nat_add), []ExprId{args[0], fb[0]})), 2, true, ""
 					}
 				}
 				if okb2 && head_id == ids.nat_mul {
-					if cb == ids.nat_zero { return k_mk_litnat(k, 0), true, "" }
+					if cb == ids.nat_zero { return k_mk_litnat(k, 0), 2, true, "" }
 					if len(fb) >= 1 {
-						return k_app_spine(k, k_mk_const(k, ids.nat_add), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{args[0], fb[0]}), args[0]}), true, ""
+						return k_app_spine(k, k_mk_const(k, ids.nat_add), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{args[0], fb[0]}), args[0]}), 2, true, ""
 					}
 				}
 				if okb2 && head_id == ids.nat_sub {
-					if cb == ids.nat_zero { return args[0], true, "" }
+					if cb == ids.nat_zero { return args[0], 2, true, "" }
 					if len(fb) >= 1 {
-						return k_mk_app(k, k_mk_const(k, ids.nat_pred), k_app_spine(k, k_mk_const(k, ids.nat_sub), []ExprId{args[0], fb[0]})), true, ""
+						return k_mk_app(k, k_mk_const(k, ids.nat_pred), k_app_spine(k, k_mk_const(k, ids.nat_sub), []ExprId{args[0], fb[0]})), 2, true, ""
 					}
 				}
 			}
 			if oka && okb {
 				if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
-					return k_mk_nat_val(k, v), true, ""
+					return k_mk_nat_val(k, v), 2, true, ""
 				}
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_beq && len(args) == 2 {
 		na, oka := expr_to_nat_val(k, args[0])
 		nb, okb := expr_to_nat_val(k, args[1])
-		if oka && okb { return bool_const(k, nat_val_eq(na, nb)), true, "" }
+		if oka && okb { return bool_const(k, nat_val_eq(na, nb)), 2, true, "" }
 		fbuf1: [4]ExprId
 		fbuf2: [4]ExprId
 		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf1[:])
 		cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf2[:])
 		if oka2 && okb2 {
-			if ca == ids.nat_zero && cb == ids.nat_zero { return bool_const(k, true), true, "" }
-			if ca == ids.nat_zero || cb == ids.nat_zero { return bool_const(k, false), true, "" }
+			if ca == ids.nat_zero && cb == ids.nat_zero { return bool_const(k, true), 2, true, "" }
+			if ca == ids.nat_zero || cb == ids.nat_zero { return bool_const(k, false), 2, true, "" }
 			if len(fa) >= 1 && len(fb) >= 1 {
-				return k_app_spine(k, k_mk_const(k, ids.nat_beq), []ExprId{fa[0], fb[0]}), true, ""
+				return k_app_spine(k, k_mk_const(k, ids.nat_beq), []ExprId{fa[0], fb[0]}), 2, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_ble && len(args) == 2 {
 		na, oka := expr_to_nat_val(k, args[0])
 		nb, okb := expr_to_nat_val(k, args[1])
-		if oka && okb { return bool_const(k, nat_val_cmp(na, nb) <= 0), true, "" }
+		if oka && okb { return bool_const(k, nat_val_cmp(na, nb) <= 0), 2, true, "" }
 		fbuf1: [4]ExprId
 		fbuf2: [4]ExprId
 		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf1[:])
 		cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf2[:])
 		if oka2 && okb2 {
-			if ca == ids.nat_zero { return bool_const(k, true), true, "" }
-			if cb == ids.nat_zero { return bool_const(k, false), true, "" }
+			if ca == ids.nat_zero { return bool_const(k, true), 2, true, "" }
+			if cb == ids.nat_zero { return bool_const(k, false), 2, true, "" }
 			if len(fa) >= 1 && len(fb) >= 1 {
-				return k_app_spine(k, k_mk_const(k, ids.nat_ble), []ExprId{fa[0], fb[0]}), true, ""
+				return k_app_spine(k, k_mk_const(k, ids.nat_ble), []ExprId{fa[0], fb[0]}), 2, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_div && len(args) == 2 {
 		if v, okv := eval_nat_binop_expr(k, head_id, args); okv {
-			return k_mk_nat_val(k, v), true, ""
+			return k_mk_nat_val(k, v), 2, true, ""
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_mod && len(args) == 2 {
 		if v, okv := eval_nat_binop_expr(k, head_id, args); okv {
-			return k_mk_nat_val(k, v), true, ""
+			return k_mk_nat_val(k, v), 2, true, ""
 		}
 		fbuf: [4]ExprId
 		ca, fa, oka2, _ := whnf_ctor_view(k, args[0], ids.nat, fbuf[:])
-		if oka2 && ca == ids.nat_zero { return k_mk_litnat(k, 0), true, "" }
+		if oka2 && ca == ids.nat_zero { return k_mk_litnat(k, 0), 2, true, "" }
 		if oka2 && ca == ids.nat_succ && len(fa) >= 1 {
 			succ_a := k_mk_app(k, k_mk_const(k, ids.nat_succ), fa[0])
 			le_app := k_app_spine(k, k_mk_const(k, ids.le_le, []LevelId{LEVEL_ZERO}), []ExprId{k_mk_const(k, ids.nat), k_mk_const(k, ids.instLENat), args[1], succ_a})
 			dec_app := k_app_spine(k, k_mk_const(k, ids.nat_decLe), []ExprId{args[1], succ_a})
 			core_app := k_app_spine(k, k_mk_const(k, ids.nat_modCore), []ExprId{succ_a, args[1]})
-			return k_app_spine(k, k_mk_const(k, ids.ite, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), le_app, dec_app, core_app, succ_a}), true, ""
+			return k_app_spine(k, k_mk_const(k, ids.ite, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), le_app, dec_app, core_app, succ_a}), 2, true, ""
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_pow && len(args) == 2 {
 		na, oka := expr_to_nat_val(k, args[0])
@@ -1624,24 +1657,24 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 			fbuf: [4]ExprId
 			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
 			if okb2 {
-				if cb == ids.nat_zero { return k_mk_litnat(k, 1), true, "" }
+				if cb == ids.nat_zero { return k_mk_litnat(k, 1), 2, true, "" }
 				if len(fb) >= 1 {
-					return k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_pow), []ExprId{args[0], fb[0]}), args[0]}), true, ""
+					return k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_pow), []ExprId{args[0], fb[0]}), args[0]}), 2, true, ""
 				}
 			}
 		}
 		if oka && okb {
 			if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
-				return k_mk_nat_val(k, v), true, ""
+				return k_mk_nat_val(k, v), 2, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if (head_id == ids.nat_land || head_id == ids.nat_lor || head_id == ids.nat_xor) && len(args) == 2 {
 		if v, okv := eval_nat_binop_expr(k, head_id, args); okv {
-			return k_mk_nat_val(k, v), true, ""
+			return k_mk_nat_val(k, v), 2, true, ""
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_shiftLeft && len(args) == 2 {
 		na, oka := expr_to_nat_val(k, args[0])
@@ -1649,17 +1682,17 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		if !oka || !okb {
 			fbuf: [4]ExprId
 			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
-			if okb2 && cb == ids.nat_zero { return args[0], true, "" }
+			if okb2 && cb == ids.nat_zero { return args[0], 2, true, "" }
 			if okb2 && cb == ids.nat_succ && len(fb) >= 1 {
-				return k_app_spine(k, k_mk_const(k, ids.nat_shiftLeft), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{k_mk_litnat(k, 2), args[0]}), fb[0]}), true, ""
+				return k_app_spine(k, k_mk_const(k, ids.nat_shiftLeft), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_mul), []ExprId{k_mk_litnat(k, 2), args[0]}), fb[0]}), 2, true, ""
 			}
 		}
 		if oka && okb {
 			if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
-				return k_mk_nat_val(k, v), true, ""
+				return k_mk_nat_val(k, v), 2, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_shiftRight && len(args) == 2 {
 		na, oka := expr_to_nat_val(k, args[0])
@@ -1667,17 +1700,17 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		if !oka || !okb {
 			fbuf: [4]ExprId
 			cb, fb, okb2, _ := whnf_ctor_view(k, args[1], ids.nat, fbuf[:])
-			if okb2 && cb == ids.nat_zero { return args[0], true, "" }
+			if okb2 && cb == ids.nat_zero { return args[0], 2, true, "" }
 			if okb2 && cb == ids.nat_succ && len(fb) >= 1 {
-				return k_app_spine(k, k_mk_const(k, ids.nat_div), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_shiftRight), []ExprId{args[0], fb[0]}), k_mk_litnat(k, 2)}), true, ""
+				return k_app_spine(k, k_mk_const(k, ids.nat_div), []ExprId{k_app_spine(k, k_mk_const(k, ids.nat_shiftRight), []ExprId{args[0], fb[0]}), k_mk_litnat(k, 2)}), 2, true, ""
 			}
 		}
 		if oka && okb {
 			if v, okv := eval_nat_binop_vals(ids, head_id, na, nb); okv {
-				return k_mk_nat_val(k, v), true, ""
+				return k_mk_nat_val(k, v), 2, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.nat_decEq && len(args) == 2 {
 		na, oka := expr_to_nat_val(k, args[0])
@@ -1686,68 +1719,64 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 			lt := k_mk_nat_val(k, na)
 			eq_ty := k_app_spine(k, k_mk_const(k, ids.eq, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), lt, lt})
 			proof := k_app_spine(k, k_mk_const(k, ids.eq_refl, []LevelId{LEVEL_ONE}), []ExprId{k_mk_const(k, ids.nat), lt})
-			return k_app_spine(k, k_mk_const(k, ids.decidable_isTrue), []ExprId{eq_ty, proof}), true, ""
+			return k_app_spine(k, k_mk_const(k, ids.decidable_isTrue), []ExprId{eq_ty, proof}), 2, true, ""
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.bool_reflects && len(args) == 2 {
 		bw, werr := whnf_no_delta(k, args[0])
-		if werr != "" { return EXPR_NIL, false, werr }
+		if werr != "" { return EXPR_NIL, 0, false, werr }
 		sbuf: [8]ExprId
 		bhead, _ := collect_spine(k, bw, sbuf[:])
 		bn := expr_get(k, bhead)
 		if bn.kind == .Const {
-			if NameId(bn.a) == ids.bool_true { return args[1], true, "" }
-			if NameId(bn.a) == ids.bool_false { return k_mk_app(k, k_mk_const(k, ids.not_), args[1]), true, "" }
+			if NameId(bn.a) == ids.bool_true { return args[1], 2, true, "" }
+			if NameId(bn.a) == ids.bool_false { return k_mk_app(k, k_mk_const(k, ids.not_), args[1]), 2, true, "" }
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.quot_lift && len(args) >= 6 {
 		q := args[5]
 		f := args[3]
 		fbuf: [4]ExprId
 		cn, _, okk, werr := whnf_ctor_view(k, q, ids.quot, fbuf[:])
-		if werr != "" { return EXPR_NIL, false, werr }
+		if werr != "" { return EXPR_NIL, 0, false, werr }
 		if okk && cn == ids.quot_mk {
 			qnf, _ := whnf_no_delta(k, q)
 			qbuf: [8]ExprId
 			_, qargs := collect_spine(k, qnf, qbuf[:])
 			if len(qargs) >= 1 {
-				res := k_mk_app(k, f, qargs[len(qargs) - 1])
-				if len(args) > 6 { res = k_app_spine(k, res, args[6:]) }
-				return res, true, ""
+				return k_mk_app(k, f, qargs[len(qargs) - 1]), 6, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 	if head_id == ids.quot_ind && len(args) >= 5 {
 		q := args[4]
 		h := args[3]
 		fbuf: [4]ExprId
 		cn, _, okk, werr := whnf_ctor_view(k, q, ids.quot, fbuf[:])
-		if werr != "" { return EXPR_NIL, false, werr }
+		if werr != "" { return EXPR_NIL, 0, false, werr }
 		if okk && cn == ids.quot_mk {
 			qnf, _ := whnf_no_delta(k, q)
 			qbuf: [8]ExprId
 			_, qargs := collect_spine(k, qnf, qbuf[:])
 			if len(qargs) >= 1 {
-				res := k_mk_app(k, h, qargs[len(qargs) - 1])
-				if len(args) > 5 { res = k_app_spine(k, res, args[5:]) }
-				return res, true, ""
+				return k_mk_app(k, h, qargs[len(qargs) - 1]), 5, true, ""
 			}
 		}
-		return EXPR_NIL, false, ""
+		return EXPR_NIL, 0, false, ""
 	}
 
 	// Recursor iota
 	decl, dok := env_get_id(k.env, head_id)
 	if dok && decl.kind == .Recursor {
 		needed := int(decl.num_params + decl.num_motives + decl.num_minors + decl.num_indices + 1)
-		if needed <= 0 || len(args) < needed { return EXPR_NIL, false, "" }
+		if needed <= 0 || len(args) < needed { return EXPR_NIL, 0, false, "" }
 		major := args[needed - 1]
 		fbuf: [32]ExprId
 		ctor_id, fields, is_ctor, werr := whnf_ctor_view(k, major, decl.rec_ind_id, fbuf[:], true)
-		if werr != "" { return EXPR_NIL, false, werr }
+		if werr != "" { return EXPR_NIL, 0, false, werr }
 		if !is_ctor && decl.k_flag && len(decl.rules) == 1 {
 			rc := decl.rules[0]
 			cd, cok := env_get_id(k.env, rc.ctor_id)
@@ -1771,7 +1800,7 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 				}
 				if e1 == "" && e2 == "" {
 					eqk, derr := is_def_eq(k, cand_ty, maj_ty)
-					if derr != "" { return EXPR_NIL, true, derr }
+					if derr != "" { return EXPR_NIL, 0, true, derr }
 					if eqk {
 						ctor_id = rc.ctor_id
 						fields = nil
@@ -1808,7 +1837,7 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 				}
 			}
 		}
-		if !is_ctor { return EXPR_NIL, false, "" }
+		if !is_ctor { return EXPR_NIL, 0, false, "" }
 		rule_rhs := EXPR_NIL
 		rule_found := false
 		for r in decl.rules {
@@ -1816,17 +1845,28 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 		}
 		spine := args[:needed]
 		if rule_found && rule_rhs != EXPR_NIL {
-			tmpl := instantiate_level_params(k, rule_rhs, decl.level_params, head_lvls)
+			tmpl := rule_rhs
+			if len(decl.level_params) > 0 {
+				if len(decl.rules) == 1 {
+					if cached, hit := flat_u32_get(&k.unfold_cache, u32(head_expr_id)); hit {
+						tmpl = ExprId(cached)
+					} else {
+						tmpl = instantiate_level_params(k, rule_rhs, decl.level_params, head_lvls)
+						flat_u32_put(&k.unfold_cache, u32(head_expr_id), u32(tmpl))
+					}
+				} else {
+					tmpl = instantiate_level_params(k, rule_rhs, decl.level_params, head_lvls)
+				}
+			}
 			res, rerr := instantiate_rec_rhs(k, tmpl, spine, fields)
-			if rerr != "" { return EXPR_NIL, true, rerr }
-			if len(args) > needed { res = k_app_spine(k, res, args[needed:]) }
-			return res, true, ""
+			if rerr != "" { return EXPR_NIL, 0, true, rerr }
+			return res, needed, true, ""
 		}
 		// Generic fallback (when rules have nil rhs)
 		cd, cok := env_get_id(k.env, ctor_id)
-		if !cok { return EXPR_NIL, false, "" }
+		if !cok { return EXPR_NIL, 0, false, "" }
 		minor_pos := int(decl.num_params + decl.num_motives + cd.ctor_idx)
-		if minor_pos >= needed - 1 { return EXPR_NIL, false, "" }
+		if minor_pos >= needed - 1 { return EXPR_NIL, 0, false, "" }
 		minor := args[minor_pos]
 		res_args: [dynamic]ExprId
 		res_args.allocator = context.temp_allocator
@@ -1840,140 +1880,32 @@ special_const_reduce :: proc(k: ^Kernel, head_id: NameId, head_lvls: []LevelId, 
 			}
 		}
 		res := k_app_spine(k, minor, res_args[:])
-		if len(args) > needed { res = k_app_spine(k, res, args[needed:]) }
-		return res, true, ""
+		return res, needed, true, ""
 	}
-	return EXPR_NIL, false, ""
+	return EXPR_NIL, 0, false, ""
 }
 
-whnf_no_delta :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
-	if e_in == EXPR_NIL { return EXPR_NIL, "whnf of nil expression" }
-	if k.depth > KERNEL_DEPTH_LIMIT { return EXPR_NIL, "whnf_no_delta recursion depth exceeded" }
-	k.depth += 1
-	defer k.depth -= 1
-	return whnf_no_delta_impl(k, e_in)
-}
-
-whnf_no_delta_impl :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
-	cur := e_in
-	sbuf: [64]ExprId
-	lbuf: [32]ExprId
-	for _ in 0 ..< 100000 {
-		if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
-		cn := expr_get(k, cur)
-		switch cn.kind {
-		case .LetE:
-			cur = instantiate(k, ExprId(cn.d), ExprId(cn.c))
-			continue
-		case .FVar:
-			if _, lval, ok := local_lookup(&k.local, cn.a); ok && lval != EXPR_NIL {
-				cur = lval
-				continue
-			}
-			return cur, ""
-		case .Proj:
-			sc_nf, serr := whnf_no_delta(k, ExprId(cn.c))
-			if serr != "" { return EXPR_NIL, serr }
-			proj_extract :: proc(k: ^Kernel, sc: ExprId, struct_id: NameId, pidx: u32, sbuf: []ExprId) -> (ExprId, bool) {
-				shead, sargs := collect_spine(k, sc, sbuf)
-				shn := expr_get(k, shead)
-				if shn.kind == .Const {
-					cd, cok := env_get_id(k.env, NameId(shn.a))
-					if cok && cd.kind == .Ctor && cd.ind_id == struct_id {
-						ind, iok := env_get_id(k.env, struct_id)
-						nparams := iok ? ind.num_params : 0
-						if u32(len(sargs)) >= nparams + cd.num_fields {
-							fi := nparams + pidx
-							if fi >= nparams && fi < u32(len(sargs)) {
-								return sargs[fi], true
-							}
-						}
-					}
-				}
-				return EXPR_NIL, false
-			}
-			if val, ok := proj_extract(k, sc_nf, NameId(cn.a), cn.b, sbuf[:]); ok {
-				cur = val
-				continue
-			}
-			scn := expr_get(k, sc_nf)
-			if scn.kind == .LitStr && NameId(cn.a) == k.env.ids.str {
-				if sexpr, sok := k_litstr_to_expr(k, litstr_get(k, scn.a)); sok {
-					sw, swerr := whnf(k, sexpr)
-					if swerr == "" {
-						if val, ok := proj_extract(k, sw, NameId(cn.a), cn.b, sbuf[:]); ok {
-							cur = val
-							continue
-						}
-					}
-				}
-			}
-			sc2, werr2 := whnf(k, ExprId(cn.c))
-			if werr2 != "" { return EXPR_NIL, werr2 }
-			if sc2 != sc_nf {
-				if val, ok := proj_extract(k, sc2, NameId(cn.a), cn.b, sbuf[:]); ok {
-					cur = val
-					continue
-				}
-			}
-			return cur, ""
-		case .App:
-			head, args := collect_spine(k, cur, sbuf[:])
-			hn := expr_get(k, head)
-			if hn.kind == .Lam && len(args) > 0 {
-				// Peel consecutive Lam binders and beta-reduce simultaneously.
-				n_lams := 0
-				lam_body := head
-				for n_lams < len(args) && n_lams < len(lbuf) {
-					ln := expr_get(k, lam_body)
-					if ln.kind != .Lam { break }
-					lbuf[n_lams] = args[n_lams]
-					lam_body = ExprId(ln.c)
-					n_lams += 1
-				}
-				res := instantiate_rev(k, lam_body, lbuf[:n_lams])
-				if n_lams < len(args) {
-					res = k_app_spine(k, res, args[n_lams:])
-				}
-				cur = res
-				continue
-			}
-			if hn.kind == .FVar {
-				if _, lval, ok := local_lookup(&k.local, hn.a); ok && lval != EXPR_NIL {
-					cur = k_app_spine(k, lval, args)
-					continue
-				}
-				return cur, ""
-			}
-			if hn.kind == .LetE {
-				cur = k_app_spine(k, instantiate(k, ExprId(hn.d), ExprId(hn.c)), args)
-				continue
-			}
-			if hn.kind == .Proj {
-				nh, serr := whnf_no_delta(k, head)
-				if serr != "" { return EXPR_NIL, serr }
-				if nh != head {
-					cur = k_app_spine(k, nh, args)
-					continue
-				}
-				return cur, ""
-			}
-			if hn.kind == .Const {
-				lbuf2: [16]LevelId
-				res, handled, rerr := special_const_reduce(k, NameId(hn.a), copy_const_lvls(k, hn, lbuf2[:]), args)
-				if rerr != "" { return EXPR_NIL, rerr }
-				if handled {
-					cur = res
-					continue
-				}
-				return cur, ""
-			}
-			return cur, ""
-		case .BVar, .Sort, .Const, .Lam, .ForallE, .LitNat, .LitStr:
-			return cur, ""
+delta_unfold_const :: proc(k: ^Kernel, head: ExprId, hn: Expr_Node) -> (ExprId, bool, string) {
+	cid := NameId(hn.a)
+	decl, ok := env_get_id(k.env, cid)
+	if !ok || decl.kind != .Def || decl.value == EXPR_NIL { return head, false, "" }
+	if len(decl.level_params) == 0 {
+		if hn.c != 0 {
+			return EXPR_NIL, false, fmt.tprintf("constant %s: level arity mismatch in delta unfold", env_name_str(k.env, cid))
 		}
+		return decl.value, true, ""
 	}
-	return EXPR_NIL, "whnf_no_delta iteration limit exceeded"
+	if int(hn.c) != len(decl.level_params) {
+		return EXPR_NIL, false, fmt.tprintf("constant %s: level arity mismatch in delta unfold", env_name_str(k.env, cid))
+	}
+	if cached, hit := flat_u32_get(&k.unfold_cache, u32(head)); hit {
+		return ExprId(cached), true, ""
+	}
+	lbuf: [16]LevelId
+	hlvls := copy_const_lvls(k, hn, lbuf[:])
+	unfolded := instantiate_level_params(k, decl.value, decl.level_params, hlvls)
+	flat_u32_put(&k.unfold_cache, u32(head), u32(unfolded))
+	return unfolded, true, ""
 }
 
 delta_unfold :: proc(k: ^Kernel, e: ExprId) -> (ExprId, bool, string) {
@@ -1981,28 +1913,41 @@ delta_unfold :: proc(k: ^Kernel, e: ExprId) -> (ExprId, bool, string) {
 	head, args := collect_spine(k, e, sbuf[:])
 	hn := expr_get(k, head)
 	if hn.kind != .Const { return e, false, "" }
-	cid := NameId(hn.a)
-	decl, ok := env_get_id(k.env, cid)
-	if !ok || decl.kind != .Def || decl.value == EXPR_NIL { return e, false, "" }
-	lbuf: [16]LevelId
-	hlvls := copy_const_lvls(k, hn, lbuf[:])
-	if len(hlvls) != len(decl.level_params) {
-		return EXPR_NIL, false, fmt.tprintf("constant %s: level arity mismatch in delta unfold", env_name_str(k.env, cid))
+	unfolded, did, err := delta_unfold_const(k, head, hn)
+	if err != "" || !did { return unfolded, did, err }
+	if len(args) > 0 && expr_get(k, unfolded).kind == .Lam {
+		n_lams := 0
+		lam_body := unfolded
+		for n_lams < len(args) && n_lams < 32 {
+			ln := expr_get(k, lam_body)
+			if ln.kind != .Lam { break }
+			lam_body = ExprId(ln.c)
+			n_lams += 1
+		}
+		unfolded = instantiate_rev(k, lam_body, args[:n_lams])
+		args = args[n_lams:]
 	}
-	unfolded := instantiate_level_params(k, decl.value, decl.level_params, hlvls)
 	if len(args) > 0 { unfolded = k_app_spine(k, unfolded, args) }
 	return unfolded, true, ""
 }
 
+whnf_no_delta :: proc(k: ^Kernel, e_in: ExprId) -> (ExprId, string) {
+	if e_in == EXPR_NIL { return EXPR_NIL, "whnf of nil expression" }
+	if k.depth > KERNEL_DEPTH_LIMIT { return EXPR_NIL, "whnf_no_delta recursion depth exceeded" }
+	k.depth += 1
+	defer k.depth -= 1
+	return whnf_core(k, e_in, false)
+}
+
 whnf :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
-	if e == EXPR_NIL { return whnf_impl(k, e) }
+	if e == EXPR_NIL { return EXPR_NIL, "whnf of nil expression" }
 	cacheable := !k.in_struct_eta
 	if cacheable {
 		if r, hit := flat_u32_get(&k.whnf_cache, u32(e)); hit { return ExprId(r), "" }
 	}
 	if k.depth > KERNEL_DEPTH_LIMIT { return EXPR_NIL, "whnf recursion depth exceeded" }
 	k.depth += 1
-	r, err := whnf_impl(k, e)
+	r, err := whnf_core(k, e, true)
 	k.depth -= 1
 	if err == "" && cacheable {
 		flat_u32_put(&k.whnf_cache, u32(e), u32(r))
@@ -2010,18 +1955,169 @@ whnf :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
 	return r, err
 }
 
-whnf_impl :: proc(k: ^Kernel, e: ExprId) -> (ExprId, string) {
-	cur := e
-	for _ in 0 ..< 200000 {
-		if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
-		nf, err := whnf_no_delta(k, cur)
-		if err != "" { return EXPR_NIL, err }
-		unf, did, derr := delta_unfold(k, nf)
-		if derr != "" { return EXPR_NIL, derr }
-		if !did { return nf, "" }
-		cur = unf
+whnf_core :: proc(k: ^Kernel, e_in: ExprId, allow_delta: bool) -> (ExprId, string) {
+	proj_extract :: proc(k: ^Kernel, sc: ExprId, struct_id: NameId, pidx: u32, sbuf: []ExprId) -> (ExprId, bool) {
+		shead, sargs := collect_spine(k, sc, sbuf)
+		shn := expr_get(k, shead)
+		if shn.kind == .Const {
+			cd, cok := env_get_id(k.env, NameId(shn.a))
+			if cok && cd.kind == .Ctor && cd.ind_id == struct_id {
+				ind, iok := env_get_id(k.env, struct_id)
+				nparams := iok ? ind.num_params : 0
+				if u32(len(sargs)) >= nparams + cd.num_fields {
+					fi := nparams + pidx
+					if fi >= nparams && fi < u32(len(sargs)) {
+						return sargs[fi], true
+					}
+				}
+			}
+		}
+		return EXPR_NIL, false
 	}
-	return EXPR_NIL, "whnf iteration limit exceeded"
+
+	cur := e_in
+	stk_fixed: [64]ExprId
+	stk_dyn: [dynamic]ExprId
+	stk_dyn.allocator = context.temp_allocator
+	sp := 0
+	did_reduce := false
+	sbuf: [64]ExprId
+	lbuf: [32]ExprId
+	max_iters := allow_delta ? 200000 : 100000
+
+	for _ in 0 ..< max_iters {
+		if allow_delta && sp == 0 && !k.in_struct_eta && cur != e_in {
+			if cached, hit := flat_u32_get(&k.whnf_cache, u32(cur)); hit {
+				return ExprId(cached), ""
+			}
+		}
+		if serr := kernel_step(k); serr != "" { return EXPR_NIL, serr }
+		cn := expr_get(k, cur)
+		for cn.kind == .App {
+			arg := ExprId(cn.b)
+			if sp < len(stk_fixed) && len(stk_dyn) == 0 {
+				stk_fixed[sp] = arg
+			} else {
+				if len(stk_dyn) == 0 {
+					reserve(&stk_dyn, 128)
+					for i in 0 ..< sp { append(&stk_dyn, stk_fixed[i]) }
+				}
+				append(&stk_dyn, arg)
+			}
+			sp += 1
+			cur = ExprId(cn.a)
+			cn = expr_get(k, cur)
+		}
+
+		stk := len(stk_dyn) > 0 ? stk_dyn[:sp] : stk_fixed[:sp]
+		switch cn.kind {
+		case .Lam:
+			if sp > 0 {
+				n_lams := 0
+				lam_body := cur
+				for n_lams < sp && n_lams < len(lbuf) {
+					ln := expr_get(k, lam_body)
+					if ln.kind != .Lam { break }
+					lbuf[n_lams] = stk[sp - 1 - n_lams]
+					lam_body = ExprId(ln.c)
+					n_lams += 1
+				}
+				sp -= n_lams
+				if len(stk_dyn) > 0 { resize(&stk_dyn, sp) }
+				cur = instantiate_rev(k, lam_body, lbuf[:n_lams])
+				did_reduce = true
+				continue
+			}
+		case .LetE:
+			cur = instantiate(k, ExprId(cn.d), ExprId(cn.c))
+			did_reduce = true
+			continue
+		case .FVar:
+			if _, lval, ok := local_lookup(&k.local, cn.a); ok && lval != EXPR_NIL {
+				cur = lval
+				did_reduce = true
+				continue
+			}
+		case .Proj:
+			resolved := false
+			if !k.in_struct_eta {
+				if cached, hit := flat_u32_get(&k.whnf_cache, cn.c); hit {
+					ce := ExprId(cached)
+					if val, ok := proj_extract(k, ce, NameId(cn.a), cn.b, sbuf[:]); ok {
+						cur = val
+						did_reduce = true
+						continue
+					}
+					if expr_get(k, ce).kind != .LitStr {
+						resolved = true
+					}
+				}
+			}
+			if !resolved {
+				sc_nf, serr := whnf_no_delta(k, ExprId(cn.c))
+				if serr != "" { return EXPR_NIL, serr }
+				if val, ok := proj_extract(k, sc_nf, NameId(cn.a), cn.b, sbuf[:]); ok {
+					cur = val
+					did_reduce = true
+					continue
+				}
+				scn := expr_get(k, sc_nf)
+				if scn.kind == .LitStr && NameId(cn.a) == k.env.ids.str {
+					if sexpr, sok := k_litstr_to_expr(k, litstr_get(k, scn.a)); sok {
+						sw, swerr := whnf(k, sexpr)
+						if swerr == "" {
+							if val, ok := proj_extract(k, sw, NameId(cn.a), cn.b, sbuf[:]); ok {
+								cur = val
+								did_reduce = true
+								continue
+							}
+						}
+					}
+				}
+				sc2, werr2 := whnf(k, ExprId(cn.c))
+				if werr2 != "" { return EXPR_NIL, werr2 }
+				if sc2 != sc_nf {
+					if val, ok := proj_extract(k, sc2, NameId(cn.a), cn.b, sbuf[:]); ok {
+						cur = val
+						did_reduce = true
+						continue
+					}
+				}
+			}
+		case .Const:
+			if sp > 0 {
+				args := sp <= len(sbuf) ? sbuf[:sp] : make([]ExprId, sp, context.temp_allocator)
+				for i in 0 ..< sp { args[i] = stk[sp - 1 - i] }
+				lbuf2: [16]LevelId
+				res, consumed, handled, rerr := special_const_reduce(k, cur, NameId(cn.a), copy_const_lvls(k, cn, lbuf2[:]), args)
+				if rerr != "" { return EXPR_NIL, rerr }
+				if handled {
+					sp -= consumed
+					if len(stk_dyn) > 0 { resize(&stk_dyn, sp) }
+					cur = res
+					did_reduce = true
+					continue
+				}
+			}
+			if allow_delta {
+				unfolded, did, derr := delta_unfold_const(k, cur, cn)
+				if derr != "" { return EXPR_NIL, derr }
+				if did {
+					cur = unfolded
+					did_reduce = true
+					continue
+				}
+			}
+		case .BVar, .Sort, .ForallE, .LitNat, .LitStr, .App:
+		}
+
+		if !did_reduce { return e_in, "" }
+		for i := sp - 1; i >= 0; i -= 1 {
+			cur = k_mk_app(k, cur, stk[i])
+		}
+		return cur, ""
+	}
+	return EXPR_NIL, allow_delta ? "whnf iteration limit exceeded" : "whnf_no_delta iteration limit exceeded"
 }
 
 // ---------- Type inference ----------

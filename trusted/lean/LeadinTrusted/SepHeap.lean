@@ -1041,4 +1041,112 @@ def allocConstU64Arr (h : SepHeap) (id : AllocId) (vals : Array UInt64) : Result
       unpackU64LEByte (vals[i.1 / 8]'(Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_eq i.2 (Nat.mul_comm _ _)))) (i.1 % 8)
     .ok (fun k => if k = id then some blk else h k)
 
+def packU32LE (b0 b1 b2 b3 : UInt8) : UInt32 :=
+  UInt32.ofNat (b0.toNat + 256 * b1.toNat + 65536 * b2.toNat + 16777216 * b3.toNat)
+
+def unpackU32LEByte (v : UInt32) (i : Nat) : UInt8 :=
+  ((v >>> UInt32.ofNat (8 * i)) &&& 0xFF).toUInt8
+
+def writeU32Block (blk : Block) (off : Nat) (v : UInt32) : Block :=
+  blk.mapIdx fun i b => if off ≤ i ∧ i < off + 4 then unpackU32LEByte v (i - off) else b
+
+def readU32LE (h : SepHeap) (p : Ptr) : Result UInt32 :=
+  match h p.alloc with
+  | none => .ub "dangling pointer dereference (u32)"
+  | some blk =>
+    if p.offset.toInt < 0 then .ub "pointer offset negative (u32)"
+    else
+      let off := p.offset.toInt.toNat
+      if hlt : off + 4 ≤ blk.size then
+        .ok (packU32LE (blk[off]'(by omega)) (blk[off + 1]'(by omega))
+          (blk[off + 2]'(by omega)) (blk[off + 3]'(by omega)))
+      else .ub "pointer access out of bounds (u32)"
+
+def writeU32LE (h : SepHeap) (p : Ptr) (v : UInt32) : Result SepHeap :=
+  match h p.alloc with
+  | none => .ub "dangling pointer dereference (u32)"
+  | some blk =>
+    if p.offset.toInt < 0 then .ub "pointer offset negative (u32)"
+    else
+      let off := p.offset.toInt.toNat
+      if off + 4 ≤ blk.size then
+        .ok (fun k => if k = p.alloc then some (writeU32Block blk off v) else h k)
+      else .ub "pointer access out of bounds (u32)"
+
+def readArrU32LE (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) : Result UInt32 := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (u32)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 4))
+    readU32LE h q
+
+def writeArrU32LE (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) (v : UInt32) : Result SepHeap := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (u32)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 4))
+    writeU32LE h q v
+
+def readBoolByte (h : SepHeap) (p : Ptr) : Result Bool := do
+  let b ← readByte h p
+  pure (b != (0 : UInt8))
+
+def writeBoolByte (h : SepHeap) (p : Ptr) (v : Bool) : Result SepHeap :=
+  writeByte h p (if v then (1 : UInt8) else (0 : UInt8))
+
+def readBytesSlice (h : SepHeap) (p : Ptr) (arrLen : Nat) (lo hi : Int64) : Result (Array UInt8) :=
+  if lo.toInt < 0 then .ub "slice low index negative"
+  else if lo.toInt > hi.toInt then .ub "slice low > high"
+  else if hi.toInt.toNat > arrLen then .ub "slice high index out of bounds"
+  else
+    match h p.alloc with
+    | none => .ub "dangling pointer dereference (readBytesSlice)"
+    | some blk =>
+      if p.offset.toInt < 0 then .ub "negative pointer offset (readBytesSlice)"
+      else
+        let off := p.offset.toInt.toNat
+        if off + hi.toInt.toNat ≤ blk.size then
+          .ok (blk.extract (off + lo.toInt.toNat) (off + hi.toInt.toNat))
+        else .ub "out-of-bounds memory read (readBytesSlice)"
+
+def writeBytesSlice (h : SepHeap) (p : Ptr) (arrLen : Nat) (lo hi : Int64) (src : Array UInt8) : Result SepHeap :=
+  if lo.toInt < 0 then .ub "slice low index negative"
+  else if lo.toInt > hi.toInt then .ub "slice low > high"
+  else if hi.toInt.toNat > arrLen then .ub "slice high index out of bounds"
+  else
+    match h p.alloc with
+    | none => .ub "dangling pointer dereference (writeBytesSlice)"
+    | some blk =>
+      if p.offset.toInt < 0 then .ub "negative pointer offset (writeBytesSlice)"
+      else
+        let off := p.offset.toInt.toNat
+        if hbounds : off + hi.toInt.toNat ≤ blk.size then
+          let loN := lo.toInt.toNat
+          let hiN := hi.toInt.toNat
+          let n := min (hiN - loN) src.size
+          let dstOff := off + loN
+          let blk' := blk.mapIdx fun i b =>
+            if hlt : dstOff ≤ i ∧ i < dstOff + n then
+              src[i - dstOff]'(by omega)
+            else b
+          .ok (fun k => if k = p.alloc then some blk' else h k)
+        else .ub "out-of-bounds memory write (writeBytesSlice)"
+
+def compareHeapSliceCT (h : SepHeap) (p : Ptr) (n : Nat) (s : Array UInt8) : Result Int64 :=
+  match h p.alloc with
+  | none => .ub "dangling pointer dereference (compareHeapSliceCT)"
+  | some blk =>
+    if p.offset.toInt < 0 then .ub "negative pointer offset (compareHeapSliceCT)"
+    else
+      let off := p.offset.toInt.toNat
+      if hbounds : off + n ≤ blk.size then
+        if hs : n = s.size then
+          let diff := compareBytesCTAux blk s off 0 hbounds (by omega) n (Nat.le_refl n) (0 : UInt8)
+          .ok (if diff == (0 : UInt8) then (1 : Int64) else (0 : Int64))
+        else .ok (0 : Int64)
+      else .ub "out-of-bounds memory read (compareHeapSliceCT)"
+
+def allocConstByteArr (h : SepHeap) (id : AllocId) (vals : Array UInt8) : Result SepHeap :=
+  match h id with
+  | some _ => .ub "allocation id already live"
+  | none => .ok (fun k => if k = id then some vals else h k)
+
 end LeadinTrusted

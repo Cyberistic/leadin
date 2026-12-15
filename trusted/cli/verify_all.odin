@@ -179,6 +179,9 @@ run_verify_all :: proc(args: []string) -> int {
 	if os.exists("examples/quantum/QuantumVerified.lean") {
 		append(&build_args, "QuantumVerified")
 	}
+	if os.exists("examples/es/ESVerified.lean") {
+		append(&build_args, "ESVerified")
+	}
 	build_cmd := wrap_sandboxed_cmd(build_args[:])
 	bstate, bstdout, bstderr, berr := os.process_exec(os.Process_Desc{command = build_cmd}, context.allocator)
 	build_ms := int(time.tick_since(build_start) / time.Millisecond)

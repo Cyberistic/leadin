@@ -56,17 +56,20 @@ Type_Kind :: enum {
 	PTR,
 	RAWPTR,
 	HEAP_ARR_PTR,
+	HEAP_STRUCT_PTR,
+	HEAP_BYTE_SLICE,
 	SEP_HEAP,
 	TUPLE,
 }
 
 Odin_Type :: struct {
-	kind:    Type_Kind,
-	name:    string, // Lean type name for ENUM / STRUCT
-	pkg:     string,
-	elem:    ^Odin_Type,
-	arr_len: int,
-	elems:   []Odin_Type,
+	kind:     Type_Kind,
+	name:     string, // Lean type name for ENUM / STRUCT / HEAP_STRUCT_PTR
+	pkg:      string,
+	elem:     ^Odin_Type,
+	arr_len:  int,
+	elems:    []Odin_Type,
+	nullable: bool,
 }
 
 Enum_Info :: struct {
@@ -82,13 +85,14 @@ Struct_Field :: struct {
 }
 
 Struct_Info :: struct {
-	pkg:       string,
-	odin_name: string,
-	lean_name: string,
-	fields:    []Struct_Field,
-	has_f64:   bool,
-	ast_type:  ^ast.Struct_Type,
-	resolved:  bool,
+	pkg:            string,
+	odin_name:      string,
+	lean_name:      string,
+	fields:         []Struct_Field,
+	has_f64:        bool,
+	is_heap_struct: bool,
+	ast_type:       ^ast.Struct_Type,
+	resolved:       bool,
 }
 
 Const_Info :: struct {
@@ -100,6 +104,8 @@ Const_Info :: struct {
 	val_i64:   i64,
 	has_i64:   bool,
 	has_u64:   bool,
+	is_string: bool,
+	enum_variant: string,
 	expr:      ^ast.Expr,
 	resolved:  bool,
 }
@@ -115,27 +121,44 @@ Ro_Array_Info :: struct {
 	lean_name: string,
 	type:      Odin_Type,
 	vals:      []u64,
+	zero_init: bool,
+}
+
+Ro_Struct_Field :: struct {
+	name: string,
+	vals: []u64,
+}
+
+Ro_Struct_Info :: struct {
+	pkg:         string,
+	odin_name:   string,
+	lean_name:   string,
+	struct_type: Odin_Type,
+	fields:      []Ro_Struct_Field,
 }
 
 Proc_Param :: struct {
-	name: string,
-	type: Odin_Type,
+	name:         string,
+	type:         Odin_Type,
+	default_nil:  bool,
+	default_expr: ^ast.Expr,
 }
 
 Proc_Info :: struct {
-	pkg:              string,
-	odin_name:        string,
-	lean_name:        string,
-	file_path:        string,
-	params:           []Proc_Param,
+	pkg:                string,
+	odin_name:          string,
+	lean_name:          string,
+	file_path:          string,
+	params:             []Proc_Param,
 	mono_param_indices: []int,
 	mono_param_names:   []string,
-	ret_type:         Odin_Type,
-	orig_ret_type:    Odin_Type,
-	is_void:          bool,
-	mut_param_name:   string,
-	mut_param_idx:    int,
-	mut_param_type:   Odin_Type,
+	ret_type:           Odin_Type,
+	orig_ret_type:      Odin_Type,
+	is_void:            bool,
+	mut_param_name:     string,
+	mut_param_idx:      int,
+	mut_param_type:     Odin_Type,
+	mut_slice_off_var:  string,
 	named_ret_names:    []string,
 	named_ret_types:    []Odin_Type,
 	needs_fuel:         bool,
@@ -143,12 +166,16 @@ Proc_Info :: struct {
 	mutates_heap:       bool,
 	uses_stack_alloc:   bool,
 	stack_slots:        int,
+	slot_guards:        map[int]string,
+	cur_guard:          string,
+	defers:             [dynamic]^ast.Stmt,
 	ro_ptrs:            map[Sym_Key]string,
+	ro_struct_ptrs:     map[Sym_Key]string,
 	uses_f64:           bool,
-	lit:              ^ast.Proc_Lit,
-	body_lean:        string,
-	ir_lean:          string,
-	inline_spec_defs: [dynamic]string,
+	lit:                ^ast.Proc_Lit,
+	body_lean:          string,
+	ir_lean:            string,
+	inline_spec_defs:   [dynamic]string,
 }
 
 Parsed_Source :: struct {
@@ -179,6 +206,7 @@ Capture_Ctx :: struct {
 	consts:                map[Sym_Key]^Const_Info,
 	type_defs:             map[Sym_Key]^ast.Expr,
 	ro_arrays:             map[Sym_Key]^Ro_Array_Info,
+	ro_structs:            map[Sym_Key]^Ro_Struct_Info,
 	aliases:               map[Sym_Key]Alias_Info,
 	procs:                 map[Sym_Key]^Proc_Info,
 	ordered_enums:         [dynamic]^Enum_Info,
@@ -191,6 +219,7 @@ Capture_Ctx :: struct {
 	visited_structs:       map[Sym_Key]bool,
 	visited_consts:        map[Sym_Key]bool,
 	visited_ro_arrays:     map[Sym_Key]bool,
+	visited_ro_structs:    map[Sym_Key]bool,
 	visiting_procs:        map[Sym_Key]bool,
 	visited_procs:         map[Sym_Key]bool,
 	no_bounds_check_sites: [dynamic]string,

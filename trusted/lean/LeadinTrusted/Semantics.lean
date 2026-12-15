@@ -457,4 +457,63 @@ def loadU32BE (b : Array UInt8) : Result UInt32 :=
   else
     .ub "unchecked_get_u32be: slice length < 4"
 
+def sliceLoadU32LE (s : Array UInt8) (off : Int64) : Result UInt32 :=
+  if off.toInt < 0 then .ub "slice index negative"
+  else
+    let n := off.toInt.toNat
+    if h : n + 4 ≤ s.size then
+      let b0 := s[n]'(by omega)
+      let b1 := s[n + 1]'(by omega)
+      let b2 := s[n + 2]'(by omega)
+      let b3 := s[n + 3]'(by omega)
+      .ok (UInt32.ofNat (
+        b0.toNat +
+        b1.toNat * 256 +
+        b2.toNat * 65536 +
+        b3.toNat * 16777216))
+    else .ub "slice index out of bounds"
+
+def sliceStoreU32LE (s : Array UInt8) (off : Int64) (v : UInt32) : Result (Array UInt8) :=
+  if off.toInt < 0 then .ub "slice index negative"
+  else
+    let n := off.toInt.toNat
+    if h : n + 4 ≤ s.size then
+      let s0 := s.set n (v &&& 0xFF).toUInt8 (by omega)
+      let s1 := s0.set (n + 1) ((v >>> 8) &&& 0xFF).toUInt8 (by simp [s0]; omega)
+      let s2 := s1.set (n + 2) ((v >>> 16) &&& 0xFF).toUInt8 (by simp [s1, s0]; omega)
+      let s3 := s2.set (n + 3) ((v >>> 24) &&& 0xFF).toUInt8 (by simp [s2, s1, s0]; omega)
+      .ok s3
+    else .ub "slice index out of bounds"
+
+def sliceStoreU64LE (s : Array UInt8) (off : Int64) (v : UInt64) : Result (Array UInt8) :=
+  if off.toInt < 0 then .ub "slice index negative"
+  else
+    let n := off.toInt.toNat
+    if h : n + 8 ≤ s.size then
+      let s0 := s.set n (v &&& 0xFF).toUInt8 (by omega)
+      let s1 := s0.set (n + 1) ((v >>> 8) &&& 0xFF).toUInt8 (by simp [s0]; omega)
+      let s2 := s1.set (n + 2) ((v >>> 16) &&& 0xFF).toUInt8 (by simp [s1, s0]; omega)
+      let s3 := s2.set (n + 3) ((v >>> 24) &&& 0xFF).toUInt8 (by simp [s2, s1, s0]; omega)
+      let s4 := s3.set (n + 4) ((v >>> 32) &&& 0xFF).toUInt8 (by simp [s3, s2, s1, s0]; omega)
+      let s5 := s4.set (n + 5) ((v >>> 40) &&& 0xFF).toUInt8 (by simp [s4, s3, s2, s1, s0]; omega)
+      let s6 := s5.set (n + 6) ((v >>> 48) &&& 0xFF).toUInt8 (by simp [s5, s4, s3, s2, s1, s0]; omega)
+      let s7 := s6.set (n + 7) ((v >>> 56) &&& 0xFF).toUInt8 (by simp [s6, s5, s4, s3, s2, s1, s0]; omega)
+      .ok s7
+    else .ub "slice index out of bounds"
+
+def sliceCompareCTAux (a b : Array UInt8) (ha : n ≤ a.size) (hb : n ≤ b.size) :
+    (k : Nat) → k ≤ n → UInt8 → UInt8
+  | 0, _, acc => acc
+  | m + 1, hm, acc =>
+    let idx := n - (m + 1)
+    let x := a[idx]'(by omega)
+    let y := b[idx]'(by omega)
+    sliceCompareCTAux a b ha hb m (by omega) (acc ||| (x ^^^ y))
+
+def sliceCompareCT (a b : Array UInt8) : Int64 :=
+  if h : a.size = b.size then
+    let diff := sliceCompareCTAux a b (Nat.le_refl a.size) (by omega) a.size (Nat.le_refl a.size) (0 : UInt8)
+    if diff == (0 : UInt8) then (1 : Int64) else (0 : Int64)
+  else (0 : Int64)
+
 end LeadinTrusted

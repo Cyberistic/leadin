@@ -36,6 +36,9 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 		return "Unit"
 	case .SLICE:
 		if t.elem != nil {
+			if t.nullable {
+				return fmt.tprintf("(Option (OdinSlice %s))", lean_type_name(t.elem^))
+			}
 			return fmt.tprintf("(OdinSlice %s)", lean_type_name(t.elem^))
 		}
 		return "Unit"
@@ -46,6 +49,12 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 		return "Unit"
 	case .RAWPTR:       return "Ptr"
 	case .HEAP_ARR_PTR: return "Ptr"
+	case .HEAP_STRUCT_PTR:
+		if t.nullable {
+			return fmt.tprintf("(Option %s)", t.name)
+		}
+		return t.name
+	case .HEAP_BYTE_SLICE: return "(Ptr × I64)"
 	case .SEP_HEAP:     return "SepHeap"
 	case .TUPLE:
 		if len(t.elems) == 0 { return "Unit" }
@@ -81,11 +90,20 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		}
 		return "()"
 	case .SLICE:
+		if t.nullable {
+			return fmt.tprintf("(none : %s)", lean_type_name(t))
+		}
 		return fmt.tprintf("(#[] : %s)", lean_type_name(t))
 	case .PTR:
 		return fmt.tprintf("(none : %s)", lean_type_name(t))
 	case .RAWPTR:       return "(Inhabited.default : Ptr)"
 	case .HEAP_ARR_PTR: return "(Inhabited.default : Ptr)"
+	case .HEAP_STRUCT_PTR:
+		if t.nullable {
+			return fmt.tprintf("(none : Option %s)", t.name)
+		}
+		return fmt.tprintf("(Inhabited.default : %s)", t.name)
+	case .HEAP_BYTE_SLICE: return "((Inhabited.default : Ptr), (0 : I64))"
 	case .SEP_HEAP:     return "(Inhabited.default : SepHeap)"
 	case .TUPLE:
 		parts := make([]string, len(t.elems))
@@ -133,7 +151,11 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 	for sinfo in ctx.ordered_structs {
 		fmt.sbprintf(&sb, "structure %s where\n", sinfo.lean_name)
 		for fld in sinfo.fields {
-			fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
+			if sinfo.is_heap_struct {
+				fmt.sbprintf(&sb, "  %s : Ptr := (Inhabited.default : Ptr)\n", lean_ident(fld.name))
+			} else {
+				fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
+			}
 		}
 		if sinfo.has_f64 {
 			strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
@@ -150,12 +172,16 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 	}
 
 	for ro in ctx.ordered_ro_arrays {
-		parts := make([]string, len(ro.vals))
 		et := lean_type_name(ro.type.elem^)
-		for v, i in ro.vals {
-			parts[i] = fmt.tprintf("(%d : %s)", v, et)
+		if ro.zero_init {
+			fmt.sbprintf(&sb, "def %s : %s := (Vector.replicate %d (0 : %s))\n\n", ro.lean_name, lean_type_name(ro.type), ro.type.arr_len, et)
+		} else {
+			parts := make([]string, len(ro.vals))
+			for v, i in ro.vals {
+				parts[i] = fmt.tprintf("(%d : %s)", v, et)
+			}
+			fmt.sbprintf(&sb, "def %s : %s := #v[%s]\n\n", ro.lean_name, lean_type_name(ro.type), strings.join(parts, ", "))
 		}
-		fmt.sbprintf(&sb, "def %s : %s := #v[%s]\n\n", ro.lean_name, lean_type_name(ro.type), strings.join(parts, ", "))
 	}
 
 	for pinfo in ctx.ordered_procs {

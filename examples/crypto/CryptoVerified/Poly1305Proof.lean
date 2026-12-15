@@ -1919,6 +1919,187 @@ private theorem step_u64Shl_u8 (b : U8) (s : Nat) (hs : s ≤ 48) (sU : U64) (hs
       _ < 2 ^ 64 := by decide
   exact Nat.mod_eq_of_lt hlt
 
+private theorem poly_u64_add_u8 {x : U64} {y : U8} {bx by_ : Nat}
+    (hx : x.toNat < bx) (hy : y.toNat < by_) (hsum : bx + by_ ≤ 2 ^ 64) :
+    (x + u8ToU64 y).toNat = x.toNat + y.toNat ∧ (x + u8ToU64 y).toNat < bx + by_ := by
+  have hlt : x.toNat + (u8ToU64 y).toNat < 2 ^ 64 := by
+    rw [u8ToU64_toNat]; exact Nat.lt_of_lt_of_le (Nat.add_lt_add hx hy) hsum
+  have heq : (x + u8ToU64 y).toNat = x.toNat + y.toNat := by
+    rw [u64_add_eq_nat hlt, u8ToU64_toNat]
+  exact ⟨heq, heq ▸ Nat.add_lt_add hx hy⟩
+
+private theorem poly_u64_add {x y : U64} {bx by_ : Nat}
+    (hx : x.toNat < bx) (hy : y.toNat < by_) (hsum : bx + by_ ≤ 2 ^ 64) :
+    (x + y).toNat = x.toNat + y.toNat ∧ (x + y).toNat < bx + by_ := by
+  have hlt : x.toNat + y.toNat < 2 ^ 64 := Nat.lt_of_lt_of_le (Nat.add_lt_add hx hy) hsum
+  have heq := u64_add_eq_nat hlt
+  exact ⟨heq, heq ▸ Nat.add_lt_add hx hy⟩
+
+private theorem poly_byte_mul_lt {b k : Nat} (hb : b < 256) : b * 2 ^ k < 2 ^ (k + 8) := by
+  have h := Nat.mul_lt_mul_of_pos_right hb (Nat.two_pow_pos k)
+  rw [show (256 : Nat) * 2 ^ k = 2 ^ (k + 8) by rw [Nat.pow_add, Nat.mul_comm]] at h
+  exact h
+
+private theorem poly_sum_pow_lt {a b k : Nat} (ha : a < 2 ^ (k + 8)) (hb : b < 2 ^ k) :
+    a + b < 2 ^ (k + 9) := by
+  have h1 : a + b < 2 ^ (k + 8) + 2 ^ (k + 8) :=
+    Nat.add_lt_add ha (Nat.lt_of_lt_of_le hb (Nat.pow_le_pow_right (by decide) (by omega)))
+  have h2 : 2 ^ (k + 8) + 2 ^ (k + 8) = 2 ^ (k + 9) := by
+    symm; rw [show k + 9 = (k + 8) + 1 from rfl, Nat.pow_succ, Nat.mul_two]
+  exact h2 ▸ h1
+
+private theorem poly_fb_limb0 (x12 x13 x14 x15 x16 : U64) (x17 : U8)
+    (b0 b1 b2 b3 b4 b5 : Nat)
+    (h12 : x12.toNat = b5 * 2 ^ 40) (h13 : x13.toNat = b4 * 2 ^ 32)
+    (h14 : x14.toNat = b3 * 2 ^ 24) (h15 : x15.toNat = b2 * 2 ^ 16)
+    (h16 : x16.toNat = b1 * 2 ^ 8) (h17 : x17.toNat = b0)
+    (hb0 : b0 < 256) (hb1 : b1 < 256) (hb2 : b2 < 256)
+    (hb3 : b3 < 256) (hb4 : b4 < 256) (hb5 : b5 < 256) :
+    let x18 := x16 + u8ToU64 x17
+    let x19 := x15 + x18
+    let x20 := x14 + x19
+    let x21 := x13 + x20
+    let x22 := x12 + x21
+    let x23 := x22 &&& (17592186044415 : U64)
+    let x24 := u64ToU8 (x22 >>> (44 : U64))
+    x22.toNat = b0 + b1 * 2 ^ 8 + b2 * 2 ^ 16 + b3 * 2 ^ 24 + b4 * 2 ^ 32 + b5 * 2 ^ 40 ∧
+    x23.toNat = x22.toNat % 2 ^ 44 ∧ x23.toNat < 2 ^ 44 ∧
+    x24.toNat = x22.toNat / 2 ^ 44 ∧ x24.toNat < 16 := by
+  have b16 : x16.toNat < 2 ^ 16 := h16 ▸ poly_byte_mul_lt hb1
+  have b17 : x17.toNat < 2 ^ 8 := h17 ▸ hb0
+  have ⟨e18, lt18⟩ := poly_u64_add_u8 b16 b17 (by decide)
+  have lt18' : (x16 + u8ToU64 x17).toNat < 2 ^ 17 := Nat.lt_trans lt18 (by decide)
+  have b15 : x15.toNat < 2 ^ 24 := h15 ▸ poly_byte_mul_lt hb2
+  have ⟨e19, lt19⟩ := poly_u64_add b15 lt18' (by decide)
+  have lt19' : (x15 + (x16 + u8ToU64 x17)).toNat < 2 ^ 25 := Nat.lt_trans lt19 (by decide)
+  have b14 : x14.toNat < 2 ^ 32 := h14 ▸ poly_byte_mul_lt hb3
+  have ⟨e20, lt20⟩ := poly_u64_add b14 lt19' (by decide)
+  have lt20' : (x14 + (x15 + (x16 + u8ToU64 x17))).toNat < 2 ^ 33 := Nat.lt_trans lt20 (by decide)
+  have b13 : x13.toNat < 2 ^ 40 := h13 ▸ poly_byte_mul_lt hb4
+  have ⟨e21, lt21⟩ := poly_u64_add b13 lt20' (by decide)
+  have lt21' : (x13 + (x14 + (x15 + (x16 + u8ToU64 x17)))).toNat < 2 ^ 41 := Nat.lt_trans lt21 (by decide)
+  have b12 : x12.toNat < 2 ^ 48 := h12 ▸ poly_byte_mul_lt hb5
+  have ⟨e22, _⟩ := poly_u64_add b12 lt21' (by decide)
+  have heq : (x12 + (x13 + (x14 + (x15 + (x16 + u8ToU64 x17))))).toNat =
+      b0 + b1 * 2 ^ 8 + b2 * 2 ^ 16 + b3 * 2 ^ 24 + b4 * 2 ^ 32 + b5 * 2 ^ 40 := by
+    rw [e22, e21, e20, e19, e18, h12, h13, h14, h15, h16, h17]
+    have r (u0 u1 u2 u3 u4 u5 : Nat) :
+        u5 + (u4 + (u3 + (u2 + (u1 + u0)))) = u0 + u1 + u2 + u3 + u4 + u5 := by omega
+    exact r _ _ _ _ _ _
+  have hlt48 : (x12 + (x13 + (x14 + (x15 + (x16 + u8ToU64 x17))))).toNat < 2 ^ 48 := by
+    rw [heq]
+    have s1 : b0 + b1 * 2 ^ 8 < 2 ^ 16 := by omega
+    have s2 : b0 + b1 * 2 ^ 8 + b2 * 2 ^ 16 < 2 ^ 24 := by omega
+    have s3 : b0 + b1 * 2 ^ 8 + b2 * 2 ^ 16 + b3 * 2 ^ 24 < 2 ^ 32 := by omega
+    have s4 : b0 + b1 * 2 ^ 8 + b2 * 2 ^ 16 + b3 * 2 ^ 24 + b4 * 2 ^ 32 < 2 ^ 40 := by omega
+    omega
+  have hdiv : (x12 + (x13 + (x14 + (x15 + (x16 + u8ToU64 x17))))).toNat / 2 ^ 44 < 16 :=
+    Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_eq hlt48 (by decide))
+  have h23 := u64_and_mask44 (x12 + (x13 + (x14 + (x15 + (x16 + u8ToU64 x17)))))
+  have h24 : (u64ToU8 ((x12 + (x13 + (x14 + (x15 + (x16 + u8ToU64 x17))))) >>> (44 : U64))).toNat =
+      (x12 + (x13 + (x14 + (x15 + (x16 + u8ToU64 x17))))).toNat / 2 ^ 44 := by
+    rw [u64ToU8_toNat, u64_shr44]; exact Nat.mod_eq_of_lt (Nat.lt_trans hdiv (by decide))
+  exact ⟨heq, h23, h23 ▸ Nat.mod_lt _ (Nat.two_pow_pos 44), h24, h24 ▸ hdiv⟩
+
+private theorem poly_fb_limb1 (x7 x8 x9 x10 x11 : U64) (x24 : U8)
+    (b6 b7 b8 b9 b10 : Nat)
+    (h7 : x7.toNat = b10 * 2 ^ 36) (h8 : x8.toNat = b9 * 2 ^ 28)
+    (h9 : x9.toNat = b8 * 2 ^ 20) (h10 : x10.toNat = b7 * 2 ^ 12)
+    (h11 : x11.toNat = b6 * 2 ^ 4) (hc : x24.toNat < 16)
+    (hb6 : b6 < 256) (hb7 : b7 < 256) (hb8 : b8 < 256) (hb9 : b9 < 256) (hb10 : b10 < 256) :
+    let x25 := x11 + u8ToU64 x24
+    let x26 := x10 + x25
+    let x27 := x9 + x26
+    let x28 := x8 + x27
+    let x29 := x7 + x28
+    let x30 := x29 &&& (8796093022207 : U64)
+    let x31 := u64ToU8 (x29 >>> (43 : U64))
+    x29.toNat = x24.toNat + (b6 * 2 ^ 4 + b7 * 2 ^ 12 + b8 * 2 ^ 20 + b9 * 2 ^ 28 + b10 * 2 ^ 36) ∧
+    x30.toNat = x29.toNat % 2 ^ 43 ∧ x30.toNat < 2 ^ 43 ∧
+    x31.toNat = x29.toNat / 2 ^ 43 ∧ x31.toNat < 2 := by
+  have b11 : x11.toNat < 2 ^ 12 := h11 ▸ poly_byte_mul_lt hb6
+  have ⟨e25, lt25⟩ := poly_u64_add_u8 b11 hc (by decide)
+  have lt25' : (x11 + u8ToU64 x24).toNat < 2 ^ 13 := Nat.lt_trans lt25 (by decide)
+  have b10' : x10.toNat < 2 ^ 20 := h10 ▸ poly_byte_mul_lt hb7
+  have ⟨e26, lt26⟩ := poly_u64_add b10' lt25' (by decide)
+  have lt26' : (x10 + (x11 + u8ToU64 x24)).toNat < 2 ^ 21 := Nat.lt_trans lt26 (by decide)
+  have b9' : x9.toNat < 2 ^ 28 := h9 ▸ poly_byte_mul_lt hb8
+  have ⟨e27, lt27⟩ := poly_u64_add b9' lt26' (by decide)
+  have lt27' : (x9 + (x10 + (x11 + u8ToU64 x24))).toNat < 2 ^ 29 := Nat.lt_trans lt27 (by decide)
+  have b8' : x8.toNat < 2 ^ 36 := h8 ▸ poly_byte_mul_lt hb9
+  have ⟨e28, lt28⟩ := poly_u64_add b8' lt27' (by decide)
+  have lt28' : (x8 + (x9 + (x10 + (x11 + u8ToU64 x24)))).toNat < 2 ^ 37 := Nat.lt_trans lt28 (by decide)
+  have b7' : x7.toNat < 2 ^ 44 := h7 ▸ poly_byte_mul_lt hb10
+  have ⟨e29, _⟩ := poly_u64_add b7' lt28' (by decide)
+  have heq : (x7 + (x8 + (x9 + (x10 + (x11 + u8ToU64 x24))))).toNat =
+      x24.toNat + (b6 * 2 ^ 4 + b7 * 2 ^ 12 + b8 * 2 ^ 20 + b9 * 2 ^ 28 + b10 * 2 ^ 36) := by
+    rw [e29, e28, e27, e26, e25, h7, h8, h9, h10, h11]
+    have r (c u0 u1 u2 u3 u4 : Nat) :
+        u4 + (u3 + (u2 + (u1 + (u0 + c)))) = c + (u0 + u1 + u2 + u3 + u4) := by omega
+    exact r _ _ _ _ _ _
+  have hlt44 : (x7 + (x8 + (x9 + (x10 + (x11 + u8ToU64 x24))))).toNat < 2 ^ 44 := by
+    rw [heq]
+    have hsum : x24.toNat + (b6 * 2 ^ 4 + b7 * 2 ^ 12 + b8 * 2 ^ 20 + b9 * 2 ^ 28 + b10 * 2 ^ 36) < 2 ^ 44 := by omega
+    exact hsum
+  have hdiv : (x7 + (x8 + (x9 + (x10 + (x11 + u8ToU64 x24))))).toNat / 2 ^ 43 < 2 :=
+    Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_eq hlt44 (by decide))
+  have h30 := u64_and_mask43 (x7 + (x8 + (x9 + (x10 + (x11 + u8ToU64 x24)))))
+  have h31 : (u64ToU8 ((x7 + (x8 + (x9 + (x10 + (x11 + u8ToU64 x24))))) >>> (43 : U64))).toNat =
+      (x7 + (x8 + (x9 + (x10 + (x11 + u8ToU64 x24))))).toNat / 2 ^ 43 := by
+    rw [u64ToU8_toNat, u64_shr43]; exact Nat.mod_eq_of_lt (Nat.lt_trans hdiv (by decide))
+  exact ⟨heq, h30, h30 ▸ Nat.mod_lt _ (Nat.two_pow_pos 43), h31, h31 ▸ hdiv⟩
+
+private theorem poly_fb_limb2 (x1 x2 x3 x4 x5 x6 : U64) (x31 : U8)
+    (b11 b12 b13 b14 b15 b16 : Nat)
+    (h1 : x1.toNat = b16 * 2 ^ 41) (h2 : x2.toNat = b15 * 2 ^ 33)
+    (h3 : x3.toNat = b14 * 2 ^ 25) (h4 : x4.toNat = b13 * 2 ^ 17)
+    (h5 : x5.toNat = b12 * 2 ^ 9) (h6 : x6.toNat = b11 * 2) (hc : x31.toNat < 2)
+    (hb11 : b11 < 256) (hb12 : b12 < 256) (hb13 : b13 < 256)
+    (hb14 : b14 < 256) (hb15 : b15 < 256) (hb16 : b16 < 4) :
+    let x32 := x6 + u8ToU64 x31
+    let x33 := x5 + x32
+    let x34 := x4 + x33
+    let x35 := x3 + x34
+    let x36 := x2 + x35
+    let x37 := x1 + x36
+    x37.toNat = x31.toNat + (b11 * 2 + b12 * 2 ^ 9 + b13 * 2 ^ 17 + b14 * 2 ^ 25 + b15 * 2 ^ 33 + b16 * 2 ^ 41) ∧
+    x37.toNat < 2 ^ 43 := by
+  have b6' : x6.toNat < 2 ^ 9 := h6 ▸ Nat.lt_of_lt_of_eq (Nat.mul_lt_mul_of_pos_right hb11 (by decide : 0 < 2)) (by decide)
+  have ⟨e32, lt32⟩ := poly_u64_add_u8 b6' hc (by decide)
+  have lt32' : (x6 + u8ToU64 x31).toNat < 2 ^ 10 := Nat.lt_trans lt32 (by decide)
+  have b5' : x5.toNat < 2 ^ 17 := h5 ▸ poly_byte_mul_lt hb12
+  have ⟨e33, lt33⟩ := poly_u64_add b5' lt32' (by decide)
+  have lt33' : (x5 + (x6 + u8ToU64 x31)).toNat < 2 ^ 18 := Nat.lt_trans lt33 (by decide)
+  have b4' : x4.toNat < 2 ^ 25 := h4 ▸ poly_byte_mul_lt hb13
+  have ⟨e34, lt34⟩ := poly_u64_add b4' lt33' (by decide)
+  have lt34' : (x4 + (x5 + (x6 + u8ToU64 x31))).toNat < 2 ^ 26 := Nat.lt_trans lt34 (by decide)
+  have b3' : x3.toNat < 2 ^ 33 := h3 ▸ poly_byte_mul_lt hb14
+  have ⟨e35, lt35⟩ := poly_u64_add b3' lt34' (by decide)
+  have lt35' : (x3 + (x4 + (x5 + (x6 + u8ToU64 x31)))).toNat < 2 ^ 34 := Nat.lt_trans lt35 (by decide)
+  have b2' : x2.toNat < 2 ^ 41 := h2 ▸ poly_byte_mul_lt hb15
+  have ⟨e36, lt36⟩ := poly_u64_add b2' lt35' (by decide)
+  have lt36' : (x2 + (x3 + (x4 + (x5 + (x6 + u8ToU64 x31))))).toNat < 2 ^ 42 := Nat.lt_trans lt36 (by decide)
+  have b1' : x1.toNat < 2 ^ 43 := h1 ▸ Nat.lt_of_lt_of_eq (Nat.mul_lt_mul_of_pos_right hb16 (Nat.two_pow_pos 41)) (by decide)
+  have ⟨e37, _⟩ := poly_u64_add b1' lt36' (by decide)
+  have heq : (x1 + (x2 + (x3 + (x4 + (x5 + (x6 + u8ToU64 x31)))))).toNat =
+      x31.toNat + (b11 * 2 + b12 * 2 ^ 9 + b13 * 2 ^ 17 + b14 * 2 ^ 25 + b15 * 2 ^ 33 + b16 * 2 ^ 41) := by
+    rw [e37, e36, e35, e34, e33, e32, h1, h2, h3, h4, h5, h6]
+    have r (c u0 u1 u2 u3 u4 u5 : Nat) :
+        u5 + (u4 + (u3 + (u2 + (u1 + (u0 + c))))) = c + (u0 + u1 + u2 + u3 + u4 + u5) := by omega
+    exact r _ _ _ _ _ _ _
+  have hlt43 : (x1 + (x2 + (x3 + (x4 + (x5 + (x6 + u8ToU64 x31)))))).toNat < 2 ^ 43 := by
+    rw [heq]; omega
+  exact ⟨heq, hlt43⟩
+
+private theorem poly_fb_recombine (L0 S1 S2 : Nat) :
+    L0 % 2 ^ 44 + ((L0 / 2 ^ 44 + S1) % 2 ^ 43) * 2 ^ 44 +
+      ((L0 / 2 ^ 44 + S1) / 2 ^ 43 + S2) * 2 ^ 87 =
+    L0 + S1 * 2 ^ 44 + S2 * 2 ^ 87 := by
+  have h0 := Nat.mod_add_div L0 (2 ^ 44)
+  have h1 := Nat.mod_add_div (L0 / 2 ^ 44 + S1) (2 ^ 43)
+  have h87 : (2 ^ 43 : Nat) * 2 ^ 44 = 2 ^ 87 := (Nat.pow_add 2 43 44).symm
+  omega
+
 theorem fe_from_bytes_fiat_spec (h : SepHeap) (out1 arg1 : Ptr) (bs : Fin 17 → U8)
     (hout : fe3Alloc h out1) (hbs : bytes17At h arg1 bs) (hb16 : (bs ⟨16, by decide⟩).toNat < 4) :
     ∃ h', _fe_from_bytes h out1 arg1 = .ok h' ∧
@@ -1938,7 +2119,7 @@ theorem fe_from_bytes_fiat_spec (h : SepHeap) (out1 arg1 : Ptr) (bs : Fin 17 →
   let x6 : U64 := u8ToU64 (bs ⟨11, by decide⟩) * (2 : U64)
   have hx6_v : x6.toNat = (bs ⟨11, by decide⟩).toNat * 2 := by
     dsimp only [x6]; rw [u64_mul_toNat, u8ToU64_toNat, show (2 : U64).toNat = 2 from rfl]
-    have := (bs ⟨11, by decide⟩).toNat_lt; exact Nat.mod_eq_of_lt (by omega)
+    exact Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mul_lt_mul_of_pos_right (bs ⟨11, by decide⟩).toNat_lt (by decide : 0 < 2)) (by decide))
   obtain ⟨x7,  hx7_ok,  hx7_v⟩  := step_u64Shl_u8 (bs ⟨10, by decide⟩) 36 (by decide) (36 : U64) rfl
   obtain ⟨x8,  hx8_ok,  hx8_v⟩  := step_u64Shl_u8 (bs ⟨9,  by decide⟩) 28 (by decide) (28 : U64) rfl
   obtain ⟨x9,  hx9_ok,  hx9_v⟩  := step_u64Shl_u8 (bs ⟨8,  by decide⟩) 20 (by decide) (20 : U64) rfl
@@ -1971,65 +2152,24 @@ theorem fe_from_bytes_fiat_spec (h : SepHeap) (out1 arg1 : Ptr) (bs : Fin 17 →
   let x36 := x2 + x35
   let x37 := x1 + x36
   have hlt : ∀ i : Fin 17, (bs i).toNat < 256 := fun i => (bs i).toNat_lt
-  have hx17_v : x17.toNat = (bs ⟨0, by decide⟩).toNat := rfl
-  have h18 : x18.toNat = x16.toNat + x17.toNat := by
-    dsimp only [x18]; rw [u64_add_eq_nat (by rw [u8ToU64_toNat]; have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; omega), u8ToU64_toNat]
-  have h19 : x19.toNat = x15.toNat + x18.toNat := by
-    dsimp only [x19]; rw [u64_add_eq_nat (by have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; have := hlt ⟨2, by decide⟩; omega)]
-  have h20 : x20.toNat = x14.toNat + x19.toNat := by
-    dsimp only [x20]; rw [u64_add_eq_nat (by have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; have := hlt ⟨2, by decide⟩; have := hlt ⟨3, by decide⟩; omega)]
-  have h21 : x21.toNat = x13.toNat + x20.toNat := by
-    dsimp only [x21]; rw [u64_add_eq_nat (by have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; have := hlt ⟨2, by decide⟩; have := hlt ⟨3, by decide⟩; have := hlt ⟨4, by decide⟩; omega)]
-  have h22 : x22.toNat = x12.toNat + x21.toNat := by
-    dsimp only [x22]; rw [u64_add_eq_nat (by have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; have := hlt ⟨2, by decide⟩; have := hlt ⟨3, by decide⟩; have := hlt ⟨4, by decide⟩; have := hlt ⟨5, by decide⟩; omega)]
-  have h23 : x23.toNat = x22.toNat % 2 ^ 44 := u64_and_mask44 x22
-  have h24 : x24.toNat = x22.toNat / 2 ^ 44 := by
-    dsimp only [x24]; rw [u64ToU8_toNat, u64_shr44]
-    have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; have := hlt ⟨2, by decide⟩
-    have := hlt ⟨3, by decide⟩; have := hlt ⟨4, by decide⟩; have := hlt ⟨5, by decide⟩
-    exact Nat.mod_eq_of_lt (by omega)
-  have h24_lt : x24.toNat < 16 := by
-    have := hlt ⟨0, by decide⟩; have := hlt ⟨1, by decide⟩; have := hlt ⟨2, by decide⟩
-    have := hlt ⟨3, by decide⟩; have := hlt ⟨4, by decide⟩; have := hlt ⟨5, by decide⟩
-    omega
-  have h25 : x25.toNat = x11.toNat + x24.toNat := by
-    dsimp only [x25]; rw [u64_add_eq_nat (by rw [u8ToU64_toNat]; have := hlt ⟨6, by decide⟩; omega), u8ToU64_toNat]
-  have h26 : x26.toNat = x10.toNat + x25.toNat := by
-    dsimp only [x26]; rw [u64_add_eq_nat (by have := hlt ⟨6, by decide⟩; have := hlt ⟨7, by decide⟩; omega)]
-  have h27 : x27.toNat = x9.toNat + x26.toNat := by
-    dsimp only [x27]; rw [u64_add_eq_nat (by have := hlt ⟨6, by decide⟩; have := hlt ⟨7, by decide⟩; have := hlt ⟨8, by decide⟩; omega)]
-  have h28 : x28.toNat = x8.toNat + x27.toNat := by
-    dsimp only [x28]; rw [u64_add_eq_nat (by have := hlt ⟨6, by decide⟩; have := hlt ⟨7, by decide⟩; have := hlt ⟨8, by decide⟩; have := hlt ⟨9, by decide⟩; omega)]
-  have h29 : x29.toNat = x7.toNat + x28.toNat := by
-    dsimp only [x29]; rw [u64_add_eq_nat (by have := hlt ⟨6, by decide⟩; have := hlt ⟨7, by decide⟩; have := hlt ⟨8, by decide⟩; have := hlt ⟨9, by decide⟩; have := hlt ⟨10, by decide⟩; omega)]
-  have h30 : x30.toNat = x29.toNat % 2 ^ 43 := u64_and_mask43 x29
-  have h31 : x31.toNat = x29.toNat / 2 ^ 43 := by
-    dsimp only [x31]; rw [u64ToU8_toNat, u64_shr43]
-    have := hlt ⟨6, by decide⟩; have := hlt ⟨7, by decide⟩; have := hlt ⟨8, by decide⟩
-    have := hlt ⟨9, by decide⟩; have := hlt ⟨10, by decide⟩
-    exact Nat.mod_eq_of_lt (by omega)
-  have h31_lt : x31.toNat < 2 := by
-    have := hlt ⟨6, by decide⟩; have := hlt ⟨7, by decide⟩; have := hlt ⟨8, by decide⟩
-    have := hlt ⟨9, by decide⟩; have := hlt ⟨10, by decide⟩
-    omega
-  have h32 : x32.toNat = x6.toNat + x31.toNat := by
-    dsimp only [x32]; rw [u64_add_eq_nat (by rw [u8ToU64_toNat]; have := hlt ⟨11, by decide⟩; omega), u8ToU64_toNat]
-  have h33 : x33.toNat = x5.toNat + x32.toNat := by
-    dsimp only [x33]; rw [u64_add_eq_nat (by have := hlt ⟨11, by decide⟩; have := hlt ⟨12, by decide⟩; omega)]
-  have h34 : x34.toNat = x4.toNat + x33.toNat := by
-    dsimp only [x34]; rw [u64_add_eq_nat (by have := hlt ⟨11, by decide⟩; have := hlt ⟨12, by decide⟩; have := hlt ⟨13, by decide⟩; omega)]
-  have h35 : x35.toNat = x3.toNat + x34.toNat := by
-    dsimp only [x35]; rw [u64_add_eq_nat (by have := hlt ⟨11, by decide⟩; have := hlt ⟨12, by decide⟩; have := hlt ⟨13, by decide⟩; have := hlt ⟨14, by decide⟩; omega)]
-  have h36 : x36.toNat = x2.toNat + x35.toNat := by
-    dsimp only [x36]; rw [u64_add_eq_nat (by have := hlt ⟨11, by decide⟩; have := hlt ⟨12, by decide⟩; have := hlt ⟨13, by decide⟩; have := hlt ⟨14, by decide⟩; have := hlt ⟨15, by decide⟩; omega)]
-  have h37 : x37.toNat = x1.toNat + x36.toNat := by
-    dsimp only [x37]; rw [u64_add_eq_nat (by have := hlt ⟨11, by decide⟩; have := hlt ⟨12, by decide⟩; have := hlt ⟨13, by decide⟩; have := hlt ⟨14, by decide⟩; have := hlt ⟨15, by decide⟩; omega)]
-  have h37_lt : x37.toNat < 2 ^ 43 := by
-    have := hlt ⟨11, by decide⟩; have := hlt ⟨12, by decide⟩; have := hlt ⟨13, by decide⟩
-    have := hlt ⟨14, by decide⟩; have := hlt ⟨15, by decide⟩
-    omega
+  have hL0 := poly_fb_limb0 x12 x13 x14 x15 x16 x17 _ _ _ _ _ _
+    hx12_v hx13_v hx14_v hx15_v hx16_v rfl
+    (hlt ⟨0, by decide⟩) (hlt ⟨1, by decide⟩) (hlt ⟨2, by decide⟩)
+    (hlt ⟨3, by decide⟩) (hlt ⟨4, by decide⟩) (hlt ⟨5, by decide⟩)
+  dsimp only at hL0
+  have hL1 := poly_fb_limb1 x7 x8 x9 x10 x11 x24 _ _ _ _ _
+    hx7_v hx8_v hx9_v hx10_v hx11_v hL0.2.2.2.2
+    (hlt ⟨6, by decide⟩) (hlt ⟨7, by decide⟩) (hlt ⟨8, by decide⟩)
+    (hlt ⟨9, by decide⟩) (hlt ⟨10, by decide⟩)
+  dsimp only at hL1
+  have hL2 := poly_fb_limb2 x1 x2 x3 x4 x5 x6 x31 _ _ _ _ _ _
+    hx1_v hx2_v hx3_v hx4_v hx5_v hx6_v hL1.2.2.2.2
+    (hlt ⟨11, by decide⟩) (hlt ⟨12, by decide⟩) (hlt ⟨13, by decide⟩)
+    (hlt ⟨14, by decide⟩) (hlt ⟨15, by decide⟩) hb16
+  dsimp only at hL2
   obtain ⟨h', hw, halloc', hat', hfr⟩ := writeFe3Limbs_spec hout x23 x30 x37
-  refine ⟨h', ?_, halloc', hfr, x23, x30, x37, hat', ⟨by omega, by omega, by omega⟩, ?_⟩
+  refine ⟨h', ?_, halloc', hfr, x23, x30, x37, hat',
+    ⟨hL0.2.2.1, hL1.2.2.1, Nat.le_of_lt hL2.2⟩, ?_⟩
   · unfold _fe_from_bytes
     dsimp only
     have hr0  := hb 0  (by decide) (0  : I64) rfl
@@ -2081,34 +2221,13 @@ theorem fe_from_bytes_fiat_spec (h : SepHeap) (out1 arg1 : Ptr) (bs : Fin 17 →
       simp [evalBytes17, evalBytes17Aux]
     rw [hev]
     unfold eval4344
-    have hsplit1 : x23.toNat + x24.toNat * 2 ^ 44 = x22.toNat := by omega
-    have hsplit2 : x30.toNat + x31.toNat * 2 ^ 43 = x29.toNat := by omega
-    have h44_43 : (2 ^ 43 : Nat) * 2 ^ 44 = 2 ^ 87 := (Nat.pow_add 2 43 44).symm
-    have hcomb : x23.toNat + x30.toNat * 2 ^ 44 + x37.toNat * 2 ^ 87 =
-        x22.toNat + (x29.toNat - x24.toNat) * 2 ^ 44 + (x37.toNat - x31.toNat) * 2 ^ 87 := by
-      have hm1 : x24.toNat * 2 ^ 44 ≤ x22.toNat := by omega
-      have hm2 : x24.toNat ≤ x29.toNat := by omega
-      have hm3 : x31.toNat ≤ x37.toNat := by omega
-      have hsub1 : (x29.toNat - x24.toNat) * 2 ^ 44 + x24.toNat * 2 ^ 44 = x29.toNat * 2 ^ 44 := by
-        rw [← Nat.add_mul, Nat.sub_add_cancel hm2]
-      have hsub2 : (x37.toNat - x31.toNat) * 2 ^ 87 + x31.toNat * 2 ^ 87 = x37.toNat * 2 ^ 87 := by
-        rw [← Nat.add_mul, Nat.sub_add_cancel hm3]
-      have hmid : x30.toNat * 2 ^ 44 + x31.toNat * 2 ^ 87 = x29.toNat * 2 ^ 44 := by
-        rw [← h44_43, ← Nat.mul_assoc, ← Nat.add_mul, hsplit2]
-      omega
-    rw [hcomb]
-    have hl0 : x22.toNat = (bs ⟨0, by decide⟩).toNat + (bs ⟨1, by decide⟩).toNat * 2 ^ 8 +
-        (bs ⟨2, by decide⟩).toNat * 2 ^ 16 + (bs ⟨3, by decide⟩).toNat * 2 ^ 24 +
-        (bs ⟨4, by decide⟩).toNat * 2 ^ 32 + (bs ⟨5, by decide⟩).toNat * 2 ^ 40 := by omega
-    have hl1 : x29.toNat - x24.toNat = (bs ⟨6, by decide⟩).toNat * 2 ^ 4 +
-        (bs ⟨7, by decide⟩).toNat * 2 ^ 12 + (bs ⟨8, by decide⟩).toNat * 2 ^ 20 +
-        (bs ⟨9, by decide⟩).toNat * 2 ^ 28 + (bs ⟨10, by decide⟩).toNat * 2 ^ 36 := by omega
-    have hl2 : x37.toNat - x31.toNat = (bs ⟨11, by decide⟩).toNat * 2 +
-        (bs ⟨12, by decide⟩).toNat * 2 ^ 9 + (bs ⟨13, by decide⟩).toNat * 2 ^ 17 +
-        (bs ⟨14, by decide⟩).toNat * 2 ^ 25 + (bs ⟨15, by decide⟩).toNat * 2 ^ 33 +
-        (bs ⟨16, by decide⟩).toNat * 2 ^ 41 := by omega
-    rw [hl0, hl1, hl2]
-    omega
+    rw [hL0.2.1, hL1.2.1, hL2.1, hL1.2.2.2.1, hL1.1, hL0.2.2.2.1, hL0.1]
+    rw [poly_fb_recombine]
+    simp only [Nat.add_mul, Nat.mul_assoc, ← Nat.pow_add, Nat.reduceAdd, Nat.reduceMul,
+      Nat.pow_zero, Nat.mul_one, Nat.zero_add, Nat.add_assoc]
+    have h2 : (2 : Nat) * 2 ^ 87 = 2 ^ 88 := by
+      rw [Nat.mul_comm, ← Nat.pow_succ]
+    simp only [h2, x17]
 
 /-! ## Hand-optimized `fe_from_bytes` in `field_poly1305/field.odin` -/
 

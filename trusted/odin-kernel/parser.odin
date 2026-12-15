@@ -165,7 +165,12 @@ parse_export_bin :: proc(raw: []u8) -> (^Env, string) {
 	num_exprs, _ := bin_u32(&r)
 	num_decls, _ := bin_u32(&r)
 
-	env := env_init()
+	est_exprs := min(num_exprs, u32(len(raw) / 5) + 128)
+	ht_cap: u32 = 1024
+	for ht_cap < (1 << 26) && u64(est_exprs) * 10 >= u64(ht_cap) * 6 {
+		ht_cap <<= 1
+	}
+	env := env_init(ht_cap, int(est_exprs) + 128)
 	register_builtins(env)
 	p := parser_new(env, int(num_names), int(num_levels), int(num_exprs))
 	defer parser_destroy(p)

@@ -19,3 +19,12 @@ import CryptoVerified.Poly1305Proof
 import CryptoVerified.X25519Captured
 import CryptoVerified.X25519Spec
 import CryptoVerified.X25519Proof
+import CryptoVerified.Ed25519Captured
+import CryptoVerified.Ed25519Spec
+import CryptoVerified.Ed25519Proof
+import CryptoVerified.Poly1305MacCaptured
+import CryptoVerified.Poly1305MacSpec
+import CryptoVerified.Poly1305MacProof
+import CryptoVerified.ChaCha20Poly1305Captured
+import CryptoVerified.ChaCha20Poly1305Spec
+import CryptoVerified.ChaCha20Poly1305Proof

@@ -11,6 +11,7 @@ package main
 //     all child IDs belong to the base tier.
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 NameId :: distinct u32
@@ -72,27 +73,33 @@ Expr_Node :: struct {
 
 // ---------- Flat Open-Addressed Hash Tables ----------
 
-hash_u32 :: proc(x: u32) -> u64 {
+hash_u32 :: #force_inline proc(x: u32) -> u64 {
 	z := u64(x) + 0x9e3779b97f4a7c15
 	z = (z ~ (z >> 30)) * 0xbf58476d1ce4e5b9
 	z = (z ~ (z >> 27)) * 0x94d049bb133111eb
 	return z ~ (z >> 31)
 }
 
-hash_u64 :: proc(x: u64) -> u64 {
+hash_u64 :: #force_inline proc(x: u64) -> u64 {
 	z := x + 0x9e3779b97f4a7c15
 	z = (z ~ (z >> 30)) * 0xbf58476d1ce4e5b9
 	z = (z ~ (z >> 27)) * 0x94d049bb133111eb
 	return z ~ (z >> 31)
 }
 
-hash_mix :: proc(a, b: u64) -> u64 {
-	return (a ~ (b + 0x9e3779b97f4a7c15 + (a << 6) + (a >> 2)))
+hash_mix :: #force_inline proc(a, b: u64) -> u64 {
+	z := (a ~ (b + 0x9e3779b97f4a7c15 + (a << 6) + (a >> 2))) * 0xbf58476d1ce4e5b9
+	return z ~ (z >> 31)
 }
 
-// Power-of-2 slot table storing 1-based IDs (0 = empty).
+// Power-of-2 slot table storing 1-based IDs (0 = empty) paired with a 32-bit hash tag.
+HT_U32_Slot :: struct {
+	id:  u32,
+	tag: u32,
+}
+
 Hash_Table_U32 :: struct {
-	slots: []u32,
+	slots: []HT_U32_Slot,
 	mask:  u32,
 	count: u32,
 }
@@ -100,14 +107,14 @@ Hash_Table_U32 :: struct {
 ht_u32_init :: proc(ht: ^Hash_Table_U32, cap_pow2: u32 = 1024) {
 	cap := cap_pow2
 	if cap < 16 { cap = 16 }
-	ht.slots = make([]u32, int(cap))
+	ht.slots = make([]HT_U32_Slot, int(cap))
 	ht.mask = cap - 1
 	ht.count = 0
 }
 
 ht_u32_clear :: proc(ht: ^Hash_Table_U32) {
 	if len(ht.slots) > 0 {
-		for i in 0 ..< len(ht.slots) { ht.slots[i] = 0 }
+		slice.zero(ht.slots)
 	}
 	ht.count = 0
 }
@@ -134,7 +141,7 @@ flat_u32_init :: proc(m: ^Flat_U32_Map, cap_pow2: u32 = 1024) {
 
 flat_u32_clear :: proc(m: ^Flat_U32_Map) {
 	if len(m.entries) > 0 {
-		for i in 0 ..< len(m.entries) { m.entries[i].key = 0 }
+		slice.zero(m.entries)
 	}
 	m.count = 0
 }
@@ -154,7 +161,7 @@ flat_u32_grow :: proc(m: ^Flat_U32_Map) {
 	delete(old)
 }
 
-flat_u32_get :: proc(m: ^Flat_U32_Map, key: u32) -> (u32, bool) {
+flat_u32_get :: #force_inline proc(m: ^Flat_U32_Map, key: u32) -> (u32, bool) {
 	if key == 0 || len(m.entries) == 0 { return 0, false }
 	idx := u32(hash_u32(key)) & m.mask
 	for {
@@ -210,7 +217,7 @@ flat_u64_init :: proc(m: ^Flat_U64_Map, cap_pow2: u32 = 2048) {
 
 flat_u64_clear :: proc(m: ^Flat_U64_Map) {
 	if len(m.entries) > 0 {
-		for i in 0 ..< len(m.entries) { m.entries[i].val = 0 }
+		slice.zero(m.entries)
 	}
 	m.count = 0
 }
@@ -230,7 +237,7 @@ flat_u64_grow :: proc(m: ^Flat_U64_Map) {
 	delete(old)
 }
 
-flat_u64_get :: proc(m: ^Flat_U64_Map, key: u64) -> (bool, bool) {
+flat_u64_get :: #force_inline proc(m: ^Flat_U64_Map, key: u64) -> (bool, bool) {
 	if len(m.entries) == 0 { return false, false }
 	idx := u32(hash_u64(key)) & m.mask
 	for {
@@ -320,7 +327,7 @@ gen_subst_grow :: proc(m: ^Gen_Subst_Map) {
 	delete(old)
 }
 
-gen_subst_get :: proc(m: ^Gen_Subst_Map, key: u64) -> (ExprId, bool) {
+gen_subst_get :: #force_inline proc(m: ^Gen_Subst_Map, key: u64) -> (ExprId, bool) {
 	if len(m.entries) == 0 { return EXPR_NIL, false }
 	idx := u32(hash_u64(key)) & m.mask
 	for {
@@ -518,7 +525,7 @@ env_put_checked :: proc(env: ^Env, d: ^Decl) -> string {
 	return ""
 }
 
-env_init :: proc() -> ^Env {
+env_init :: proc(expr_ht_cap: u32 = 1024, expr_cap: int = 0) -> ^Env {
 	e := new(Env)
 	e.name_map = make(map[string]NameId)
 	append(&e.names, "")
@@ -528,16 +535,17 @@ env_init :: proc() -> ^Env {
 	ht_u32_init(&e.base_level_ht, 256)
 	append(&e.base_levels, Level_Node{kind = .Zero})
 	append(&e.base_levels, Level_Node{kind = .Succ, a = 0})
-	// Insert LEVEL_ONE into base_level_ht (key = hash(.Succ, 0))
+	// Insert LEVEL_ONE into base_level_ht
 	{
-		h := hash_mix(u64(Level_Kind.Succ), 0)
+		h := level_hash_node(Level_Node{kind = .Succ, a = 0})
 		idx := u32(h) & e.base_level_ht.mask
-		e.base_level_ht.slots[idx] = u32(LEVEL_ONE) + 1
+		e.base_level_ht.slots[idx] = HT_U32_Slot{id = u32(LEVEL_ONE) + 1, tag = u32(h >> 32)}
 		e.base_level_ht.count = 1
 	}
 
 	// Base exprs: 0 = EXPR_NIL
-	ht_u32_init(&e.base_expr_ht, 1024)
+	ht_u32_init(&e.base_expr_ht, expr_ht_cap)
+	if expr_cap > 0 { reserve(&e.base_exprs, expr_cap + 1) }
 	append(&e.base_exprs, Expr_Node{})
 
 	// Pre-intern all builtin names.
@@ -613,7 +621,7 @@ base_level_get :: proc(env: ^Env, id: LevelId) -> Level_Node {
 	return env.base_levels[i]
 }
 
-level_hash_node :: proc(n: Level_Node) -> u64 {
+level_hash_node :: #force_inline proc(n: Level_Node) -> u64 {
 	return hash_mix(hash_mix(u64(n.kind), u64(n.a)), u64(n.b))
 }
 
@@ -621,16 +629,16 @@ base_level_grow_ht :: proc(env: ^Env) {
 	old := env.base_level_ht.slots
 	new_cap := u32(len(old) * 2)
 	if new_cap < 256 { new_cap = 256 }
-	env.base_level_ht.slots = make([]u32, int(new_cap))
+	env.base_level_ht.slots = make([]HT_U32_Slot, int(new_cap))
 	env.base_level_ht.mask = new_cap - 1
 	env.base_level_ht.count = 0
 	for slot in old {
-		if slot != 0 {
-			id := LevelId(slot - 1)
+		if slot.id != 0 {
+			id := LevelId(slot.id - 1)
 			n := env.base_levels[id]
 			h := level_hash_node(n)
 			idx := u32(h) & env.base_level_ht.mask
-			for env.base_level_ht.slots[idx] != 0 { idx = (idx + 1) & env.base_level_ht.mask }
+			for env.base_level_ht.slots[idx].id != 0 { idx = (idx + 1) & env.base_level_ht.mask }
 			env.base_level_ht.slots[idx] = slot
 			env.base_level_ht.count += 1
 		}
@@ -645,19 +653,22 @@ base_level_intern_raw :: proc(env: ^Env, n: Level_Node) -> LevelId {
 		base_level_grow_ht(env)
 	}
 	h := level_hash_node(n)
+	tag := u32(h >> 32)
 	idx := u32(h) & env.base_level_ht.mask
 	for {
 		slot := env.base_level_ht.slots[idx]
-		if slot == 0 {
+		if slot.id == 0 {
 			id := LevelId(len(env.base_levels))
 			append(&env.base_levels, n)
-			env.base_level_ht.slots[idx] = u32(id) + 1
+			env.base_level_ht.slots[idx] = HT_U32_Slot{id = u32(id) + 1, tag = tag}
 			env.base_level_ht.count += 1
 			return id
 		}
-		cand := env.base_levels[slot - 1]
-		if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
-			return LevelId(slot - 1)
+		if slot.tag == tag {
+			cand := env.base_levels[slot.id - 1]
+			if cand.kind == n.kind && cand.a == n.a && cand.b == n.b {
+				return LevelId(slot.id - 1)
+			}
 		}
 		idx = (idx + 1) & env.base_level_ht.mask
 	}
@@ -780,7 +791,7 @@ base_bignat_limbs_of :: proc(env: ^Env, n: Expr_Node) -> []u64 {
 	return env.base_bignat_limbs[int(sl.off) : int(sl.off + sl.len)]
 }
 
-expr_node_hash :: proc(n: Expr_Node, lvls: []LevelId, limbs: []u64 = nil) -> u64 {
+expr_node_hash :: #force_inline proc(n: Expr_Node, lvls: []LevelId, limbs: []u64 = nil) -> u64 {
 	h := hash_u32(u32(n.kind))
 	switch n.kind {
 	case .BVar, .FVar, .Sort, .LitStr:
@@ -809,7 +820,7 @@ expr_node_hash :: proc(n: Expr_Node, lvls: []LevelId, limbs: []u64 = nil) -> u64
 	return h
 }
 
-expr_node_match :: proc(cand: Expr_Node, cand_lvls: []LevelId, cand_limbs: []u64, n: Expr_Node, lvls: []LevelId, limbs: []u64) -> bool {
+expr_node_match :: #force_inline proc(cand: Expr_Node, cand_lvls: []LevelId, cand_limbs: []u64, n: Expr_Node, lvls: []LevelId, limbs: []u64) -> bool {
 	if cand.kind != n.kind { return false }
 	switch n.kind {
 	case .BVar, .FVar, .Sort, .LitStr:
@@ -844,17 +855,17 @@ base_expr_grow_ht :: proc(env: ^Env) {
 	old := env.base_expr_ht.slots
 	new_cap := u32(len(old) * 2)
 	if new_cap < 1024 { new_cap = 1024 }
-	env.base_expr_ht.slots = make([]u32, int(new_cap))
+	env.base_expr_ht.slots = make([]HT_U32_Slot, int(new_cap))
 	env.base_expr_ht.mask = new_cap - 1
 	env.base_expr_ht.count = 0
 	for slot in old {
-		if slot != 0 {
-			n := env.base_exprs[slot]
+		if slot.id != 0 {
+			n := env.base_exprs[slot.id]
 			lvls := n.kind == .Const ? base_const_lvls(env, n) : nil
 			limbs := (n.kind == .LitNat && n.c != 0) ? base_bignat_limbs_of(env, n) : nil
 			h := expr_node_hash(n, lvls, limbs)
 			idx := u32(h) & env.base_expr_ht.mask
-			for env.base_expr_ht.slots[idx] != 0 { idx = (idx + 1) & env.base_expr_ht.mask }
+			for env.base_expr_ht.slots[idx].id != 0 { idx = (idx + 1) & env.base_expr_ht.mask }
 			env.base_expr_ht.slots[idx] = slot
 			env.base_expr_ht.count += 1
 		}
@@ -868,10 +879,11 @@ base_expr_intern :: proc(env: ^Env, n_in: Expr_Node, lvls: []LevelId = nil, limb
 	}
 	n := n_in
 	h := expr_node_hash(n, lvls, limbs)
+	tag := u32(h >> 32)
 	idx := u32(h) & env.base_expr_ht.mask
 	for {
 		slot := env.base_expr_ht.slots[idx]
-		if slot == 0 {
+		if slot.id == 0 {
 			if n.kind == .Const && len(lvls) > 0 {
 				n.b = u32(len(env.base_lvl_pool))
 				n.c = u32(len(lvls))
@@ -885,15 +897,19 @@ base_expr_intern :: proc(env: ^Env, n_in: Expr_Node, lvls: []LevelId = nil, limb
 			}
 			id := ExprId(len(env.base_exprs))
 			append(&env.base_exprs, n)
-			env.base_expr_ht.slots[idx] = u32(id)
+			env.base_expr_ht.slots[idx] = HT_U32_Slot{id = u32(id), tag = tag}
 			env.base_expr_ht.count += 1
 			return id
 		}
-		cand := env.base_exprs[slot]
-		cand_lvls := cand.kind == .Const ? base_const_lvls(env, cand) : nil
-		cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? base_bignat_limbs_of(env, cand) : nil
-		if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
-			return ExprId(slot)
+		if slot.tag == tag {
+			cand := env.base_exprs[slot.id]
+			if cand.kind == n.kind {
+				cand_lvls := cand.kind == .Const ? base_const_lvls(env, cand) : nil
+				cand_limbs := (cand.kind == .LitNat && cand.c != 0) ? base_bignat_limbs_of(env, cand) : nil
+				if expr_node_match(cand, cand_lvls, cand_limbs, n, lvls, limbs) {
+					return ExprId(slot.id)
+				}
+			}
 		}
 		idx = (idx + 1) & env.base_expr_ht.mask
 	}
