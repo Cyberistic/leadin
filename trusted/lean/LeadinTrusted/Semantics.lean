@@ -516,4 +516,307 @@ def sliceCompareCT (a b : Array UInt8) : Int64 :=
     if diff == (0 : UInt8) then (1 : Int64) else (0 : Int64)
   else (0 : Int64)
 
+def u32CountTrailingZerosAux (x : UInt32) : Nat → UInt32
+  | 0 => 0
+  | n + 1 => if (x &&& 1) != 0 then 0 else (1 : UInt32) + u32CountTrailingZerosAux (x >>> 1) n
+
+def u32CountTrailingZeros (x : UInt32) : UInt32 := u32CountTrailingZerosAux x 32
+
+def u64CountTrailingZerosAux (x : UInt64) : Nat → UInt64
+  | 0 => 0
+  | n + 1 => if (x &&& 1) != 0 then 0 else (1 : UInt64) + u64CountTrailingZerosAux (x >>> 1) n
+
+def u64CountTrailingZeros (x : UInt64) : UInt64 := u64CountTrailingZerosAux x 64
+
+def u64ToLEBytes (v : UInt64) : Vector UInt8 8 :=
+  #v[
+    v.toUInt8,
+    (v >>> 8).toUInt8,
+    (v >>> 16).toUInt8,
+    (v >>> 24).toUInt8,
+    (v >>> 32).toUInt8,
+    (v >>> 40).toUInt8,
+    (v >>> 48).toUInt8,
+    (v >>> 56).toUInt8
+  ]
+
+def odinStringIndexByteAux (s : Array UInt8) (c : UInt8) (i : Nat) : Int64 :=
+  if h : i < s.size then
+    if s[i] == c then Int64.ofNat i
+    else odinStringIndexByteAux s c (i + 1)
+  else -1
+termination_by s.size - i
+
+def odinStringIndexByte (s : Array UInt8) (c : UInt8) : Result Int64 :=
+  if (s.size : Int) > i64MaxInt then .ub "string length overflows i64"
+  else .ok (odinStringIndexByteAux s c 0)
+
+structure I128 where
+  toBitVec : BitVec 128
+  deriving DecidableEq, Repr
+
+def i128MinInt : Int := -(2 ^ 127)
+def i128MaxInt : Int := 2 ^ 127 - 1
+
+namespace I128
+def ofInt (i : Int) : I128 := ⟨BitVec.ofInt 128 i⟩
+def ofNat (n : Nat) : I128 := ⟨BitVec.ofNat 128 n⟩
+def toInt (x : I128) : Int := x.toBitVec.toInt
+end I128
+
+instance : OfNat I128 n := ⟨I128.ofNat n⟩
+instance : Add I128 := ⟨fun a b => ⟨a.toBitVec + b.toBitVec⟩⟩
+instance : Sub I128 := ⟨fun a b => ⟨a.toBitVec - b.toBitVec⟩⟩
+instance : Mul I128 := ⟨fun a b => ⟨a.toBitVec * b.toBitVec⟩⟩
+instance : Neg I128 := ⟨fun a => ⟨-a.toBitVec⟩⟩
+instance : AndOp I128 := ⟨fun a b => ⟨a.toBitVec &&& b.toBitVec⟩⟩
+instance : OrOp I128 := ⟨fun a b => ⟨a.toBitVec ||| b.toBitVec⟩⟩
+instance : XorOp I128 := ⟨fun a b => ⟨a.toBitVec ^^^ b.toBitVec⟩⟩
+instance : Complement I128 := ⟨fun a => ⟨~~~a.toBitVec⟩⟩
+instance : LT I128 := ⟨fun a b => a.toBitVec.slt b.toBitVec = true⟩
+instance : LE I128 := ⟨fun a b => a.toBitVec.sle b.toBitVec = true⟩
+instance (a b : I128) : Decidable (a < b) := inferInstanceAs (Decidable (a.toBitVec.slt b.toBitVec = true))
+instance (a b : I128) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.toBitVec.sle b.toBitVec = true))
+
+def i128Div (a b : I128) : Result I128 :=
+  if b == (0 : I128) then .ub "division by zero (i128)"
+  else if a.toInt == i128MinInt && b.toInt == -1 then .ub "signed division overflow (i128)"
+  else .ok (I128.ofInt (a.toInt.tdiv b.toInt))
+
+def i128Rem (a b : I128) : Result I128 :=
+  if b == (0 : I128) then .ub "remainder by zero (i128)"
+  else if a.toInt == i128MinInt && b.toInt == -1 then .ub "signed remainder overflow (i128)"
+  else .ok (I128.ofInt (a.toInt.tmod b.toInt))
+
+def i128Shl (a b : I128) : Result I128 :=
+  if b.toInt < 0 || b.toInt >= 128 then .ub "shift left out of range (i128)"
+  else .ok ⟨a.toBitVec <<< b.toInt.toNat⟩
+
+def i128Shr (a b : I128) : Result I128 :=
+  if b.toInt < 0 || b.toInt >= 128 then .ub "shift right out of range (i128)"
+  else .ok ⟨a.toBitVec.sshiftRight b.toInt.toNat⟩
+
+def i64ToI128 (x : Int64) : I128 := I128.ofInt x.toInt
+def i128ToI64 (x : I128) : Int64 := Int64.ofInt x.toInt
+def u64ToI128 (x : UInt64) : I128 := I128.ofNat x.toNat
+def i128ToU64 (x : I128) : UInt64 := UInt64.ofNat x.toBitVec.toNat
+def u8ToI128 (x : UInt8) : I128 := I128.ofNat x.toNat
+
+-- Stage 19: pure core:strings, core:strconv, and core:time/datetime primitives.
+
+def odinStringBuilderMakeLenCap (len cap : Int64) : Result OdinString :=
+  if len.toInt < 0 || cap.toInt < 0 || len.toInt > cap.toInt then
+    .ub "strings.builder_make_len_cap: invalid len/cap"
+  else
+    .ok (Array.replicate len.toInt.toNat (0 : UInt8))
+
+def odinStringTrimRightAux (s cutset : Array UInt8) : Nat → Array UInt8
+  | 0 => #[]
+  | n + 1 =>
+    if h : n < s.size then
+      if cutset.contains s[n] then odinStringTrimRightAux s cutset n
+      else s.extract 0 (n + 1)
+    else s.extract 0 (n + 1)
+
+def odinStringTrimRight (s cutset : OdinString) : Result OdinString :=
+  if cutset.any (fun b => b >= (128 : UInt8)) then
+    .ub "strings.trim_right: non-ASCII cutset unsupported"
+  else
+    .ok (odinStringTrimRightAux s cutset s.size)
+
+def odinIsAsciiSpace (b : UInt8) : Bool :=
+  b == (9 : UInt8) || b == (10 : UInt8) || b == (11 : UInt8) ||
+  b == (12 : UInt8) || b == (13 : UInt8) || b == (32 : UInt8)
+
+def odinIsSpace2 (b0 b1 : UInt8) : Bool :=
+  b0 == (0xC2 : UInt8) && (b1 == (0x85 : UInt8) || b1 == (0xA0 : UInt8))
+
+def odinIsSpace3 (b0 b1 b2 : UInt8) : Bool :=
+  (b0 == (0xE1 : UInt8) && b1 == (0x9A : UInt8) && b2 == (0x80 : UInt8)) ||
+  (b0 == (0xE2 : UInt8) && b1 == (0x80 : UInt8) &&
+    ((b2 >= (0x80 : UInt8) && b2 <= (0x8A : UInt8)) ||
+     b2 == (0xA8 : UInt8) || b2 == (0xA9 : UInt8) || b2 == (0xAF : UInt8))) ||
+  (b0 == (0xE2 : UInt8) && b1 == (0x81 : UInt8) && b2 == (0x9F : UInt8)) ||
+  (b0 == (0xE3 : UInt8) && b1 == (0x80 : UInt8) && b2 == (0x80 : UInt8))
+
+def odinTrimLeftSpaceAux (s : Array UInt8) (i : Nat) : Nat → Nat
+  | 0 => i
+  | rem + 1 =>
+    if h0 : i < s.size then
+      let b0 := s[i]
+      if odinIsAsciiSpace b0 then odinTrimLeftSpaceAux s (i + 1) rem
+      else if h1 : i + 1 < s.size then
+        if odinIsSpace2 b0 s[i + 1] then odinTrimLeftSpaceAux s (i + 2) (rem - 1)
+        else if h2 : i + 2 < s.size then
+          if odinIsSpace3 b0 s[i + 1] s[i + 2] then odinTrimLeftSpaceAux s (i + 3) (rem - 2)
+          else i
+        else i
+      else i
+    else i
+
+def odinTrimRightSpaceAux (s : Array UInt8) (lo hi : Nat) : Nat → Nat
+  | 0 => hi
+  | rem + 1 =>
+    if h0 : lo < hi ∧ hi ≤ s.size then
+      let b := s[hi - 1]'(by omega)
+      if odinIsAsciiSpace b then odinTrimRightSpaceAux s lo (hi - 1) rem
+      else if h1 : lo + 2 ≤ hi then
+        let b1 := s[hi - 2]'(by omega)
+        if odinIsSpace2 b1 b then odinTrimRightSpaceAux s lo (hi - 2) (rem - 1)
+        else if h2 : lo + 3 ≤ hi then
+          let b2 := s[hi - 3]'(by omega)
+          if odinIsSpace3 b2 b1 b then odinTrimRightSpaceAux s lo (hi - 3) (rem - 2)
+          else hi
+        else hi
+      else hi
+    else hi
+
+def odinStringTrimSpace (s : OdinString) : OdinString :=
+  let lo := odinTrimLeftSpaceAux s 0 s.size
+  let hi := odinTrimRightSpaceAux s lo s.size (s.size - lo)
+  s.extract lo hi
+
+def odinAsciiToLower (b : UInt8) : UInt8 :=
+  if b >= (65 : UInt8) && b <= (90 : UInt8) then b + (32 : UInt8) else b
+
+def odinAsciiEqualFoldAux (u v : Array UInt8) (i : Nat) : Nat → Bool
+  | 0 => true
+  | rem + 1 =>
+    if h : i < u.size ∧ i < v.size then
+      if odinAsciiToLower u[i] == odinAsciiToLower v[i] then
+        odinAsciiEqualFoldAux u v (i + 1) rem
+      else false
+    else false
+
+def odinStringEqualFold (u v : OdinString) : Result Bool :=
+  if u.any (fun b => b >= (128 : UInt8)) || v.any (fun b => b >= (128 : UInt8)) then
+    .ub "strings.equal_fold: non-ASCII input unsupported"
+  else if u.size != v.size then
+    .ok false
+  else
+    .ok (odinAsciiEqualFoldAux u v 0 u.size)
+
+def odinDigitVal (b : UInt8) : Nat :=
+  if b >= (48 : UInt8) && b <= (57 : UInt8) then (b - (48 : UInt8)).toNat
+  else if b >= (97 : UInt8) && b <= (102 : UInt8) then (b - (97 : UInt8)).toNat + 10
+  else if b >= (65 : UInt8) && b <= (70 : UInt8) then (b - (65 : UInt8)).toNat + 10
+  else 255
+
+def odinParseIntLoop (s : Array UInt8) (base : Int) (neg : Bool)
+    (idx : Nat) (val : Int) (digits : Nat) : Nat → Int64 × Bool
+  | 0 => (Int64.ofInt val, idx == s.size && digits > 0)
+  | rem + 1 =>
+    if h : idx < s.size then
+      let b := s[idx]
+      if b == (95 : UInt8) then
+        odinParseIntLoop s base neg (idx + 1) val digits rem
+      else
+        let v : Int := (odinDigitVal b : Int)
+        if v >= base then
+          (Int64.ofInt val, false)
+        else
+          let next := if neg then val * base - v else val * base + v
+          if next < i64MinInt || next > i64MaxInt then
+            (Int64.ofInt val, false)
+          else
+            odinParseIntLoop s base neg (idx + 1) next (digits + 1) rem
+    else
+      (Int64.ofInt val, digits > 0)
+
+def odinStrconvParseInt (s : OdinString) (base : Int64) : Result (Int64 × Bool) :=
+  let b := base.toInt
+  if b < 1 || b > 16 then
+    .ub "strconv.parse_int: base out of range"
+  else if s.size == 0 then
+    .ok ((0 : Int64), false)
+  else
+    let (neg, start) : Bool × Nat :=
+      if h : 1 < s.size then
+        if s[0] == (45 : UInt8) then (true, 1)
+        else if s[0] == (43 : UInt8) then (false, 1)
+        else (false, 0)
+      else (false, 0)
+    .ok (odinParseIntLoop s b neg start 0 0 (s.size - start))
+
+def odinDatetimeIsLeapYear (y : Int) : Bool :=
+  (y.tmod 4 == 0) && ((y.tmod 100 != 0) || (y.tmod 400 == 0))
+
+def odinDatetimeMonthDays (m : Int) : Int :=
+  if m == 1 then 31
+  else if m == 2 then 28
+  else if m == 3 then 31
+  else if m == 4 then 30
+  else if m == 5 then 31
+  else if m == 6 then 30
+  else if m == 7 then 31
+  else if m == 8 then 31
+  else if m == 9 then 30
+  else if m == 10 then 31
+  else if m == 11 then 30
+  else if m == 12 then 31
+  else -1
+
+def odinDatetimeComponentsToOrdinal (year month day : Int64) : Result (Int64 × Int64) :=
+  let y := year.toInt
+  let m := month.toInt
+  let d := day.toInt
+  if y < -25252734927766552 || y > 25252734927766552 then
+    .ok ((0 : Int64), (1 : Int64))
+  else if m < 1 || m > 12 then
+    .ok ((0 : Int64), (2 : Int64))
+  else
+    let dim := if m == 2 && odinDatetimeIsLeapYear y then 29 else odinDatetimeMonthDays m
+    if d < 1 || d > dim then
+      .ok ((0 : Int64), (3 : Int64))
+    else
+      let y1 := y - 1
+      let corr : Int :=
+        if m <= 2 then 0
+        else if odinDatetimeIsLeapYear y then -1
+        else -2
+      let ord : Int :=
+        365 * y1
+        + Int.fdiv y1 4
+        - Int.fdiv y1 100
+        + Int.fdiv y1 400
+        + Int.fdiv (367 * m - 362) 12
+        + corr
+        + d
+      .ok (Int64.ofInt ord, (0 : Int64))
+
+def u32ToI32 (x : UInt32) : Int32 := x.toInt32
+def i32ToU32 (x : Int32) : UInt32 := x.toUInt32
+
+def sliceLoadU16LE (s : Array UInt8) (off : Int64) : Result UInt16 :=
+  if off.toInt < 0 then .ub "slice index negative"
+  else
+    let n := off.toInt.toNat
+    if h : n + 2 ≤ s.size then
+      let b0 := s[n]'(by omega)
+      let b1 := s[n + 1]'(by omega)
+      .ok (UInt16.ofNat (b0.toNat + b1.toNat * 256))
+    else .ub "slice index out of bounds"
+
+def natClzAux (val : Nat) : Nat → Nat → Nat
+  | 0, acc => acc
+  | k + 1, acc =>
+    if (val >>> k) % 2 == 1 then acc
+    else natClzAux val k (acc + 1)
+
+def u8Clz (x : UInt8) : UInt8 :=
+  UInt8.ofNat (natClzAux x.toNat 8 0)
+
+def u32Clz (x : UInt32) : UInt32 :=
+  UInt32.ofNat (natClzAux x.toNat 32 0)
+
+def u64Clz (x : UInt64) : UInt64 :=
+  UInt64.ofNat (natClzAux x.toNat 64 0)
+
+def u32Log2 (x : UInt32) : UInt32 :=
+  (31 : UInt32) - u32Clz x
+
+def i16ToU16 (x : Int16) : UInt16 := x.toUInt16
+def i16ToI64 (x : Int16) : Int64 := x.toInt64
+def i64ToI16 (x : Int64) : Int16 := x.toInt16
+
 end LeadinTrusted

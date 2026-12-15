@@ -1149,4 +1149,18 @@ def allocConstByteArr (h : SepHeap) (id : AllocId) (vals : Array UInt8) : Result
   | some _ => .ub "allocation id already live"
   | none => .ok (fun k => if k = id then some vals else h k)
 
+def readSliceI64LE (h : SepHeap) (p : Ptr) (n : Int64) (idx : Int64) : Result Int64 := do
+  if idx.toInt < 0 || idx.toInt ≥ n.toInt then .ub "heap slice index out of bounds (i64)"
+  else if idx.toInt * 8 > i64MaxInt then .ub "heap slice byte offset overflow (i64)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
+    readI64LE h q
+
+def writeSliceI64LE (h : SepHeap) (p : Ptr) (n : Int64) (idx : Int64) (v : Int64) : Result SepHeap := do
+  if idx.toInt < 0 || idx.toInt ≥ n.toInt then .ub "heap slice index out of bounds (i64)"
+  else if idx.toInt * 8 > i64MaxInt then .ub "heap slice byte offset overflow (i64)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
+    writeI64LE h q v
+
 end LeadinTrusted

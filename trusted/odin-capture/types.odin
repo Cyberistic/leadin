@@ -47,8 +47,10 @@ Type_Kind :: enum {
 	U32,
 	I64,
 	U64,
+	I128,
 	F64,
 	STRING,
+	STRING_BUILDER,
 	ENUM,
 	STRUCT,
 	ARRAY,
@@ -58,6 +60,8 @@ Type_Kind :: enum {
 	HEAP_ARR_PTR,
 	HEAP_STRUCT_PTR,
 	HEAP_BYTE_SLICE,
+	HEAP_SCALAR_PTR,
+	HEAP_I64_SLICE,
 	SEP_HEAP,
 	TUPLE,
 }
@@ -173,9 +177,12 @@ Proc_Info :: struct {
 	ro_struct_ptrs:     map[Sym_Key]string,
 	uses_f64:           bool,
 	lit:                ^ast.Proc_Lit,
-	body_lean:          string,
-	ir_lean:            string,
-	inline_spec_defs:   [dynamic]string,
+	body_lean:             string,
+	ir_lean:               string,
+	inline_spec_defs:      [dynamic]string,
+	local_procs:           map[string]^ast.Proc_Lit,
+	inlining_procs:        map[string]bool,
+	local_inline_ret_expr: string,
 }
 
 Parsed_Source :: struct {

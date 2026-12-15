@@ -25,8 +25,9 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .U32:     return "U32"
 	case .I64:     return "I64"
 	case .U64:     return "U64"
+	case .I128:    return "I128"
 	case .F64:     return "OdinFloat64"
-	case .STRING:  return "OdinString"
+	case .STRING, .STRING_BUILDER: return "OdinString"
 	case .ENUM:    return t.name
 	case .STRUCT:  return t.name
 	case .ARRAY:
@@ -55,6 +56,8 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 		}
 		return t.name
 	case .HEAP_BYTE_SLICE: return "(Ptr × I64)"
+	case .HEAP_SCALAR_PTR: return "Ptr"
+	case .HEAP_I64_SLICE:  return "(Ptr × I64)"
 	case .SEP_HEAP:     return "SepHeap"
 	case .TUPLE:
 		if len(t.elems) == 0 { return "Unit" }
@@ -80,8 +83,9 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 	case .U32:     return "(0 : U32)"
 	case .I64:     return "(0 : I64)"
 	case .U64:     return "(0 : U64)"
+	case .I128:    return "(0 : I128)"
 	case .F64:     return "(0.0 : OdinFloat64)"
-	case .STRING:  return "(#[] : OdinString)"
+	case .STRING, .STRING_BUILDER: return "(#[] : OdinString)"
 	case .ENUM:    return fmt.tprintf("(Inhabited.default : %s)", t.name)
 	case .STRUCT:  return fmt.tprintf("(%s : %s)", "{}", t.name)
 	case .ARRAY:
@@ -104,6 +108,8 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		}
 		return fmt.tprintf("(Inhabited.default : %s)", t.name)
 	case .HEAP_BYTE_SLICE: return "((Inhabited.default : Ptr), (0 : I64))"
+	case .HEAP_SCALAR_PTR: return "(Inhabited.default : Ptr)"
+	case .HEAP_I64_SLICE:  return "((Inhabited.default : Ptr), (0 : I64))"
 	case .SEP_HEAP:     return "(Inhabited.default : SepHeap)"
 	case .TUPLE:
 		parts := make([]string, len(t.elems))

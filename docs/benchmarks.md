@@ -221,3 +221,42 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Scaling takeaway:** Despite expanding the dual-kernel corpus by **+4 targets (`35 -> 39`), +94 audited theorems (`285 -> 379`, +33.0%), and +4,022 union declarations (`10,356 -> 14,378`, +38.8%)** — including full 255-bit Ed25519 twisted Edwards arithmetic, streaming Poly1305 MAC, full ChaCha20-Poly1305 / XChaCha20-Poly1305 AEAD, and ECMA-262 float/UTF-16 proofs — end-to-end `verify-all --jobs=12` finishes **faster** than Stage 17 (`17,752.8 ms` vs. `18,889.1 ms` median; `odin_kernel` `11,807 ms` vs. `12,738 ms`) while cutting peak RSS by **20.5%** (`2,257.6 MiB` vs. `2,838.2 MiB`).
 
+---
+
+## Stage 19: Unmodified TinyQuery Deep Verification (`uop`, `temporal`, `s3/sigv4`, `schema`, Parquet `DELTA_BINARY_PACKED` & `Zstd` + 11 Machine-Checked Bug Counterexamples) (46 Receipts, 487 Theorems, 18,751 Decls)
+
+Stage 19 integrates four independently verified tracks targeting unmodified production TinyQuery Odin modules across the full dual-kernel pipeline (`0 sorry`, `0 custom axioms`, `0 native_decide`, standard Lean axioms `{propext, Classical.choice, Quot.sound}` only, **0-byte unintended drift** across all 46 `*Captured.lean` files, `36/36` `odin-kernel --self-test`, `36/36` adversarial negative tests, and `545/545` `tc39/test262` differential assertions):
+
+- **Track 1 — TinyQuery Parquet Zstd (`stage19_zstd_receipt.json`, `TinyQueryVerified.Stage19ZstdProof`, 27 theorems, 13 procs):** Unmodified `runtime/parquet/zstd.odin` + `parquet.odin` (`highest_bit_u32`, `zstd_u16le`, `load_u64_le`, `fwd_peek`, `rev_refill`, `rev_read_fast`, `rev_read`, `rev_init`, `fse_build_rle`, `fse_build`, `fse_read_table`, `huff_build`, `huff_read_table`; `odin-kernel`: `4,941` decls / `3,088` theorems). Universally proves both `#no_bounds_check` sites safe (`zstd.odin:155` `rev_refill`, `zstd.odin:332` zero-fuel Kraft `↔` soundness/completeness for `huff_build`) and proves **3 real bugs in unmodified `zstd.odin:196,213`** where `fse_build` accepts `log ∈ {1, 3}` with even `step ∈ {4, 8}`, trapping `pos = 0` while passing `pos != 0` (`fse_build_log1_stale_corruption_bug`, `fse_build_log1_shift_ub_bug`, `fse_build_log3_shift_ub_bug`).
+- **Track 2 — TinyQuery Parquet `DELTA_BINARY_PACKED` (`stage19_delta_receipt.json`, `TinyQueryVerified.Stage19DeltaProof`, 18 theorems, 7 procs):** Unmodified `runtime/parquet/encodings.odin` + `parquet.odin` under `--profile=sep-heap` (`uvarint`, `read_uvarint_at`, `read_zigzag_at`, `load_u64_le`, `load_u64_padded`, `read_bits_u64`, `decode_delta_binary_packed_raw`; 3 `#no_bounds_check` sites `encodings.odin:36,81,85`; `odin-kernel`: `4,928` decls / `3,108` theorems). Proves full `i64`/`i32` encode/decode round-trip, heap framing, `is_i32` wraparound, and **4 real bugs in unmodified `encodings.odin`**:
+  1. `decode_delta_bug_neg_block_size_subslice_ub` (`encodings.odin:52-56,77`: `block_size_u = 2^64-8` → `mini_bytes = -1` → `.ub "slice low > high"`),
+  2. `decode_delta_bug_neg_block_size_wrap_bypass` (`encodings.odin:52-56,81-94`: `block_size_u = 0xC000000000000000` → `emitted` wraps mod `2^64`, returning `true` with stale untouched `out[1]`),
+  3. `decode_delta_bug_mul_overflow_oob_read` (`encodings.odin:40,75-85`: `block_size = 0x7bdef7bdef7bdef8`, `bw = 62` → `vals_per_mini * 62 ≡ +16`, bypassing check → `#no_bounds_check` `mini[15]` OOB read),
+  4. `decode_delta_bug_mul_overflow_silent_corrupt` (`encodings.odin:75-94`: `block_size = 2^61`, `bw = 64` → `2^61 * 64 ≡ 0`, silently fabricating `[42, 52, 62]` from 0 payload bytes).
+- **Track 3 — TinyQuery `uop/{dpccp,fingerprint,canonical}` (35 theorems, 7 procs across 3 receipts):**
+  - `stage19_dpccp_receipt.json` (`Stage19DpccpProof`, 11 theorems, `3,111` decls / `1,637` theorems): `uop/dpccp.odin:dpccp_neighbors` exact neighbor bitmask, UB-freedom, disjointness, monotonicity/antimonotonicity, union/empty/singleton/full-exclusion, and nil trap.
+  - `stage19_fingerprint_receipt.json` (`Stage19FingerprintProof`, 13 theorems, `2,389` decls / `1,131` theorems): `uop/fingerprint.odin:{hash_str,hash_u64}` + `core:hash/hash.odin:fnv64a` streaming/append composition, step injectivity, delimiter separation, lo/hi split, and golden vectors.
+  - `stage19_canonical_receipt.json` (`Stage19CanonicalProof`, 11 theorems, `2,853` decls / `1,482` theorems): `uop/canonical.odin:{decimal_rescale,trim_decimal,less_side}` + `uop/ops.odin` idempotence, golden vectors, and **3 real bugs in unmodified `canonical.odin:49-51`** (`decimal_rescale_negative_bound_bypass_bug`, `decimal_rescale_negative_signed_overflow_bug` flipping `-340282366920938463463374607431 * 10^9` to `+768211456`, and `decimal_rescale_scale_diff_overflow_bug` wrapping `2^62 - (-2^62)` to 0 iterations).
+- **Track 4 — TinyQuery `runtime/temporal/temporal.odin` (100%) & `runtime/s3/sigv4.odin` + `schema/schema.odin` (28 theorems, 10 procs across 2 receipts):**
+  - `stage19_temporal_receipt.json` (`Stage19TemporalProof`, 13 theorems, `3,242` decls / `1,881` theorems): all 6/6 procedures in `temporal.odin` (`is_digit`, `is_digits`, `is_date`, `is_time`, `is_zero_offset`, `normalize_timestamp`), proving exact normalization, canonical shape, non-matching preservation, and idempotence.
+  - `stage19_sigv4_receipt.json` (`Stage19Sigv4Proof`, 15 theorems, `3,737` decls / `2,298` theorems): `sigv4.odin:{parse_amz_unix,trim_header_val,find_hdr}` + `schema.odin:days_from_civil`, proving Howard Hinnant Gregorian civil-days equivalence, header normalization idempotence/size bound, and **the invalid-calendar bug (`schema_days_from_civil_invalid_date_bug`, `parse_amz_unix_invalid_calendar_bug`)** where `sigv4.odin:200-207` + `schema.odin:205-208` discard the error from `datetime.components_to_ordinal`, silently mapping invalid dates (`19000229T000000Z`, `20230229T000000Z`, `20240431T000000Z`) to `(-62135683200, true)` (`0000-12-31`), plus leap-second collision `19700101T235960Z -> (86400, true)`.
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run process-group RSS cap + wall-clock watchdog, 3 interleaved A/B noise-floor rounds on two identical copies of `./build/leadin` first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-15T23:13:09Z–2026-12-15T23:16:19Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `2,618–3,138 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `11.25–13.34` (gate refuses `> 24.0`) |
+| Watchdog caps | Process-group RSS cap `8,192 MiB`; wall timeout `60 s` (`audit`), `600 s` (`verify-all`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit` copies) | med A `254.0 ms` (`774.6, 254.0, 248.1`, round 1 cold codesign cache) vs. med B `250.6 ms` (`681.8, 250.6, 240.0`), `Δ = +3.4 ms`, peak RSS `22.9 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (148 files preflighted + 46 receipts SHA-256; internal audit `101–119 ms`, unified `tcb_sha256=24004da5de52`) | 213.1 | **231.0** | 239.3 | 23.7 | `239.3, 213.1, 231.0` |
+| `./build/leadin verify-all --jobs=12` (46 receipts, 487 theorems, 18,751 union decls; median round: `build=450 ms`, `audit_export=19,999 ms`, `odin_kernel=39,462 ms`, internal `total=60,289 ms`) | 59,570.0 | **60,481.4** | 66,759.3 | 1,295.4 | `66759.3, 60481.4, 59570.0` |
+
+- **Scaling & load note:** Adding **+7 TinyQuery targets (`39 -> 46`), +108 audited theorems (`379 -> 487`, +28.5%), and +4,373 union declarations (`14,378 -> 18,751`, +30.4%)** — including heavy `SepHeap` Parquet `DELTA_BINARY_PACKED` (`4,928` decls) and Zstd/Huffman/FSE (`4,941` decls) proof terms — runs end-to-end dual-kernel `verify-all --jobs=12` in **`60.48 s` median** under elevated box load (`load1 = 11.25–13.34`, `avail = 2.6–3.1 GB`), while keeping peak process-group RSS at just **`1,295.4 MiB`** (well below the `8,192 MiB` cap).
+
