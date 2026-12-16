@@ -279,21 +279,46 @@ private theorem read_bytes_some_fail {r : CReader} {n : I64}
       rcases hfail with h | h
       · omega
       · exact h
-    have hbound2 : n.toInt ≤ (2 ^ 63 - 1) - r.pos.toInt := by
-      have h := hbound
-      unfold i64MaxInt at h
-      omega
-    have hsum : (r.pos + n).toInt = r.pos.toInt + n.toInt :=
-      i64_add_toInt_of_range (by omega) (by omega)
-    have hgtB : (r.pos + n > Int64.ofInt (r.data.size : Int)) = true := by
-      simp [gt_iff_lt, Int64.lt_iff_toInt_lt, hlen, hsum, hgt]
-    simp only [hnI, if_neg hnI, hgtB, result_bind_ok, result_pure, ↓reduceIte]
-    rw [cfail_some_eq]
-    by_cases herr : r.err = Error.None
-    · simp only [herr, if_pos herr, result_bind_ok]
-      exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl, fun h => (h rfl).elim⟩
-    · simp only [herr, if_neg herr, result_bind_ok]
-      exact ⟨_, rfl, rfl, rfl, rfl, fun h => False.elim h, fun _ => rfl⟩
+    by_cases hposlt : r.pos < (0 : I64)
+    · simp only [hnI, hposlt, decide_true, result_bind_ok, result_pure, ↓reduceIte]
+      rw [cfail_some_eq]
+      by_cases herr : r.err = Error.None
+      · simp only [herr, result_bind_ok, ↓reduceIte]
+        exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl, fun h => (h rfl).elim⟩
+      · simp only [herr, result_bind_ok, ↓reduceIte]
+        exact ⟨_, rfl, rfl, rfl, rfl, fun h => False.elim h, fun _ => rfl⟩
+    · have hpos0 : 0 ≤ r.pos.toInt := by
+        have h0 : ((0 : I64).toInt : Int) = 0 := rfl
+        rw [Int64.lt_iff_toInt_lt, h0] at hposlt
+        omega
+      by_cases hposgt : r.pos > Int64.ofInt (r.data.size : Int)
+      · simp only [hnI, hposlt, hposgt, decide_false, decide_true, Bool.false_eq_true,
+          result_bind_ok, result_pure, ↓reduceIte]
+        rw [cfail_some_eq]
+        by_cases herr : r.err = Error.None
+        · simp only [herr, result_bind_ok, ↓reduceIte]
+          exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl, fun h => (h rfl).elim⟩
+        · simp only [herr, result_bind_ok, ↓reduceIte]
+          exact ⟨_, rfl, rfl, rfl, rfl, fun h => False.elim h, fun _ => rfl⟩
+      · have hposle : r.pos.toInt ≤ (r.data.size : Int) := by
+          rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hlen] at hposgt
+          omega
+        have hsub : (Int64.ofInt (r.data.size : Int) - r.pos).toInt =
+            (r.data.size : Int) - r.pos.toInt := by
+          have h := Int64.toInt_sub (Int64.ofInt (r.data.size : Int)) r.pos
+          rw [hlen] at h
+          rw [h, Int.bmod_eq_of_le (by omega) (by omega)]
+        have hngt : n > Int64.ofInt (r.data.size : Int) - r.pos := by
+          rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hsub]
+          omega
+        simp only [hnI, hposlt, hposgt, hngt, decide_false, decide_true, Bool.false_eq_true,
+          result_bind_ok, result_pure, ↓reduceIte]
+        rw [cfail_some_eq]
+        by_cases herr : r.err = Error.None
+        · simp only [herr, result_bind_ok, ↓reduceIte]
+          exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl, fun h => (h rfl).elim⟩
+        · simp only [herr, result_bind_ok, ↓reduceIte]
+          exact ⟨_, rfl, rfl, rfl, rfl, fun h => False.elim h, fun _ => rfl⟩
 
 private theorem read_bytes_some_ok {r : CReader} {n : I64}
     (hsize : (r.data.size : Int) ≤ i64MaxInt) (hpos0 : 0 ≤ r.pos.toInt)
@@ -309,22 +334,32 @@ private theorem read_bytes_some_ok {r : CReader} {n : I64}
     Int64.toInt_ofInt_of_le (by omega) hsize2
   have hsum : (r.pos + n).toInt = r.pos.toInt + n.toInt :=
     i64_add_toInt_of_range (by omega) (by omega)
+  have hsub : (Int64.ofInt (r.data.size : Int) - r.pos).toInt =
+      (r.data.size : Int) - r.pos.toInt := by
+    have h := Int64.toInt_sub (Int64.ofInt (r.data.size : Int)) r.pos
+    rw [hlen] at h
+    rw [h, Int.bmod_eq_of_le (by omega) (by omega)]
   have hnI : ¬ (n < (0 : I64)) := by
     have h0int : ((0 : I64).toInt : Int) = 0 := rfl
     rw [Int64.lt_iff_toInt_lt]
     omega
-  have hnotgt : ¬ (r.pos + n > Int64.ofInt (r.data.size : Int)) := by
-    rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hlen, hsum]
+  have hposNotNeg : ¬ (r.pos < (0 : I64)) := by
+    have h0int : ((0 : I64).toInt : Int) = 0 := rfl
+    rw [Int64.lt_iff_toInt_lt]
     omega
-  have hnotgtB : decide (r.pos + n > Int64.ofInt (r.data.size : Int)) = false :=
-    decide_eq_false_iff_not.mpr hnotgt
+  have hposNotGt : ¬ (r.pos > Int64.ofInt (r.data.size : Int)) := by
+    rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hlen]
+    omega
+  have hnotgt : ¬ (n > Int64.ofInt (r.data.size : Int) - r.pos) := by
+    rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hsub]
+    omega
   have hcastsum : (((r.pos + n).toInt.toNat : Int)) = r.pos.toInt + n.toInt := by
     rw [hsum]
     exact Int.toNat_of_nonneg (by omega)
   have hhi : (r.pos + n).toInt.toNat ≤ r.data.size := by omega
   unfold read_bytes
-  simp only [derefMut_some, result_bind_ok, sliceLen_eq hsize, result_pure]
-  simp only [hnI, if_neg hnI, hnotgtB, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+  simp only [derefMut_some, result_bind_ok, sliceLen_eq hsize, result_pure,
+    hnI, hposNotNeg, hposNotGt, hnotgt, decide_false, Bool.false_eq_true, ↓reduceIte]
   rw [sliceSub_eq hpos0 (by rw [hsum]; omega) hhi]
   simp only [result_bind_ok, result_pure]
 
@@ -507,29 +542,37 @@ private def varintBody : (U64 × Option CReader × I64) →
     let mut b : U8 := __mcall_20.1
     if (((← derefMut (r))).err != Error.None) then do
       return LoopStep.ret (((0 : U64), r))
-    let __asgn_22 : U64 :=
-      (← u64Shl ((u8ToU64 ((b &&& (127 : U8))))) ((i64ToU64 (shift))))
-    let __upd_23 : U64 := (out ||| __asgn_22)
-    out := __upd_23
-    if (b < (128 : U8)) then do
-      return LoopStep.ret ((out, r))
-    if ((shift + (7 : I64)) > (63 : I64)) then do
-      let __mupd_24 := (← cfail (r) (Error.Corrupt_Metadata)
+    if ((shift == (63 : I64)) && (b > (1 : U8))) then do
+      let __mupd_22 := (← cfail (r) (Error.Corrupt_Metadata)
         ((#[(116 : U8), (104 : U8), (114 : U8), (105 : U8), (102 : U8), (116 : U8),
           (32 : U8), (118 : U8), (97 : U8), (114 : U8), (105 : U8), (110 : U8),
           (116 : U8), (32 : U8), (111 : U8), (118 : U8), (101 : U8), (114 : U8),
           (102 : U8), (108 : U8), (111 : U8), (119 : U8)] : OdinString)))
-      r := __mupd_24
+      r := __mupd_22
       return LoopStep.ret (((0 : U64), r))
-    let __asgn_25 : I64 := (7 : I64)
-    let __upd_26 : I64 := (shift + __asgn_25)
-    shift := __upd_26
+    let __asgn_23 : U64 :=
+      (← u64Shl ((u8ToU64 ((b &&& (127 : U8))))) ((i64ToU64 (shift))))
+    let __upd_24 : U64 := (out ||| __asgn_23)
+    out := __upd_24
+    if (b < (128 : U8)) then do
+      return LoopStep.ret ((out, r))
+    if ((shift + (7 : I64)) > (63 : I64)) then do
+      let __mupd_25 := (← cfail (r) (Error.Corrupt_Metadata)
+        ((#[(116 : U8), (104 : U8), (114 : U8), (105 : U8), (102 : U8), (116 : U8),
+          (32 : U8), (118 : U8), (97 : U8), (114 : U8), (105 : U8), (110 : U8),
+          (116 : U8), (32 : U8), (111 : U8), (118 : U8), (101 : U8), (114 : U8),
+          (102 : U8), (108 : U8), (111 : U8), (119 : U8)] : OdinString)))
+      r := __mupd_25
+      return LoopStep.ret (((0 : U64), r))
+    let __asgn_26 : I64 := (7 : I64)
+    let __upd_27 : I64 := (shift + __asgn_26)
+    shift := __upd_27
     return LoopStep.cont (out, r, shift)
 
 private theorem read_varint_eq_while (fuel : Nat) (r : CReader) :
     read_varint fuel (some r) = (do
       match ← whileLoop fuel varintCond varintBody ((0 : U64), some r, (0 : I64)) with
-      | .ret __lret_27 => return __lret_27
+      | .ret __lret_28 => return __lret_28
       | .done _ => Result.ub "unreachable end of procedure") := rfl
 
 private theorem while_varint_safe :
@@ -586,71 +629,92 @@ private theorem while_varint_safe :
         · exact heq
         · exact absurd heq herr1
       have hbeq : (cur1.err != Error.None) = false := by simp [herr1eq]
-      by_cases hb : b < (128 : U8)
-      · -- Final byte: return the accumulated value.
-        have hbody : varintBody (out, some cur, shift) =
-            Result.ok (LoopStep.ret
-              ((out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift)),
-                some cur1)) := by
+      by_cases h10 : ((shift == (63 : I64)) && (b > (1 : U8))) = true
+      · -- 10th byte overflow (`shift == 63 && b > 1`): cfail and return 0.
+        have hbody : ∃ r2, varintBody (out, some cur, shift) =
+            Result.ok (LoopStep.ret ((0 : U64), some r2)) ∧
+            r2.pos = cur1.pos ∧ r2.data = cur1.data ∧ r2.depth = cur1.depth ∧
+            (cur1.err = Error.None → r2.err = Error.Corrupt_Metadata) := by
           unfold varintBody
           simp only [hrb, result_bind_ok, derefMut_some, hbeq, Bool.false_eq_true,
-            ↓reduceIte, hshl, hb, if_pos hb, result_pure]
-        refine ⟨out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift), cur1, ?_,
-          hv1, hdata1, hmono.1, by omega, fun hne => absurd herr1eq hne⟩
+            h10, ↓reduceIte]
+          rw [cfail_some_eq]
+          simp only [herr1eq, ↓reduceIte, result_bind_ok, result_pure]
+          exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+        obtain ⟨r2, hbody2, hpos2, hdata2, hdep2, _⟩ := hbody
+        have hpos2Int : r2.pos.toInt = cur1.pos.toInt := congrArg Int64.toInt hpos2
+        refine ⟨0, r2, ?_,
+          validReader_congr hv1 hdata2 hpos2 hdep2, hdata2.trans hdata1,
+          by omega, by omega, fun _ => rfl⟩
         simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
-          Bool.false_eq_true, ↓reduceIte, hbody]
-      · by_cases hk9 : k = 9
-        · -- Shift would overflow: cfail and return 0.
-          have h7int : ((7 : I64).toInt : Int) = 7 := rfl
-          have h63int : ((63 : I64).toInt : Int) = 63 := rfl
-          have hadd7 : (shift + (7 : I64)).toInt = shift.toInt + 7 := by
-            have h := i64_add_toInt_of_range (a := shift) (b := (7 : I64))
-              (by omega) (by omega)
-            simpa using h
-          have hgtI : shift + (7 : I64) > (63 : I64) := by
-            rw [gt_iff_lt, Int64.lt_iff_toInt_lt, h63int, hadd7]
-            omega
-          have hbody : ∃ r2, varintBody (out, some cur, shift) =
-              Result.ok (LoopStep.ret ((0 : U64), some r2)) ∧
-              r2.pos = cur1.pos ∧ r2.data = cur1.data ∧ r2.depth = cur1.depth ∧
-              (cur1.err = Error.None → r2.err = Error.Corrupt_Metadata) := by
-            unfold varintBody
-            simp only [hrb, result_bind_ok, derefMut_some, hbeq, ↓reduceIte, hshl,
-              hb, if_neg hb, if_pos hgtI]
-            rw [cfail_some_eq]
-            simp only [herr1eq, if_pos herr1eq, result_bind_ok, result_pure]
-            exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl⟩
-          obtain ⟨r2, hbody2, hpos2, hdata2, hdep2, herr2⟩ := hbody
-          have hpos2Int : r2.pos.toInt = cur1.pos.toInt := congrArg Int64.toInt hpos2
-          refine ⟨0, r2, ?_,
-            validReader_congr hv1 hdata2 hpos2 hdep2, hdata2.trans hdata1,
-            by omega, by omega, fun _ => rfl⟩
-          simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
-            Bool.false_eq_true, ↓reduceIte, hbody2]
-        · -- Continue: shift increases by 7, recurse with one less fuel.
-          have hk8 : k ≤ 8 := by omega
-          have h7int : ((7 : I64).toInt : Int) = 7 := rfl
-          have h63int : ((63 : I64).toInt : Int) = 63 := rfl
-          have hadd7 : (shift + (7 : I64)).toInt = shift.toInt + 7 := by
-            have h := i64_add_toInt_of_range (a := shift) (b := (7 : I64))
-              (by omega) (by omega)
-            simpa using h
-          have hleI : ¬ (shift + (7 : I64) > (63 : I64)) := by
-            rw [gt_iff_lt, Int64.lt_iff_toInt_lt, h63int, hadd7]
-            omega
+          Bool.false_eq_true, ↓reduceIte, hbody2]
+      · have h10f : ((shift == (63 : I64)) && (b > (1 : U8))) = false :=
+          Bool.eq_false_iff.mpr h10
+        by_cases hb : b < (128 : U8)
+        · -- Final byte: return the accumulated value.
           have hbody : varintBody (out, some cur, shift) =
-              Result.ok (LoopStep.cont
+              Result.ok (LoopStep.ret
                 ((out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift)),
-                  some cur1, shift + (7 : I64))) := by
+                  some cur1)) := by
             unfold varintBody
-            simp only [hrb, result_bind_ok, derefMut_some, hbeq, Bool.false_eq_true,
-              ↓reduceIte, hshl, hb, if_neg hb, if_neg hleI, result_pure]
-          obtain ⟨v, r', hwhile, hvalid, hdata, hmono1, hbound1, herrv⟩ :=
-            ih (out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift)) cur1
-              (shift + (7 : I64)) (k + 1) (by omega) (by omega) (by omega) hv1
-          refine ⟨v, r', ?_, hvalid, hdata.trans hdata1, by omega, by omega, herrv⟩
+            simp only [hrb, result_bind_ok, derefMut_some, hbeq, h10f, Bool.false_eq_true,
+              ↓reduceIte, hshl, hb, result_pure]
+          refine ⟨out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift), cur1, ?_,
+            hv1, hdata1, hmono.1, by omega, fun hne => absurd herr1eq hne⟩
           simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
-            Bool.false_eq_true, ↓reduceIte, hbody, hwhile]
+            Bool.false_eq_true, ↓reduceIte, hbody]
+        · by_cases hk9 : k = 9
+          · -- Shift would overflow: cfail and return 0.
+            have h7int : ((7 : I64).toInt : Int) = 7 := rfl
+            have h63int : ((63 : I64).toInt : Int) = 63 := rfl
+            have hadd7 : (shift + (7 : I64)).toInt = shift.toInt + 7 := by
+              have h := i64_add_toInt_of_range (a := shift) (b := (7 : I64))
+                (by omega) (by omega)
+              simpa using h
+            have hgtI : shift + (7 : I64) > (63 : I64) := by
+              rw [gt_iff_lt, Int64.lt_iff_toInt_lt, h63int, hadd7]
+              omega
+            have hbody : ∃ r2, varintBody (out, some cur, shift) =
+                Result.ok (LoopStep.ret ((0 : U64), some r2)) ∧
+                r2.pos = cur1.pos ∧ r2.data = cur1.data ∧ r2.depth = cur1.depth ∧
+                (cur1.err = Error.None → r2.err = Error.Corrupt_Metadata) := by
+              unfold varintBody
+              simp only [hrb, result_bind_ok, derefMut_some, hbeq, h10f, Bool.false_eq_true,
+                ↓reduceIte, hshl, hb, hgtI]
+              rw [cfail_some_eq]
+              simp only [herr1eq, ↓reduceIte, result_bind_ok, result_pure]
+              exact ⟨_, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+            obtain ⟨r2, hbody2, hpos2, hdata2, hdep2, herr2⟩ := hbody
+            have hpos2Int : r2.pos.toInt = cur1.pos.toInt := congrArg Int64.toInt hpos2
+            refine ⟨0, r2, ?_,
+              validReader_congr hv1 hdata2 hpos2 hdep2, hdata2.trans hdata1,
+              by omega, by omega, fun _ => rfl⟩
+            simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
+              Bool.false_eq_true, ↓reduceIte, hbody2]
+          · -- Continue: shift increases by 7, recurse with one less fuel.
+            have hk8 : k ≤ 8 := by omega
+            have h7int : ((7 : I64).toInt : Int) = 7 := rfl
+            have h63int : ((63 : I64).toInt : Int) = 63 := rfl
+            have hadd7 : (shift + (7 : I64)).toInt = shift.toInt + 7 := by
+              have h := i64_add_toInt_of_range (a := shift) (b := (7 : I64))
+                (by omega) (by omega)
+              simpa using h
+            have hleI : ¬ (shift + (7 : I64) > (63 : I64)) := by
+              rw [gt_iff_lt, Int64.lt_iff_toInt_lt, h63int, hadd7]
+              omega
+            have hbody : varintBody (out, some cur, shift) =
+                Result.ok (LoopStep.cont
+                  ((out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift)),
+                    some cur1, shift + (7 : I64))) := by
+              unfold varintBody
+              simp only [hrb, result_bind_ok, derefMut_some, hbeq, h10f, Bool.false_eq_true,
+                ↓reduceIte, hshl, hb, hleI, result_pure]
+            obtain ⟨v, r', hwhile, hvalid, hdata, hmono1, hbound1, herrv⟩ :=
+              ih (out ||| (u8ToU64 (b &&& (127 : U8)) <<< i64ToU64 shift)) cur1
+                (shift + (7 : I64)) (k + 1) (by omega) (by omega) (by omega) hv1
+            refine ⟨v, r', ?_, hvalid, hdata.trans hdata1, by omega, by omega, herrv⟩
+            simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
+              Bool.false_eq_true, ↓reduceIte, hbody, hwhile]
 
 theorem read_varint_no_ub_and_safe :
     ∀ r, validReader r → ∀ fuel, 11 ≤ fuel →

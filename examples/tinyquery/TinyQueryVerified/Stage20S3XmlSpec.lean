@@ -42,6 +42,23 @@ def findByteAux (s : OdinString) (needle : U8) (i : Nat) : Nat → Option Nat
 def findByte (s : OdinString) (needle : U8) : Option Nat :=
   findByteAux s needle 0 s.size
 
+def isValidXmlCodepoint (code : U64) : Bool :=
+  (code > (0 : U64)) && (code <= (1114111 : U64)) &&
+  ((code < (55296 : U64)) || (code > (57343 : U64)))
+
+/-- Predicate characterizing an invalid numeric character reference (`#...`) that violates
+    XML 1.0 §4.1 (leading `'+'`, embedded `'_'`, or invalid Unicode scalar value `0`, surrogate,
+    or `> 0x10FFFF`). -/
+def isInvalidXmlNumericEntity (ent : OdinString) : Prop :=
+  ∃ h1 : 1 < ent.size,
+    ent[0]'(by omega) = (35 : U8) ∧
+    let hex_m := if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false
+    let numStr := if hex_m then ent.extract 2 ent.size else ent.extract 1 ent.size
+    let base := if hex_m then 16 else 10
+    (∃ hns : 0 < numStr.size, numStr[0]'hns = (43 : U8)) ∨
+    (∃ j, ∃ hj : j < numStr.size, numStr[j]'hj = (95 : U8)) ∨
+    isValidXmlCodepoint (odinParseU64Loop numStr base 0 0 0 numStr.size).1 = false
+
 def decodeXmlEntity (ent : OdinString) : Option OdinString :=
   if ent == #[97, 109, 112] then some #[38]             -- "amp" -> "&"
   else if ent == #[108, 116] then some #[60]            -- "lt" -> "<"
@@ -56,17 +73,14 @@ def decodeXmlEntity (ent : OdinString) : Option OdinString :=
         else false
       let numStr := if hex_m then ent.extract 2 ent.size else ent.extract 1 ent.size
       let base : Nat := if hex_m then 16 else 10
-      let (code, pok) :=
-        if numStr.size == 0 then ((0 : U64), false)
-        else
-          let start : Nat :=
-            if hs : 1 < numStr.size then
-              if numStr[0] == (43 : U8) then 1 else 0
-            else 0
-          odinParseU64Loop numStr base start 0 0 (numStr.size - start)
-      if pok && code <= (1114111 : U64) then
-        let (rbuf, rlen) := odinUtf8EncodeRune (u64ToI32 code)
-        some (rbuf.toArray.extract 0 rlen.toInt.toNat)
+      if hns : 0 < numStr.size then
+        if numStr[0]'hns != (43 : U8) && (findByte numStr (95 : U8)).isNone then
+          let (code, pok) := odinParseU64Loop numStr base 0 0 0 numStr.size
+          if pok && isValidXmlCodepoint code then
+            let (rbuf, rlen) := odinUtf8EncodeRune (u64ToI32 code)
+            some (rbuf.toArray.extract 0 rlen.toInt.toNat)
+          else none
+        else none
       else none
     else none
   else none
@@ -141,16 +155,18 @@ def vecAmpThenValidOut : OdinString := #[38,102,111,111,38]
 -- "&#x110000;" (above U+10FFFF -> preserved verbatim)
 def vecOutOfRangeCharRef : OdinString := #[38,35,120,49,49,48,48,48,48,59]
 
--- BUG counterexamples in xml_unescape (xml.odin:41-43):
--- 1. XML 1.0 §4.1 forbids '+' and '_' in CharRef, but strconv.parse_u64 accepts them:
-def vecBugPlusDec : OdinString := #[38,35,43,54,53,59]        -- "&#+65;" -> "A"
-def vecBugUnderDec : OdinString := #[38,35,54,95,53,59]       -- "&#6_5;" -> "A"
-def vecBugPlusHex : OdinString := #[38,35,120,43,52,49,59]    -- "&#x+41;" -> "A"
-def vecBugUnderHex : OdinString := #[38,35,120,52,95,49,59]   -- "&#x4_1;" -> "A"
+-- Former Stage 20 BUG vectors in xml_unescape (xml.odin:41-43), now REJECTED (preserved verbatim):
+-- 1. XML 1.0 §4.1 forbids '+' and '_' in CharRef:
+def vecBugPlusDec : OdinString := #[38,35,43,54,53,59]        -- "&#+65;" -> preserved verbatim
+def vecBugUnderDec : OdinString := #[38,35,54,95,53,59]       -- "&#6_5;" -> preserved verbatim
+def vecBugPlusHex : OdinString := #[38,35,120,43,52,49,59]    -- "&#x+41;" -> preserved verbatim
+def vecBugUnderHex : OdinString := #[38,35,120,52,95,49,59]   -- "&#x4_1;" -> preserved verbatim
 def vecLetterA : OdinString := #[65]                          -- "A"
--- 2. UTF-16 surrogate code points (0xD800..0xDFFF) silently mapped to U+FFFD:
-def vecBugSurrogateDec : OdinString := #[38,35,53,53,50,57,54,59] -- "&#55296;"
-def vecBugSurrogateHex : OdinString := #[38,35,120,68,56,48,48,59] -- "&#xD800;"
+-- 2. NUL and UTF-16 surrogate code points (0x0000, 0xD800..0xDFFF) now rejected (preserved verbatim):
+def vecBugNulDec : OdinString := #[38,35,48,59]               -- "&#0;" -> preserved verbatim
+def vecBugNulHex : OdinString := #[38,35,120,48,59]           -- "&#x0;" -> preserved verbatim
+def vecBugSurrogateDec : OdinString := #[38,35,53,53,50,57,54,59] -- "&#55296;" -> preserved verbatim
+def vecBugSurrogateHex : OdinString := #[38,35,120,68,56,48,48,59] -- "&#xD800;" -> preserved verbatim
 def vecUtf8Replacement : OdinString := #[0xEF, 0xBF, 0xBD]    -- U+FFFD
 
 -- strip_etag_quotes golden & non-idempotence bug vectors:

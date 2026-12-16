@@ -46,21 +46,19 @@ def zigzagEncode (x : I64) : U64 :=
 def encodeBinary (payload : Array U8) : Array U8 :=
   encodeVarint (UInt64.ofNat payload.size) ++ payload
 
-/-- Concrete 9-byte attacker-controlled Thrift binary payload encoding `len = 2^63 - 1`.
-    `read_binary` advances `pos` to 9 and calls `read_bytes(r, 2^63 - 1)`, where
-    `r.pos + n` wraps negative in signed `i64` (`thrift.odin:37`), bypassing the bounds
-    check and crashing with `Result.ub "slice low > high"` (`thrift.odin:38`). -/
+/-- Former Stage 20 9-byte attacker-controlled Thrift binary payload encoding `len = 2^63 - 1`.
+    Previously caused signed `r.pos + n` overflow UB in `read_bytes`; now cleanly rejected
+    with `Error.Corrupt_Metadata` and `#[]`. -/
 def overflowBinaryPayload : Array U8 :=
   #[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]
 
-/-- Concrete 10-byte overlong varint encoding `2 * 2^63 = 2^64` (strictly overflows `u64`).
-    Because `thrift.odin:48-50` checks `b < 0x80` before rejecting bits 1..6 at `shift == 63`,
-    `read_varint` silently drops bit 64 and returns `0` with `r.err == .None`. -/
+/-- Former Stage 20 10-byte overlong varint encoding `2 * 2^63 = 2^64` (strictly overflows `u64`).
+    Previously silently truncated to `0` with `Error.None`; now rejected with `Error.Corrupt_Metadata`. -/
 def varint10thByteWrapZero : Array U8 :=
   #[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]
 
-/-- Concrete 10-byte overlong varint encoding `127 * 2^63` (`b = 0x7f` at `shift == 63`):
-    `read_varint` silently truncates bits 64..69 and returns `2^63` with `r.err == .None`. -/
+/-- Former Stage 20 10-byte overlong varint encoding `127 * 2^63` (`b = 0x7f` at `shift == 63`):
+    Previously silently truncated to `2^63` with `Error.None`; now rejected with `Error.Corrupt_Metadata`. -/
 def varint10thByteHighBits : Array U8 :=
   #[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7f]
 

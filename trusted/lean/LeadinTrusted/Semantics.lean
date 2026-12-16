@@ -938,4 +938,106 @@ def odinUtf8EncodeRune (r : Int32) : Vector UInt8 4 × Int64 :=
         (0x80 : UInt8) ||| ((i >>> (6 : UInt32)).toUInt8 &&& mask),
         (0x80 : UInt8) ||| (i.toUInt8 &&& mask)], (4 : Int64))
 
+def odinStringContains (s sub : OdinString) : Result Bool := do
+  let idx ← odinStringIndex s sub
+  pure (idx >= (0 : Int64))
+
+def odinHexDecodeSequence (s : OdinString) : U8 × Bool :=
+  let s' :=
+    if h : 2 ≤ s.size then
+      if s[0] == (48 : UInt8) && (s[1] == (120 : UInt8) || s[1] == (88 : UInt8)) then
+        s.extract 2 s.size
+      else s
+    else s
+  if h2 : s'.size = 2 then
+    let hi := odinDigitVal (s'[0]'(by omega))
+    let lo := odinDigitVal (s'[1]'(by omega))
+    if hi < 16 && lo < 16 then
+      (UInt8.ofNat (hi * 16 + lo), true)
+    else ((0 : U8), false)
+  else ((0 : U8), false)
+
+def odinAsciiToUpper (b : UInt8) : UInt8 :=
+  if b >= (97 : UInt8) && b <= (122 : UInt8) then b - (32 : UInt8) else b
+
+def odinStringToUpper (s : OdinString) : Result OdinString :=
+  if s.any (fun b => b >= (128 : UInt8)) then
+    .ub "strings.to_upper: non-ASCII input unsupported"
+  else
+    .ok (s.map odinAsciiToUpper)
+
+def odinStringJoinLoop (a : OdinSlice OdinString) (sep : OdinString) (i : Nat) (acc : OdinString) : OdinString :=
+  if h : i < a.size then
+    odinStringJoinLoop a sep (i + 1) (acc ++ sep ++ a[i])
+  else
+    acc
+termination_by a.size - i
+
+def odinStringJoin (a : OdinSlice OdinString) (sep : OdinString) : Result OdinString :=
+  if (a.size : Int) > i64MaxInt || (sep.size : Int) > i64MaxInt then
+    .ub "strings.join: slice length overflows i64"
+  else if h : a.size = 0 then
+    .ok #[]
+  else
+    let res := odinStringJoinLoop a sep 1 (a[0]'(by omega))
+    if (res.size : Int) > i64MaxInt then
+      .ub "strings.join: result length overflows i64"
+    else
+      .ok res
+
+def odinStringConcatenate (a : OdinSlice OdinString) : Result OdinString :=
+  odinStringJoin a #[]
+
+-- Stage 21: unsigned 128-bit integer primitive (`u128`), mirroring `I128`.
+
+structure U128 where
+  toBitVec : BitVec 128
+  deriving DecidableEq, Repr, Inhabited
+
+def u128MaxNat : Nat := 2 ^ 128 - 1
+
+namespace U128
+def ofNat (n : Nat) : U128 := ⟨BitVec.ofNat 128 n⟩
+def ofInt (i : Int) : U128 := ⟨BitVec.ofInt 128 i⟩
+def toNat (x : U128) : Nat := x.toBitVec.toNat
+end U128
+
+instance : OfNat U128 n := ⟨U128.ofNat n⟩
+instance : Add U128 := ⟨fun a b => ⟨a.toBitVec + b.toBitVec⟩⟩
+instance : Sub U128 := ⟨fun a b => ⟨a.toBitVec - b.toBitVec⟩⟩
+instance : Mul U128 := ⟨fun a b => ⟨a.toBitVec * b.toBitVec⟩⟩
+instance : AndOp U128 := ⟨fun a b => ⟨a.toBitVec &&& b.toBitVec⟩⟩
+instance : OrOp U128 := ⟨fun a b => ⟨a.toBitVec ||| b.toBitVec⟩⟩
+instance : XorOp U128 := ⟨fun a b => ⟨a.toBitVec ^^^ b.toBitVec⟩⟩
+instance : Complement U128 := ⟨fun a => ⟨~~~a.toBitVec⟩⟩
+instance : LT U128 := ⟨fun a b => a.toBitVec.ult b.toBitVec = true⟩
+instance : LE U128 := ⟨fun a b => a.toBitVec.ule b.toBitVec = true⟩
+instance (a b : U128) : Decidable (a < b) := inferInstanceAs (Decidable (a.toBitVec.ult b.toBitVec = true))
+instance (a b : U128) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.toBitVec.ule b.toBitVec = true))
+
+def u128Div (a b : U128) : Result U128 :=
+  if b == (0 : U128) then .ub "division by zero (u128)"
+  else .ok (U128.ofNat (a.toNat / b.toNat))
+
+def u128Rem (a b : U128) : Result U128 :=
+  if b == (0 : U128) then .ub "remainder by zero (u128)"
+  else .ok (U128.ofNat (a.toNat % b.toNat))
+
+def u128Shl (a b : U128) : Result U128 :=
+  if b.toNat >= 128 then .ub "shift left >= 128 (u128)"
+  else .ok ⟨a.toBitVec <<< b.toNat⟩
+
+def u128Shr (a b : U128) : Result U128 :=
+  if b.toNat >= 128 then .ub "shift right >= 128 (u128)"
+  else .ok ⟨a.toBitVec >>> b.toNat⟩
+
+def i64ToU128 (x : Int64) : U128 := U128.ofInt x.toInt
+def u128ToI64 (x : U128) : Int64 := Int64.ofInt (Int.ofNat x.toNat)
+def u64ToU128 (x : UInt64) : U128 := U128.ofNat x.toNat
+def u128ToU64 (x : U128) : UInt64 := UInt64.ofNat x.toNat
+def i128ToU128 (x : I128) : U128 := ⟨x.toBitVec⟩
+def u128ToI128 (x : U128) : I128 := ⟨x.toBitVec⟩
+def u32ToU128 (x : UInt32) : U128 := U128.ofNat x.toNat
+def u8ToU128 (x : UInt8) : U128 := U128.ofNat x.toNat
+
 end LeadinTrusted

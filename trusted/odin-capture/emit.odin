@@ -26,6 +26,7 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .I64:     return "I64"
 	case .U64:     return "U64"
 	case .I128:    return "I128"
+	case .U128:    return "U128"
 	case .F64:     return "OdinFloat64"
 	case .STRING, .STRING_BUILDER: return "OdinString"
 	case .ENUM:    return t.name
@@ -67,6 +68,11 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 		}
 		return fmt.tprintf("(%s)", strings.join(parts, " × "))
 	case .OPAQUE:  return "Unit"
+	case .ENUM_TABLE:
+		if t.elem != nil {
+			return fmt.tprintf("(%s → %s)", t.name, lean_type_name(t.elem^))
+		}
+		return "Unit"
 	}
 	return "Unit"
 }
@@ -85,6 +91,7 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 	case .I64:     return "(0 : I64)"
 	case .U64:     return "(0 : U64)"
 	case .I128:    return "(0 : I128)"
+	case .U128:    return "(0 : U128)"
 	case .F64:     return "(0.0 : OdinFloat64)"
 	case .STRING, .STRING_BUILDER: return "(#[] : OdinString)"
 	case .ENUM:    return fmt.tprintf("(Inhabited.default : %s)", t.name)
@@ -119,6 +126,7 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		}
 		return fmt.tprintf("(%s)", strings.join(parts, ", "))
 	case .OPAQUE:  return "()"
+	case .ENUM_TABLE: return "()"
 	}
 	return "()"
 }
@@ -189,6 +197,28 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 				parts[i] = fmt.tprintf("(%d : %s)", v, et)
 			}
 			fmt.sbprintf(&sb, "def %s : %s := #v[%s]\n\n", ro.lean_name, lean_type_name(ro.type), strings.join(parts, ", "))
+		}
+	}
+
+	for et in ctx.ordered_enum_tables {
+		if et.inner_enum == nil {
+			fmt.sbprintf(&sb, "def %s (k0 : %s) : OdinString :=\n", et.lean_name, et.outer_enum.lean_name)
+			strings.write_string(&sb, "  match k0 with\n")
+			for v, vi in et.outer_enum.variants {
+				fmt.sbprintf(&sb, "  | .%s => %s\n", v, et.vals_1d[vi])
+			}
+			strings.write_byte(&sb, '\n')
+		} else {
+			fmt.sbprintf(&sb, "def %s (k0 : %s) (k1 : %s) : OdinString :=\n", et.lean_name, et.outer_enum.lean_name, et.inner_enum.lean_name)
+			strings.write_string(&sb, "  match k0 with\n")
+			for ov, oi in et.outer_enum.variants {
+				fmt.sbprintf(&sb, "  | .%s =>\n", ov)
+				strings.write_string(&sb, "    match k1 with\n")
+				for iv, ii in et.inner_enum.variants {
+					fmt.sbprintf(&sb, "    | .%s => %s\n", iv, et.vals_2d[oi][ii])
+				}
+			}
+			strings.write_byte(&sb, '\n')
 		}
 	}
 

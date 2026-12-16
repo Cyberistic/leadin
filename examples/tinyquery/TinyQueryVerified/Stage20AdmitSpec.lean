@@ -26,19 +26,22 @@ def effectiveWidthInt (st : Table_Stat) : Int :=
 def expectedRewriteBytesInt (st : Table_Stat) : Int :=
   if st.rows.toInt ≤ 0 then 0 else st.rows.toInt * effectiveWidthInt st
 
-/-- Concrete witness for `admit.odin:78` signed `i64` overflow to `Int64.minValue` (`-2^63`),
-    which bypasses both `a.rewrite_bytes > 0` (`admit.odin:180`) and
-    `rep.total_rewrite > budget.max_rewrite_bytes` (`admit.odin:205`). -/
+/-- Saturating mathematical rewrite-byte cost in `[0, i64MaxInt]`. -/
+def expectedRewriteBytesSatInt (st : Table_Stat) : Int :=
+  min (expectedRewriteBytesInt st) i64MaxInt
+
+/-- Former Stage 20 overflow witness (`rows = 2^57`, default width 64 -> `2^63` B),
+    which previously wrapped to `Int64.minValue` (`-2^63`) and now saturates at `i64MaxInt`. -/
 def overflowNegStat : Table_Stat :=
   { rows := Int64.ofInt (2 ^ 57), avg_row_bytes := (0 : I64) }
 
-/-- Concrete witness for `admit.odin:78` signed `i64` overflow wrapping exactly to `0`
-    (`2^58 * 64 = 2^64 ≡ 0 mod 2^64`), reporting zero rewrite cost for a 16 EiB table. -/
+/-- Former Stage 20 overflow witness (`rows = 2^58`, default width 64 -> `2^64` B),
+    which previously wrapped to `0` and now saturates at `i64MaxInt`. -/
 def overflowZeroStat : Table_Stat :=
   { rows := Int64.ofInt (2 ^ 58), avg_row_bytes := (0 : I64) }
 
-/-- Concrete witness with explicit non-default width (`10^12` rows × `10^7` B/row = `10^19` B)
-    wrapping negative (`-8446744073709551616`) in `i64`. -/
+/-- Former Stage 20 overflow witness with custom width (`10^12` rows × `10^7` B/row = `10^19` B),
+    which previously wrapped negative (`-8446744073709551616`) and now saturates at `i64MaxInt`. -/
 def overflowCustomWidthStat : Table_Stat :=
   { rows := Int64.ofInt 1000000000000, avg_row_bytes := Int64.ofInt 10000000 }
 

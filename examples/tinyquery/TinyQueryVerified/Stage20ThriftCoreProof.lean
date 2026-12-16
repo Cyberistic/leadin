@@ -244,10 +244,10 @@ theorem read_byte_exact (r : CReader) (hv : validReader r) :
       · simp [he]
       · simp [he]
 
-/-- Theorem 4: `read_bytes` exact subslice, cursor advancement, sticky error, and truncation/negative
-    rejection when `r.pos + n` does not overflow signed `i64`. -/
-theorem read_bytes_exact_no_overflow (r : CReader) (hv : validReader r) (n : I64)
-    (hno_ovf : r.pos.toInt + n.toInt ≤ i64MaxInt) :
+/-- Theorem 4 (UNIVERSAL FIX): `read_bytes` exact subslice, cursor advancement, sticky error,
+    and truncation/negative/overflow rejection for ALL `n : I64` (zero UB, NO `r.pos + n ≤ i64MaxInt`
+    precondition!). -/
+theorem read_bytes_no_ub (r : CReader) (hv : validReader r) (n : I64) :
     ∃ bs : OdinSlice U8, ∃ r' : CReader,
       read_bytes (some r) n = Result.ok (bs, some r') ∧
       validReader r' ∧
@@ -280,20 +280,25 @@ theorem read_bytes_exact_no_overflow (r : CReader) (hv : validReader r) (n : I64
     · intro _; by_cases he : r.err = Error.None <;> simp [he]
     · intro hok; omega
   · have hnnotlt : ¬ (n < (0 : I64)) := by
-      intro hc
-      have := Int64.lt_iff_toInt_lt.mp hc
-      simp at this
-      omega
-    have hadd : (r.pos + n).toInt = r.pos.toInt + n.toInt :=
-      i64_add_toInt_of_range (by omega) (by unfold i64MaxInt at hno_ovf; omega)
+      intro hc; have := Int64.lt_iff_toInt_lt.mp hc; simp at this; omega
+    have hpos_notlt : ¬ (r.pos < (0 : I64)) := by
+      intro hc; have := Int64.lt_iff_toInt_lt.mp hc; simp at this; omega
     have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
       i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-    simp only [hnnotlt, ↓reduceIte, derefMut_some, result_bind_ok, sliceLen_eq hsize, result_pure]
+    have hpos_notgt : ¬ (r.pos > Int64.ofInt (r.data.size : Int)) := by
+      intro hc; have := Int64.lt_iff_toInt_lt.mp hc; rw [hlenInt] at this; omega
+    have hrem : (Int64.ofInt (r.data.size : Int) - r.pos).toInt = (r.data.size : Int) - r.pos.toInt := by
+      have h := i64_sub_toInt_of_range (a := Int64.ofInt (r.data.size : Int)) (b := r.pos)
+        (by rw [hlenInt]; omega) (by rw [hlenInt]; unfold i64MaxInt at hsize; omega)
+      rw [h, hlenInt]
+    have hdec_pos0 : decide (r.pos < (0 : I64)) = false := decide_eq_false hpos_notlt
+    have hdec_posgt : decide (r.pos > Int64.ofInt (r.data.size : Int)) = false := decide_eq_false hpos_notgt
+    simp only [hnnotlt, ↓reduceIte, derefMut_some, result_bind_ok, sliceLen_eq hsize, result_pure,
+      hdec_pos0, hdec_posgt, Bool.false_eq_true]
     by_cases htrunc : r.pos.toInt + n.toInt > (r.data.size : Int)
-    · have hgt : (r.pos + n) > Int64.ofInt (r.data.size : Int) :=
-        Int64.lt_iff_toInt_lt.mpr (by rw [hlenInt, hadd]; omega)
-      have hdec : decide ((r.pos + n) > Int64.ofInt (r.data.size : Int)) = true :=
-        decide_eq_true hgt
+    · have hgt : n > Int64.ofInt (r.data.size : Int) - r.pos :=
+        Int64.lt_iff_toInt_lt.mpr (by rw [hrem]; omega)
+      have hdec : decide (n > Int64.ofInt (r.data.size : Int) - r.pos) = true := decide_eq_true hgt
       simp only [hdec, ↓reduceIte, cfail_some_eq, result_bind_ok]
       refine ⟨#[], _, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · by_cases he : r.err = Error.None <;> simp [he, validReader, hsize, hpos0, hposle, hdep0, hdeple]
@@ -304,13 +309,11 @@ theorem read_bytes_exact_no_overflow (r : CReader) (hv : validReader r) (n : I64
       · intro hne; simp [hne]
       · intro _; by_cases he : r.err = Error.None <;> simp [he]
       · intro hok; omega
-    · have hnotgt : ¬ ((r.pos + n) > Int64.ofInt (r.data.size : Int)) := by
-        intro hc
-        have := Int64.lt_iff_toInt_lt.mp hc
-        rw [hlenInt, hadd] at this
-        omega
-      have hdec : decide ((r.pos + n) > Int64.ofInt (r.data.size : Int)) = false :=
-        decide_eq_false hnotgt
+    · have hnotgt : ¬ (n > Int64.ofInt (r.data.size : Int) - r.pos) := by
+        intro hc; have := Int64.lt_iff_toInt_lt.mp hc; rw [hrem] at this; omega
+      have hdec : decide (n > Int64.ofInt (r.data.size : Int) - r.pos) = false := decide_eq_false hnotgt
+      have hadd : (r.pos + n).toInt = r.pos.toInt + n.toInt :=
+        i64_add_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
       have hsub := sliceSub_eq (s := r.data) (lo := r.pos) (hi := r.pos + n) hpos0
         (by rw [hadd]; omega) (by rw [hadd]; omega)
       simp only [hdec, Bool.false_eq_true, ↓reduceIte, hsub, result_bind_ok]
@@ -325,54 +328,25 @@ theorem read_bytes_exact_no_overflow (r : CReader) (hv : validReader r) (n : I64
       rw [Array.size_extract, hadd]
       omega
 
-/-- Theorem 5 (REAL BUG #2 in `thrift.odin:37-38`):
-    Whenever `validReader r`, `r.pos > 0`, `n ≥ 0`, and `r.pos + n > i64MaxInt` (signed 64-bit
-    overflow), `r.pos + n` wraps to a negative `i64` (`< 0 ≤ len(r.data)`), bypassing the
-    truncation guard and triggering `Result.ub "slice low > high"` instead of
-    failing closed with `.Corrupt_Metadata`! -/
-theorem read_bytes_signed_overflow_ub_bug (r : CReader) (hv : validReader r) (n : I64)
-    (hpos : 0 < r.pos.toInt) (hn : 0 ≤ n.toInt)
+/-- Theorem 5 (FIX-CORRECTNESS for former Stage 20 signed overflow UB bug in `thrift.odin:37-38`):
+    Whenever `validReader r`, `r.pos > 0`, `n ≥ 0`, and `r.pos + n > i64MaxInt` (previously crashing with
+    `Result.ub "slice low > high"`), `read_bytes` now cleanly rejects with `Result.ok (#[], some r')`
+    and `r'.err = Error.Corrupt_Metadata` (when `r.err = .None`). -/
+theorem read_bytes_signed_overflow_rejected_fix (r : CReader) (hv : validReader r) (n : I64)
+    (_hpos : 0 < r.pos.toInt) (_hn : 0 ≤ n.toInt)
     (hovf : i64MaxInt < r.pos.toInt + n.toInt) :
-    read_bytes (some r) n = Result.ub "slice low > high" := by
-  obtain ⟨hsize, hpos0, hposle, _, _⟩ := hv
-  have hpos_lt : r.pos.toInt < 2 ^ 63 := Int64.toInt_lt r.pos
-  have hn_lt : n.toInt < 2 ^ 63 := Int64.toInt_lt n
-  have hwrap : (r.pos + n).toInt = r.pos.toInt + n.toInt - 2 ^ 64 := by
-    rw [Int64.toInt_add]
-    have h64 : ((2 ^ 64 : Nat) : Int) = 2 * 2 ^ 63 := by decide
-    have hmod : (r.pos.toInt + n.toInt) % ((2 ^ 64 : Nat) : Int) = r.pos.toInt + n.toInt := by
-      unfold i64MaxInt at hovf
-      exact Int.emod_eq_of_lt (by omega) (by omega)
-    unfold Int.bmod
-    dsimp only
-    rw [hmod]
-    have hcond : ¬ (r.pos.toInt + n.toInt < (((2 ^ 64 : Nat) : Int) + 1) / 2) := by
-      unfold i64MaxInt at hovf
-      omega
-    simp only [hcond, ↓reduceIte]
+    ∃ r' : CReader,
+      read_bytes (some r) n = Result.ok (#[], some r') ∧
+      validReader r' ∧
+      r'.pos = r.pos ∧
+      (r.err = Error.None → r'.err = Error.Corrupt_Metadata) := by
+  obtain ⟨bs, r', hres, hv', _, _, _, _, _, hbad, _⟩ := read_bytes_no_ub r hv n
+  have htrunc : n.toInt < 0 ∨ r.pos.toInt + n.toInt > (r.data.size : Int) := by
+    have hsize := hv.1
     omega
-  have hwrap_neg : (r.pos + n).toInt < 0 := by omega
-  unfold read_bytes
-  have hnnotlt : ¬ (n < (0 : I64)) := by
-    intro hc
-    have := Int64.lt_iff_toInt_lt.mp hc
-    simp at this
-    omega
-  have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
-    i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-  have hnotgt : ¬ ((r.pos + n) > Int64.ofInt (r.data.size : Int)) := by
-    intro hc
-    have := Int64.lt_iff_toInt_lt.mp hc
-    rw [hlenInt] at this
-    omega
-  have hdec : decide ((r.pos + n) > Int64.ofInt (r.data.size : Int)) = false :=
-    decide_eq_false hnotgt
-  simp only [hnnotlt, ↓reduceIte, derefMut_some, result_bind_ok, sliceLen_eq hsize,
-    result_pure, hdec, Bool.false_eq_true]
-  unfold sliceSub
-  have h1 : ¬ (r.pos.toInt < 0) := by omega
-  have h2 : r.pos.toInt > (r.pos + n).toInt := by omega
-  simp only [h1, h2, ↓reduceIte, result_bind_ub]
+  obtain ⟨hbs, hpos', herr'⟩ := hbad htrunc
+  rw [hbs] at hres
+  exact ⟨r', hres, hv', hpos', herr'⟩
 
 -- ---- Varint loop decomposition & exact round-trip ----------------------
 
@@ -393,18 +367,22 @@ private def varintBody :
     let mut b : U8 := __init_21
     if (((← derefMut (r))).err != Error.None) then do
       return LoopStep.ret (((0 : U64), r))
-    let __asgn_22 : U64 := (← u64Shl ((u8ToU64 ((b &&& (127 : U8))))) ((i64ToU64 (shift))))
-    let __upd_23 : U64 := (out ||| __asgn_22)
-    out := __upd_23
+    if ((shift == (63 : I64)) && (b > (1 : U8))) then do
+      let __mupd_22 := (← cfail (r) (Error.Corrupt_Metadata) ((#[(116 : U8), (104 : U8), (114 : U8), (105 : U8), (102 : U8), (116 : U8), (32 : U8), (118 : U8), (97 : U8), (114 : U8), (105 : U8), (110 : U8), (116 : U8), (32 : U8), (111 : U8), (118 : U8), (101 : U8), (114 : U8), (102 : U8), (108 : U8), (111 : U8), (119 : U8)] : OdinString)))
+      r := __mupd_22
+      return LoopStep.ret (((0 : U64), r))
+    let __asgn_23 : U64 := (← u64Shl ((u8ToU64 ((b &&& (127 : U8))))) ((i64ToU64 (shift))))
+    let __upd_24 : U64 := (out ||| __asgn_23)
+    out := __upd_24
     if (b < (128 : U8)) then do
       return LoopStep.ret ((out, r))
     if ((shift + (7 : I64)) > (63 : I64)) then do
-      let __mupd_24 := (← cfail (r) (Error.Corrupt_Metadata) ((#[(116 : U8), (104 : U8), (114 : U8), (105 : U8), (102 : U8), (116 : U8), (32 : U8), (118 : U8), (97 : U8), (114 : U8), (105 : U8), (110 : U8), (116 : U8), (32 : U8), (111 : U8), (118 : U8), (101 : U8), (114 : U8), (102 : U8), (108 : U8), (111 : U8), (119 : U8)] : OdinString)))
-      r := __mupd_24
+      let __mupd_25 := (← cfail (r) (Error.Corrupt_Metadata) ((#[(116 : U8), (104 : U8), (114 : U8), (105 : U8), (102 : U8), (116 : U8), (32 : U8), (118 : U8), (97 : U8), (114 : U8), (105 : U8), (110 : U8), (116 : U8), (32 : U8), (111 : U8), (118 : U8), (101 : U8), (114 : U8), (102 : U8), (108 : U8), (111 : U8), (119 : U8)] : OdinString)))
+      r := __mupd_25
       return LoopStep.ret (((0 : U64), r))
-    let __asgn_25 : I64 := (7 : I64)
-    let __upd_26 : I64 := (shift + __asgn_25)
-    shift := __upd_26
+    let __asgn_26 : I64 := (7 : I64)
+    let __upd_27 : I64 := (shift + __asgn_26)
+    shift := __upd_27
     return LoopStep.cont (out, r, shift)
 
 private theorem read_varint_eq_while (fuel : Nat) (r : Option CReader) :
@@ -587,13 +565,34 @@ private theorem while_varint_encode_aux :
         have hb_eq : (encodeVarintAux (k + 1) u)[0]'(by omega) = (u &&& (127 : U64)).toUInt8 := by
           simp [henc]
         rw [hb_eq] at hrb
+        have hno10ovf : ((shift == (63 : I64)) && decide ((u &&& (127 : U64)).toUInt8 > (1 : U8))) = false := by
+          cases k with
+          | zero =>
+            have hu_le1 : u.toNat ≤ 1 := by simp at hu; omega
+            have hnotgt1 : ¬ ((u &&& (127 : U64)).toUInt8 > (1 : U8)) := by
+              intro hc
+              rw [gt_iff_lt, UInt8.lt_iff_toNat_lt, UInt64.toNat_toUInt8, hu_and,
+                  Nat.mod_eq_of_lt (by omega)] at hc
+              have h1u : (1 : U8).toNat = 1 := rfl
+              omega
+            have hdec : decide ((u &&& (127 : U64)).toUInt8 > (1 : U8)) = false := decide_eq_false hnotgt1
+            rw [hdec, Bool.and_false]
+          | succ k' =>
+            have hne63 : (shift == (63 : I64)) = false := by
+              apply beq_eq_false_iff_ne.mpr
+              intro h
+              have h63i : (63 : I64).toInt = 63 := by decide
+              have := congrArg Int64.toInt h
+              rw [h63i, hshift] at this
+              omega
+            simp [hne63]
         have hbody : varintBody (acc, some r, shift) =
             Result.ok (LoopStep.ret
               (acc ||| (u <<< UInt64.ofNat ((10 - (k + 1)) * 7)),
                some { r with pos := Int64.ofInt (r.pos.toInt + ((encodeVarintAux (k + 1) u).length : Int)) })) := by
           unfold varintBody
           simp only [hrb, result_bind_ok, derefMut_some, herr, herr_bne, Bool.false_eq_true,
-            ↓reduceIte, hs_eq, u64_lo_byte_and_127]
+            ↓reduceIte, hno10ovf, hs_eq, u64_lo_byte_and_127]
           rw [hu_and, u64Shl_ok hs_lt64', result_bind_ok]
           simp only [show (u.toUInt8 < (128 : U8)) by simpa [hu_and] using hlo_lt128,
             ↓reduceIte, hpos_eq, result_pure]
@@ -648,13 +647,19 @@ private theorem while_varint_encode_aux :
             ((u &&& (127 : U64)).toUInt8 ||| (128 : U8)) := by
           simp [henc]
         rw [hb_eq] at hrb
+        have hne63 : (shift == (63 : I64)) = false := by
+          apply beq_eq_false_iff_ne.mpr
+          intro h
+          have := congrArg Int64.toInt h
+          rw [h63i, hshift] at this
+          omega
         have hbody : varintBody (acc, some r, shift) =
             Result.ok (LoopStep.cont
               (acc ||| ((u &&& (127 : U64)) <<< UInt64.ofNat ((10 - (k + 1)) * 7)),
                some r1, shift + (7 : I64))) := by
           unfold varintBody
           simp only [hrb, result_bind_ok, derefMut_some, herr, herr_bne, Bool.false_eq_true,
-            ↓reduceIte, hs_eq, u64_hi_byte_and_127]
+            ↓reduceIte, hne63, Bool.false_and, hs_eq, u64_hi_byte_and_127]
           rw [u64Shl_ok hs_lt64', result_bind_ok]
           simp only [hb_ge128, hnot_ovf, ↓reduceIte, result_pure, r1, herr]
         have hrest_lt : (u >>> (7 : U64)).toNat < 2 ^ (64 - (10 - k) * 7) := by
@@ -824,8 +829,16 @@ private theorem while_varint_all_msb_reject :
           (by rw [h7i]; omega) (by rw [h7i]; omega)
         rw [h, h7i]
       by_cases hk9 : k = 9
-      · have hgt63 : shift + (7 : I64) > (63 : I64) :=
-          Int64.lt_iff_toInt_lt.mpr (by rw [h63i, hshift7]; omega)
+      · have heq63 : (shift == (63 : I64)) = true := by
+          apply beq_iff_eq.mpr
+          apply Int64.toInt_inj.mp
+          rw [h63i, hshift, hk9]; decide
+        have hb_gt1 : r.data[r.pos.toInt.toNat]'(by omega) > (1 : U8) := by
+          rw [gt_iff_lt, UInt8.lt_iff_toNat_lt]
+          have h128 : ¬ (r.data[r.pos.toInt.toNat]'(by omega)).toNat < 128 := by
+            intro hlt; exact hb_ge128 (UInt8.lt_iff_toNat_lt.mpr hlt)
+          have h1u : (1 : U8).toNat = 1 := rfl
+          omega
         let r2 : CReader :=
           { r1 with
             err := Error.Corrupt_Metadata,
@@ -835,14 +848,17 @@ private theorem while_varint_all_msb_reject :
             Result.ok (LoopStep.ret ((0 : U64), some r2)) := by
           unfold varintBody
           simp only [hrb, result_bind_ok, derefMut_some, herr, herr_bne, Bool.false_eq_true,
-            ↓reduceIte, u64Shl_ok hs_lt64, hb_ge128, hgt63, cfail_some_eq, result_pure]
+            ↓reduceIte, heq63, decide_eq_true hb_gt1, Bool.and_self, cfail_some_eq, result_pure]
           simp [r2, r1]
         refine ⟨r2, ?_, ⟨hsize, by show 0 ≤ (r.pos + (1 : I64)).toInt; rw [hpos1]; omega,
           by show (r.pos + (1 : I64)).toInt ≤ (r.data.size : Int); rw [hpos1]; omega,
           hdep0, hdeple⟩, rfl, by show r.pos.toInt ≤ (r.pos + (1 : I64)).toInt; rw [hpos1]; omega, rfl⟩
         simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
           Bool.false_eq_true, ↓reduceIte, hbody]
-      · have hnotgt63 : ¬ (shift + (7 : I64) > (63 : I64)) := by
+      · have hne63 : (shift == (63 : I64)) = false := by
+          apply beq_eq_false_iff_ne.mpr
+          intro h; have := congrArg Int64.toInt h; rw [h63i, hshift] at this; omega
+        have hnotgt63 : ¬ (shift + (7 : I64) > (63 : I64)) := by
           intro hc
           have := Int64.lt_iff_toInt_lt.mp hc
           rw [h63i, hshift7] at this
@@ -852,7 +868,7 @@ private theorem while_varint_all_msb_reject :
             Result.ok (LoopStep.cont (out1, some r1, shift + (7 : I64))) := by
           unfold varintBody
           simp only [hrb, result_bind_ok, derefMut_some, herr, herr_bne, Bool.false_eq_true,
-            ↓reduceIte, u64Shl_ok hs_lt64, hb_ge128, hnotgt63, result_pure]
+            ↓reduceIte, hne63, Bool.false_and, u64Shl_ok hs_lt64, hb_ge128, hnotgt63, result_pure]
           simp [out1, r1, herr]
         have hmsb1 : ∀ i (hi : i < r1.data.size), r1.pos.toInt.toNat ≤ i → ¬ (r1.data[i]'hi < (128 : U8)) := by
           intro i hi hge
@@ -886,24 +902,150 @@ theorem read_varint_truncation_and_overflow_rejected (r : CReader) (fuel : Nat)
   refine ⟨r', ?_, hv', hdata', hmono', herr'⟩
   simp only [read_varint_eq_while, hwhile, result_bind_ok, result_pure]
 
-/-- Theorem 8 (REAL BUG #3 in `thrift.odin:48-50`):
-    On the 10th varint byte (`shift == 63`), `read_varint` checks `b < 0x80` BEFORE validating
-    that bits 1..6 of `b` are zero. Thus overlong 10-byte varints encoding values `≥ 2^64`
-    silently truncate bits 64..69 and succeed with `r.err == Error.None`:
-    - `#[0x80]*9 ++ #[0x02]` (`2^64`) decodes to `0` with `Error.None`!
-    - `#[0x80]*9 ++ #[0x7f]` (`127 * 2^63`) decodes to `2^63` with `Error.None`! -/
-theorem read_varint_10th_byte_high_bits_truncation_bug :
+private theorem while_varint_10th_byte_overflow_aux :
+    ∀ (k : Nat) (fuel : Nat) (out : U64) (r : CReader) (shift : I64),
+      (hk : k ≤ 9) → 10 - k < fuel →
+      shift.toInt = (k * 7 : Nat) →
+      validReader r →
+      r.err = Error.None →
+      (hfit : r.pos.toInt.toNat + (10 - k) ≤ r.data.size) →
+      (∀ i (hi : i < 9 - k), ¬ (r.data[r.pos.toInt.toNat + i]'(by omega) < (128 : U8))) →
+      r.data[r.pos.toInt.toNat + (9 - k)]'(by omega) > (1 : U8) →
+      ∃ r' : CReader,
+        whileLoop fuel varintCond varintBody (out, some r, shift) =
+          Result.ok (LoopOut.ret ((0 : U64), some r')) ∧
+        validReader r' ∧
+        r'.data = r.data ∧
+        r'.pos.toInt = r.pos.toInt + (10 - k : Nat) ∧
+        r'.err = Error.Corrupt_Metadata := by
+  intro k fuel
+  induction fuel generalizing k with
+  | zero => intro _ _ _ _ hfuel; omega
+  | succ fuel' ih =>
+    intro out r shift hk hfuel hshift hv herr hfit hcont h10
+    have hv' := hv
+    obtain ⟨hsize, hpos0, hposle, hdep0, hdeple⟩ := hv'
+    have hpos_nat_eq : (r.pos.toInt.toNat : Int) = r.pos.toInt := Int.toNat_of_nonneg hpos0
+    have hfit_int : ((r.pos.toInt.toNat + (10 - k) : Nat) : Int) ≤ (r.data.size : Int) := Int.ofNat_le.mpr hfit
+    have hlt : r.pos.toInt < (r.data.size : Int) := by omega
+    have hrb := read_byte_some_lt hv hlt
+    have h1 : (1 : I64).toInt = 1 := by decide
+    have hpos1 : (r.pos + (1 : I64)).toInt = r.pos.toInt + 1 := by
+      have h := i64_add_toInt_of_range (a := r.pos) (b := (1 : I64))
+        (by rw [h1]; omega) (by rw [h1]; unfold i64MaxInt at hsize; omega)
+      rw [h, h1]
+    let r1 : CReader := { r with pos := r.pos + (1 : I64) }
+    have hv1 : validReader r1 :=
+      ⟨hsize, by show 0 ≤ (r.pos + (1 : I64)).toInt; rw [hpos1]; omega,
+       by show (r.pos + (1 : I64)).toInt ≤ (r.data.size : Int); rw [hpos1]; omega,
+       hdep0, hdeple⟩
+    have herr_bne : (Error.None != Error.None) = false := rfl
+    have h63i : (63 : I64).toInt = 63 := by decide
+    have h7i : (7 : I64).toInt = 7 := by decide
+    by_cases hk9 : k = 9
+    · have heq63 : (shift == (63 : I64)) = true := by
+        apply beq_iff_eq.mpr; apply Int64.toInt_inj.mp; rw [h63i, hshift, hk9]; decide
+      have hb_gt1 : r.data[r.pos.toInt.toNat]'(by omega) > (1 : U8) := by
+        simpa [hk9] using h10
+      let r2 : CReader :=
+        { r1 with
+          err := Error.Corrupt_Metadata,
+          msg := #[116, 104, 114, 105, 102, 116, 32, 118, 97, 114, 105, 110, 116, 32,
+                   111, 118, 101, 114, 102, 108, 111, 119] }
+      have hbody : varintBody (out, some r, shift) = Result.ok (LoopStep.ret ((0 : U64), some r2)) := by
+        unfold varintBody
+        simp only [hrb, result_bind_ok, derefMut_some, herr, herr_bne, Bool.false_eq_true,
+          ↓reduceIte, heq63, decide_eq_true hb_gt1, Bool.and_self, cfail_some_eq, result_pure]
+        simp [r2, r1]
+      refine ⟨r2, ?_, ⟨hsize, by show 0 ≤ (r.pos + (1 : I64)).toInt; rw [hpos1]; omega,
+        by show (r.pos + (1 : I64)).toInt ≤ (r.data.size : Int); rw [hpos1]; omega,
+        hdep0, hdeple⟩, rfl, by show (r.pos + (1 : I64)).toInt = _; rw [hpos1, hk9]; omega, rfl⟩
+      simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
+        Bool.false_eq_true, ↓reduceIte, hbody]
+    · have hne63 : (shift == (63 : I64)) = false := by
+        apply beq_eq_false_iff_ne.mpr
+        intro h; have := congrArg Int64.toInt h; rw [h63i, hshift] at this; omega
+      have hb_ge128 : ¬ (r.data[r.pos.toInt.toNat]'(by omega) < (128 : U8)) := by
+        simpa using hcont 0 (by omega)
+      have hs_lt64 : (i64ToU64 shift).toNat < 64 := by
+        rw [i64ToU64_toNat_of_nonneg (by omega)]; omega
+      have hshift7 : (shift + (7 : I64)).toInt = shift.toInt + 7 := by
+        have h := i64_add_toInt_of_range (a := shift) (b := (7 : I64))
+          (by rw [h7i]; omega) (by rw [h7i]; omega)
+        rw [h, h7i]
+      have hnotgt63 : ¬ (shift + (7 : I64) > (63 : I64)) := by
+        intro hc; have := Int64.lt_iff_toInt_lt.mp hc; rw [h63i, hshift7] at this; omega
+      let out1 : U64 := out ||| (u8ToU64 ((r.data[r.pos.toInt.toNat]'(by omega)) &&& (127 : U8)) <<< i64ToU64 shift)
+      have hbody : varintBody (out, some r, shift) =
+          Result.ok (LoopStep.cont (out1, some r1, shift + (7 : I64))) := by
+        unfold varintBody
+        simp only [hrb, result_bind_ok, derefMut_some, herr, herr_bne, Bool.false_eq_true,
+          ↓reduceIte, hne63, Bool.false_and, u64Shl_ok hs_lt64, hb_ge128, hnotgt63, result_pure]
+        simp [out1, r1, herr]
+      have hpos1_nat : r1.pos.toInt.toNat = r.pos.toInt.toNat + 1 := by
+        show (r.pos + (1 : I64)).toInt.toNat = _; rw [hpos1]; omega
+      obtain ⟨r', hrec, hv', hdata', hpos', herr'⟩ :=
+        ih (k + 1) out1 r1 (shift + (7 : I64)) (by omega) (by omega)
+          (by rw [hshift7, hshift]; omega) hv1 herr
+          (by show r1.pos.toInt.toNat + (10 - (k + 1)) ≤ r.data.size; rw [hpos1_nat]; omega)
+          (fun i hi => by
+            have hidx : r1.pos.toInt.toNat + i = r.pos.toInt.toNat + (i + 1) := by omega
+            have hget : r1.data[r1.pos.toInt.toNat + i]'(by show _ < r.data.size; omega) =
+                r.data[r.pos.toInt.toNat + (i + 1)]'(by omega) := by
+              show r.data[r1.pos.toInt.toNat + i]'(by omega) = _
+              congr 1
+            rw [hget]
+            exact hcont (i + 1) (by omega))
+          (by
+            have hidx : r1.pos.toInt.toNat + (9 - (k + 1)) = r.pos.toInt.toNat + (9 - k) := by omega
+            have hget : r1.data[r1.pos.toInt.toNat + (9 - (k + 1))]'(by show _ < r.data.size; omega) =
+                r.data[r.pos.toInt.toNat + (9 - k)]'(by omega) := by
+              show r.data[r1.pos.toInt.toNat + (9 - (k + 1))]'(by omega) = _
+              congr 1
+            rw [hget]
+            exact h10)
+      refine ⟨r', ?_, hv', hdata', by show _ = _; rw [hpos']; show (r.pos + (1 : I64)).toInt + _ = _; rw [hpos1]; omega, herr'⟩
+      simp only [whileLoop, varintCond, result_bind_ok, result_pure, Bool.not_true,
+        Bool.false_eq_true, ↓reduceIte, hbody, hrec]
+
+/-- Theorem 8 (UNIVERSAL FIX-CORRECTNESS for former Stage 20 10th-byte overflow bug in `thrift.odin:48-50`):
+    For ANY reader positioned at 9 continuation bytes followed by ANY 10th byte `b > 1` (including `0x02..0x7f`
+    and `0x80..0xff`), `read_varint` now rejects with `(0, Corrupt_Metadata)` and advances `pos` by 10!
+    Instantiated concretely on both former counterexamples `varint10thByteWrapZero` (`b = 0x02`) and
+    `varint10thByteHighBits` (`b = 0x7f`). -/
+theorem read_varint_rejects_overflow_10th_byte :
+    (∀ (r : CReader) (fuel : Nat),
+      validReader r → 11 ≤ fuel → r.err = Error.None →
+      r.pos.toInt.toNat + 10 ≤ r.data.size →
+      (∀ i (hi : r.pos.toInt.toNat + i < r.data.size), i < 9 → ¬ (r.data[r.pos.toInt.toNat + i]'hi < (128 : U8))) →
+      (∀ (h9 : r.pos.toInt.toNat + 9 < r.data.size), r.data[r.pos.toInt.toNat + 9]'h9 > (1 : U8)) →
+      ∃ r' : CReader,
+        read_varint fuel (some r) = Result.ok ((0 : U64), some r') ∧
+        validReader r' ∧ r'.pos.toInt = r.pos.toInt + 10 ∧ r'.err = Error.Corrupt_Metadata) ∧
     (∃ r1 : CReader,
       read_varint 11 (some { data := varint10thByteWrapZero }) = Result.ok ((0 : U64), some r1) ∧
-      r1.err = Error.None ∧ r1.pos = (10 : I64)) ∧
+      r1.err = Error.Corrupt_Metadata ∧ r1.pos = (10 : I64)) ∧
     (∃ r2 : CReader,
-      read_varint 11 (some { data := varint10thByteHighBits }) =
-        Result.ok ((9223372036854775808 : U64), some r2) ∧
-      r2.err = Error.None ∧ r2.pos = (10 : I64)) := by
-  constructor
-  · refine ⟨{ data := varint10thByteWrapZero, pos := (10 : I64) }, ?_, rfl, rfl⟩
+      read_varint 11 (some { data := varint10thByteHighBits }) = Result.ok ((0 : U64), some r2) ∧
+      r2.err = Error.Corrupt_Metadata ∧ r2.pos = (10 : I64)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro r fuel hv hfuel herr hfit hcont h10
+    obtain ⟨r', hwhile, hv', _, hpos', herr'⟩ :=
+      while_varint_10th_byte_overflow_aux 0 fuel (0 : U64) r (0 : I64)
+        (by omega) (by omega) (by decide) hv herr hfit
+        (fun i hi => hcont i (by omega) (by omega))
+        (h10 (by omega))
+    refine ⟨r', ?_, hv', hpos', herr'⟩
+    simp only [read_varint_eq_while, hwhile, result_bind_ok, result_pure]
+  · refine ⟨{ data := varint10thByteWrapZero, pos := (10 : I64),
+              err := Error.Corrupt_Metadata,
+              msg := #[116, 104, 114, 105, 102, 116, 32, 118, 97, 114, 105, 110, 116, 32,
+                       111, 118, 101, 114, 102, 108, 111, 119] }, ?_, rfl, rfl⟩
     decide
-  · refine ⟨{ data := varint10thByteHighBits, pos := (10 : I64) }, ?_, rfl, rfl⟩
+  · refine ⟨{ data := varint10thByteHighBits, pos := (10 : I64),
+              err := Error.Corrupt_Metadata,
+              msg := #[116, 104, 114, 105, 102, 116, 32, 118, 97, 114, 105, 110, 116, 32,
+                       111, 118, 101, 114, 102, 108, 111, 119] }, ?_, rfl, rfl⟩
     decide
 
 /-- Theorem 9: `read_varint` preserves any pre-existing sticky error and returns `0`. -/
@@ -1164,7 +1306,7 @@ theorem read_binary_roundtrip (payload prefixBytes rest : Array U8)
     rw [Array.size_append] at hsize
     omega
   obtain ⟨bs, r2, hrb, _, hdata2, hdep2, hlast2, _, _, _, hok2⟩ :=
-    read_bytes_exact_no_overflow r1 hv1 (u64ToI64 (UInt64.ofNat payload.size)) hno_ovf
+    read_bytes_no_ub r1 hv1 (u64ToI64 (UInt64.ofNat payload.size))
   have hok_cond : 0 ≤ (u64ToI64 (UInt64.ofNat payload.size)).toInt ∧
       r1.pos.toInt + (u64ToI64 (UInt64.ofNat payload.size)).toInt ≤ (r1.data.size : Int) := by
     rw [hr1_pos, hn_toInt]
@@ -1224,23 +1366,28 @@ theorem read_binary_roundtrip (payload prefixBytes rest : Array U8)
              pure (__mcall_33.1, __mcall_33.2)) = _
   rw [hrb, result_bind_ok, result_pure, hbs_payload, hr2_eq]
 
-/-- Theorem 14: `read_binary` cleanly rejects ordinary truncated payloads with `.Corrupt_Metadata`,
-    AND (REAL BUG #2 end-to-end!) on the 9-byte attacker-controlled payload
-    `#[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]` (`len = 2^63 - 1`),
-    `read_binary` crashes with `Result.ub "slice low > high"`! -/
-theorem read_binary_truncated_and_overflow_ub_bug :
+/-- Theorem 14 (FIX-CORRECTNESS for former Stage 20 `read_binary` 9-byte overflow UB bug):
+    `read_binary` cleanly rejects BOTH ordinary truncated payloads AND the 9-byte attacker-controlled
+    payload `overflowBinaryPayload` (`len = 2^63 - 1`, previously crashing with `Result.ub "slice low > high"`)
+    with `Result.ok (#[], some r')` and `r'.err = Error.Corrupt_Metadata`! -/
+theorem read_binary_truncated_and_overflow_rejected_fix :
     (∃ r1 : CReader,
       read_binary 11 (some { data := #[0x05, 0x61, 0x62] }) = Result.ok (#[], some r1) ∧
       r1.err = Error.Corrupt_Metadata ∧ r1.pos = (1 : I64)) ∧
-    (read_binary 11 (some { data := overflowBinaryPayload }) =
-      Result.ub "slice low > high") := by
+    (∃ r2 : CReader,
+      read_binary 11 (some { data := overflowBinaryPayload }) = Result.ok (#[], some r2) ∧
+      r2.err = Error.Corrupt_Metadata ∧ r2.pos = (9 : I64)) := by
   constructor
   · refine ⟨{ data := #[0x05, 0x61, 0x62], pos := (1 : I64),
               err := Error.Corrupt_Metadata,
               msg := #[116, 114, 117, 110, 99, 97, 116, 101, 100, 32, 116, 104, 114, 105,
                        102, 116, 32, 118, 97, 108, 117, 101] }, ?_, rfl, rfl⟩
     decide
-  · decide
+  · refine ⟨{ data := overflowBinaryPayload, pos := (9 : I64),
+              err := Error.Corrupt_Metadata,
+              msg := #[116, 114, 117, 110, 99, 97, 116, 101, 100, 32, 116, 104, 114, 105,
+                       102, 116, 32, 118, 97, 108, 117, 101] }, ?_, rfl, rfl⟩
+    decide
 
 -- ---- `struct_begin` / `struct_end` stack & depth-32 fail-closed guard ---
 

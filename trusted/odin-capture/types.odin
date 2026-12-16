@@ -48,6 +48,7 @@ Type_Kind :: enum {
 	I64,
 	U64,
 	I128,
+	U128,
 	F64,
 	STRING,
 	STRING_BUILDER,
@@ -65,6 +66,7 @@ Type_Kind :: enum {
 	SEP_HEAP,
 	TUPLE,
 	OPAQUE,
+	ENUM_TABLE,
 }
 
 Odin_Type :: struct {
@@ -73,8 +75,9 @@ Odin_Type :: struct {
 	pkg:      string,
 	elem:     ^Odin_Type,
 	arr_len:  int,
-	elems:    []Odin_Type,
-	nullable: bool,
+	elems:        []Odin_Type,
+	nullable:     bool,
+	readonly_dyn: bool,
 }
 
 Enum_Info :: struct {
@@ -143,6 +146,18 @@ Ro_Struct_Info :: struct {
 	fields:      []Ro_Struct_Field,
 }
 
+Enum_Table_Info :: struct {
+	pkg:        string,
+	odin_name:  string,
+	lean_name:  string,
+	outer_enum: ^Enum_Info,
+	inner_enum: ^Enum_Info, // nil for 1D [E]string, non-nil for 2D [E1][E2]string
+	type:       Odin_Type,
+	vals_1d:    []string,   // Lean OdinString literals per outer variant (1D)
+	vals_2d:    [][]string, // Lean OdinString literals [outer][inner] (2D)
+	comp_lit:   ^ast.Comp_Lit,
+}
+
 Proc_Param :: struct {
 	name:         string,
 	type:         Odin_Type,
@@ -188,6 +203,13 @@ Proc_Info :: struct {
 	inlining_procs:        map[string]bool,
 	local_inline_ret_expr: string,
 	cur_loop_post:         ^ast.Stmt,
+	loop_labels:           [dynamic]Loop_Label_Info,
+}
+
+Loop_Label_Info :: struct {
+	label:   string,
+	brk_var: string,
+	depth:   int,
 }
 
 Parsed_Source :: struct {
@@ -219,12 +241,14 @@ Capture_Ctx :: struct {
 	type_defs:             map[Sym_Key]^ast.Expr,
 	ro_arrays:             map[Sym_Key]^Ro_Array_Info,
 	ro_structs:            map[Sym_Key]^Ro_Struct_Info,
+	enum_tables:           map[Sym_Key]^Enum_Table_Info,
 	aliases:               map[Sym_Key]Alias_Info,
 	procs:                 map[Sym_Key]^Proc_Info,
 	ordered_enums:         [dynamic]^Enum_Info,
 	ordered_structs:       [dynamic]^Struct_Info,
 	ordered_consts:        [dynamic]^Const_Info,
 	ordered_ro_arrays:     [dynamic]^Ro_Array_Info,
+	ordered_enum_tables:   [dynamic]^Enum_Table_Info,
 	ordered_procs:         [dynamic]^Proc_Info,
 	visited_enums:         map[Sym_Key]bool,
 	visiting_structs:      map[Sym_Key]bool,
@@ -232,6 +256,7 @@ Capture_Ctx :: struct {
 	visited_consts:        map[Sym_Key]bool,
 	visited_ro_arrays:     map[Sym_Key]bool,
 	visited_ro_structs:    map[Sym_Key]bool,
+	visited_enum_tables:   map[Sym_Key]bool,
 	visiting_procs:        map[Sym_Key]bool,
 	visited_procs:         map[Sym_Key]bool,
 	no_bounds_check_sites: [dynamic]string,

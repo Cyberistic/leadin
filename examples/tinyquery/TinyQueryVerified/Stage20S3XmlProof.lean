@@ -150,6 +150,23 @@ private theorem findByteAux_some_props (s : OdinString) (b : U8) (i rem idx : Na
       refine ⟨Nat.le_refl _, by omega, ⟨hi, beq_iff_eq.mp hEq⟩, ?_⟩
       intro j _ hge hlt; omega
 
+private theorem findByteAux_none_implies (s : OdinString) (b : U8) (i rem : Nat)
+    (h : findByteAux s b i rem = none) :
+    ∀ j (hj : j < s.size), i ≤ j → j < i + rem → s[j]'hj ≠ b := by
+  induction rem generalizing i with
+  | zero => intro j _ h1 h2; omega
+  | succ k ih =>
+    unfold findByteAux at h
+    intro j hj h1 h2
+    have hi : i < s.size := by omega
+    simp only [hi, ↓reduceDIte] at h
+    cases hb : (s[i]'hi == b)
+    · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases hji : j = i
+      · subst hji; exact beq_eq_false_iff_ne.mp hb
+      · exact ih (i + 1) h j hj (by omega) (by omega)
+    · simp only [hb, ↓reduceIte] at h; cases h
+
 private theorem findByteAux_none_of_all_ne (s : OdinString) (b : U8) (i rem : Nat)
     (hbound : i + rem ≤ s.size)
     (hne : ∀ j (hj : j < s.size), i ≤ j → j < i + rem → s[j]'hj ≠ b) :
@@ -635,16 +652,19 @@ private def xmlUnescapeBody (s : OdinString) :
           if (← (if ((← sliceLen ent) > (1 : I64)) then (do pure ((← sliceGet ent (0 : I64)) == (35 : U8))) else pure false)) then do
             let __init_16 : OdinBool := (← (if ((← sliceLen ent) > (2 : I64)) then (do pure ((← (if ((← sliceGet ent (1 : I64)) == (120 : U8)) then pure true else (do pure ((← sliceGet ent (1 : I64)) == (88 : U8))))))) else pure false))
             let mut hex_m : OdinBool := __init_16
-            let __tup_17 := (← odinStrconvParseU64 (← (if hex_m then (do pure (← sliceSub ent (2 : I64) (← sliceLen ent))) else (do pure (← sliceSub ent (1 : I64) (← sliceLen ent))))) (if hex_m then (16 : I64) else (10 : I64)))
-            let mut code : U64 := __tup_17.1
-            let mut pok : OdinBool := __tup_17.2
-            if (pok && (code <= (1114111 : U64))) then do
-              let __tup_18 := odinUtf8EncodeRune (u64ToI32 code)
-              let mut rbuf : (Vector U8 4) := __tup_18.1
-              let mut rlen : I64 := __tup_18.2
-              b := b ++ (← sliceSub rbuf.toArray (0 : I64) rlen)
-              let __asgn_19 : OdinBool := true
-              ok := __asgn_19
+            let __init_17 : OdinString := (← (if hex_m then (do pure (← sliceSub ent (2 : I64) (← sliceLen ent))) else (do pure (← sliceSub ent (1 : I64) (← sliceLen ent)))))
+            let mut digits : OdinString := __init_17
+            if (← (if (← (if ((← sliceLen digits) > (0 : I64)) then (do pure ((← sliceGet digits (0 : I64)) != (43 : U8))) else pure false)) then (do pure (decide ((← odinStringIndexByte digits (95 : U8)) < (0 : I64)))) else pure false)) then do
+              let __tup_18 := (← odinStrconvParseU64 digits (if hex_m then (16 : I64) else (10 : I64)))
+              let mut code : U64 := __tup_18.1
+              let mut pok : OdinBool := __tup_18.2
+              if (((pok && (code > (0 : U64))) && (code <= (1114111 : U64))) && ((code < (55296 : U64)) || (code > (57343 : U64)))) then do
+                let __tup_19 := odinUtf8EncodeRune (u64ToI32 code)
+                let mut rbuf : (Vector U8 4) := __tup_19.1
+                let mut rlen : I64 := __tup_19.2
+                b := b ++ (← sliceSub rbuf.toArray (0 : I64) rlen)
+                let __asgn_20 : OdinBool := true
+                ok := __asgn_20
         if ok then do
           let __asgn_20 : I64 := (semi + (1 : I64))
           let __upd_21 : I64 := (i + __asgn_20)
@@ -799,71 +819,107 @@ private theorem xmlUnescapeBody_step (s acc : OdinString) (idx : Nat)
                         · intro _; exact h2
                         · simp only [h2, ↓reduceDIte]; intro h; cases h
                       have hparse_finish : ∀ (numStr : OdinString) (bNat : Nat) (bI64 : I64),
-                          (bNat = 16 ∧ bI64 = (16 : I64)) ∨ (bNat = 10 ∧ bI64 = (10 : I64)) →
+                          (numStr.size : Int) ≤ i64MaxInt →
+                          ((bNat = 16 ∧ bI64 = (16 : I64)) ∨ (bNat = 10 ∧ bI64 = (10 : I64))) →
                           (do
-                            let p ← odinStrconvParseU64 numStr bI64
-                            if (p.2 && decide (p.1 ≤ (1114111 : U64))) = true then do
-                              let sub ← sliceSub (odinUtf8EncodeRune (u64ToI32 p.1)).1.toArray (0 : I64) (odinUtf8EncodeRune (u64ToI32 p.1)).2
-                              Result.ok (@LoopStep.cont (OdinString × I64) OdinString (acc ++ sub, Int64.ofInt (idx : Int) + (Int64.ofInt (semi : Int) + (1 : I64))))
+                            if (← (if (← (if ((← sliceLen numStr) > (0 : I64)) then (do pure ((← sliceGet numStr (0 : I64)) != (43 : U8))) else pure false)) then (do pure (decide ((← odinStringIndexByte numStr (95 : U8)) < (0 : I64)))) else pure false)) then do
+                              let p ← odinStrconvParseU64 numStr bI64
+                              if (((p.2 && decide (p.1 > (0 : U64))) && decide (p.1 ≤ (1114111 : U64))) && (decide (p.1 < (55296 : U64)) || decide (p.1 > (57343 : U64)))) = true then do
+                                let sub ← sliceSub (odinUtf8EncodeRune (u64ToI32 p.1)).1.toArray (0 : I64) (odinUtf8EncodeRune (u64ToI32 p.1)).2
+                                Result.ok (@LoopStep.cont (OdinString × I64) OdinString (acc ++ sub, Int64.ofInt (idx : Int) + (Int64.ofInt (semi : Int) + (1 : I64))))
+                              else Result.ok (@LoopStep.cont (OdinString × I64) OdinString (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int)))
                             else Result.ok (@LoopStep.cont (OdinString × I64) OdinString (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int)))) =
                           (match
-                            (let (code, pok) :=
-                               if numStr.size == 0 then ((0 : U64), false)
-                               else
-                                 let start := if hs : 1 < numStr.size then if numStr[0] == (43 : U8) then 1 else 0 else 0
-                                 odinParseU64Loop numStr bNat start 0 0 (numStr.size - start)
-                             if pok && code ≤ (1114111 : U64) then
-                               let (rbuf, rlen) := odinUtf8EncodeRune (u64ToI32 code)
-                               some (rbuf.toArray.extract 0 rlen.toInt.toNat)
+                            (if hns : 0 < numStr.size then
+                               if numStr[0]'hns != (43 : U8) && (findByte numStr (95 : U8)).isNone then
+                                 let (code, pok) := odinParseU64Loop numStr bNat 0 0 0 numStr.size
+                                 if pok && isValidXmlCodepoint code then
+                                   let (rbuf, rlen) := odinUtf8EncodeRune (u64ToI32 code)
+                                   some (rbuf.toArray.extract 0 rlen.toInt.toNat)
+                                 else none
+                               else none
                              else none) with
                            | some rep => Result.ok (@LoopStep.cont (OdinString × I64) OdinString (acc ++ rep, Int64.ofInt ((idx + semi + 1 : Nat) : Int)))
                            | none => Result.ok (@LoopStep.cont (OdinString × I64) OdinString (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int)))) := by
-                        intro numStr bNat bI64 hb
-                        have hparse : odinStrconvParseU64 numStr bI64 =
-                            .ok (if numStr.size == 0 then ((0 : U64), false)
-                                 else
-                                   let start : Nat := if hs : 1 < numStr.size then if numStr[0] == (43 : U8) then 1 else 0 else 0
-                                   odinParseU64Loop numStr bNat start 0 0 (numStr.size - start)) := by
-                          rcases hb with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> (unfold odinStrconvParseU64; dsimp only; cases numStr.size == 0 <;> rfl)
-                        rw [hparse, result_bind_ok]
-                        generalize hp_def : (if numStr.size == 0 then ((0 : U64), false)
-                          else
-                            let start : Nat := if hs : 1 < numStr.size then if numStr[0] == (43 : U8) then 1 else 0 else 0
-                            odinParseU64Loop numStr bNat start 0 0 (numStr.size - start)) = parsed
-                        cases hp_mk : parsed with
-                        | mk code pok =>
-                          dsimp only
-                          cases hcond : (pok && decide (code ≤ (1114111 : U64)))
-                          · simp only [Bool.false_eq_true, ↓reduceIte]
-                          · simp only [↓reduceIte]
-                            have ⟨hr1, hr4⟩ := odinUtf8EncodeRune_len_bounds (u64ToI32 code)
-                            generalize hru_def : odinUtf8EncodeRune (u64ToI32 code) = enc
-                            rw [hru_def] at hr1 hr4
-                            cases enc with
-                            | mk rbuf rlen =>
-                              dsimp only at hr1 hr4 ⊢
-                              have hsub_r : sliceSub rbuf.toArray (0 : I64) rlen = .ok (rbuf.toArray.extract 0 rlen.toInt.toNat) := by
-                                unfold sliceSub
-                                have h0 : (0 : I64).toInt = 0 := rfl
-                                have hr_sz : rbuf.toArray.size = 4 := rbuf.size_toArray
-                                have h1 : ¬((0 : I64).toInt < 0) := by decide
-                                have h2 : ¬((0 : I64).toInt > rlen.toInt) := by omega
-                                have h3 : ¬(rlen.toInt.toNat > rbuf.toArray.size) := by omega
-                                simp only [h1, h2, h3, ↓reduceIte]
-                                rfl
-                              rw [hsub_r, result_bind_ok, hsemi_p1, hidx_adv]
+                        intro numStr bNat bI64 hns_max hb
+                        rw [sliceLen_of_size_le hns_max, result_bind_ok]
+                        have hns_to : (Int64.ofInt (numStr.size : Int)).toInt = (numStr.size : Int) := int64_toInt_ofInt_nat hns_max
+                        by_cases hns : 0 < numStr.size
+                        · have hgt0 : Int64.ofInt (numStr.size : Int) > (0 : I64) :=
+                            Int64.lt_iff_toInt_lt.mpr (by have h0 : (0 : I64).toInt = 0 := rfl; omega)
+                          simp only [hns, hgt0, ↓reduceDIte, ↓reduceIte]
+                          rw [sliceGet_of_lt (idx := 0) rfl hns, result_bind_ok]
+                          cases hplus : (numStr[0]'hns != (43 : U8))
+                          · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure_eq, result_bind_ok]
+                          · simp only [↓reduceIte, Bool.true_and, result_pure_eq, result_bind_ok]
+                            rw [odinStringIndexByte_eq_findByte numStr (95 : U8) hns_max, result_bind_ok]
+                            cases hfb95 : findByte numStr (95 : U8) with
+                            | some pos95 =>
+                              have ⟨_, hpos_lt, _, _⟩ := findByteAux_some_props numStr (95 : U8) 0 numStr.size pos95 (by omega) hfb95
+                              have hpos_to : (Int64.ofInt (pos95 : Int)).toInt = (pos95 : Int) := int64_toInt_ofInt_nat (by omega)
+                              have hnotlt : ¬(Int64.ofInt (pos95 : Int) < (0 : I64)) := by
+                                intro hlt0; have hlt0' := Int64.lt_iff_toInt_lt.mp hlt0; have h0 : (0 : I64).toInt = 0 := rfl; omega
+                              simp only [Option.isNone_some, decide_eq_false hnotlt, Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok]
+                            | none =>
+                              have hltm1 : ((-1 : I64) < (0 : I64)) := by decide
+                              simp only [Option.isNone_none, decide_eq_true hltm1, ↓reduceIte, result_pure_eq, result_bind_ok]
+                              have hnot43 : (numStr[0]'hns == (43 : U8)) = false := by
+                                cases h43 : (numStr[0]'hns == (43 : U8)) <;> simp [bne, h43] at hplus ⊢
+                              have hns_ne0 : (numStr.size == 0) = false := beq_eq_false_iff_ne.mpr (by omega)
+                              have hparse : odinStrconvParseU64 numStr bI64 = .ok (odinParseU64Loop numStr bNat 0 0 0 numStr.size) := by
+                                rcases hb with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> (
+                                  unfold odinStrconvParseU64
+                                  dsimp only
+                                  simp only [hns_ne0, Bool.false_eq_true, ↓reduceIte]
+                                  by_cases h1lt : 1 < numStr.size
+                                  · simp only [h1lt, ↓reduceDIte, hnot43, Bool.false_eq_true, ↓reduceIte, Nat.sub_zero]; rfl
+                                  · simp only [h1lt, ↓reduceDIte, Nat.sub_zero]; rfl)
+                              rw [hparse, result_bind_ok]
+                              generalize hp_def : odinParseU64Loop numStr bNat 0 0 0 numStr.size = parsed
+                              cases hp_mk : parsed with
+                              | mk code pok =>
+                                dsimp only
+                                unfold isValidXmlCodepoint
+                                have hcond_eq : (((pok && decide (code > (0 : U64))) && decide (code ≤ (1114111 : U64))) && (decide (code < (55296 : U64)) || decide (code > (57343 : U64)))) =
+                                    (pok && ((decide (code > (0 : U64)) && decide (code ≤ (1114111 : U64))) && (decide (code < (55296 : U64)) || decide (code > (57343 : U64))))) := by
+                                  cases pok <;> simp
+                                rw [hcond_eq]
+                                cases hcond : (pok && ((decide (code > (0 : U64)) && decide (code ≤ (1114111 : U64))) && (decide (code < (55296 : U64)) || decide (code > (57343 : U64)))))
+                                · simp only [Bool.false_eq_true, ↓reduceIte]
+                                · simp only [↓reduceIte]
+                                  have ⟨hr1, hr4⟩ := odinUtf8EncodeRune_len_bounds (u64ToI32 code)
+                                  generalize hru_def : odinUtf8EncodeRune (u64ToI32 code) = enc
+                                  rw [hru_def] at hr1 hr4
+                                  cases enc with
+                                  | mk rbuf rlen =>
+                                    dsimp only at hr1 hr4 ⊢
+                                    have hsub_r : sliceSub rbuf.toArray (0 : I64) rlen = .ok (rbuf.toArray.extract 0 rlen.toInt.toNat) := by
+                                      unfold sliceSub
+                                      have h0 : (0 : I64).toInt = 0 := rfl
+                                      have hr_sz : rbuf.toArray.size = 4 := rbuf.size_toArray
+                                      have h1 : ¬((0 : I64).toInt < 0) := by decide
+                                      have h2 : ¬((0 : I64).toInt > rlen.toInt) := by omega
+                                      have h3 : ¬(rlen.toInt.toNat > rbuf.toArray.size) := by omega
+                                      simp only [h1, h2, h3, ↓reduceIte]
+                                      rfl
+                                    rw [hsub_r, result_bind_ok, hsemi_p1, hidx_adv]
+                        · have hngt0 : ¬(Int64.ofInt (numStr.size : Int) > (0 : I64)) := by
+                            intro hgt0; have hgt0' := Int64.lt_iff_toInt_lt.mp hgt0; have h0 : (0 : I64).toInt = 0 := rfl; omega
+                          simp only [hns, hngt0, Bool.false_eq_true, ↓reduceDIte, ↓reduceIte, result_pure_eq, result_bind_ok]
                       by_cases hhex_t : (if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = true
                       · have he2 : 2 < ent.size := hhex_imp hhex_t
                         simp only [hhex_t, ↓reduceIte]
                         rw [show (2 : I64) = Int64.ofInt ((2 : Nat) : Int) from rfl,
                             sliceSub_of_nat (lo := 2) (hi := ent.size) (by omega) (Nat.le_refl _) hent_max,
                             result_bind_ok]
-                        exact hparse_finish (ent.extract 2 ent.size) 16 (16 : I64) (Or.inl ⟨rfl, rfl⟩)
+                        have hns_sz : ((ent.extract 2 ent.size).size : Int) ≤ i64MaxInt := by simp [Array.size_extract]; omega
+                        exact hparse_finish (ent.extract 2 ent.size) 16 (16 : I64) hns_sz (Or.inl ⟨rfl, rfl⟩)
                       · simp only [hhex_t, Bool.false_eq_true, ↓reduceIte]
                         rw [show (1 : I64) = Int64.ofInt ((1 : Nat) : Int) from rfl,
                             sliceSub_of_nat (lo := 1) (hi := ent.size) (by omega) (Nat.le_refl _) hent_max,
                             result_bind_ok]
-                        exact hparse_finish (ent.extract 1 ent.size) 10 (10 : I64) (Or.inr ⟨rfl, rfl⟩)
+                        have hns_sz : ((ent.extract 1 ent.size).size : Int) ≤ i64MaxInt := by simp [Array.size_extract]; omega
+                        exact hparse_finish (ent.extract 1 ent.size) 10 (10 : I64) hns_sz (Or.inr ⟨rfl, rfl⟩)
                   · have hne1 : ¬(Int64.ofInt (ent.size : Int) > (1 : I64)) := by
                       intro hlt1
                       have hlt1' := Int64.lt_iff_toInt_lt.mp hlt1
@@ -1447,7 +1503,7 @@ private theorem vec_escape_all_special : xml_escape vecAllSpecial = .ok vecAllSp
 private theorem vec_unescape_all_special : xml_unescape 32 vecAllSpecialEsc = .ok vecAllSpecial := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem decodeXmlEntity_num_eq (ent numStr : OdinString) (hex_m : Bool) (base start : Nat)
+private theorem decodeXmlEntity_num_eq (ent numStr : OdinString) (hex_m : Bool) (base : Nat)
     (code : U64) (rbuf : Vector U8 4) (rlen : I64) (out : OdinString)
     (h1 : 1 < ent.size)
     (hnot : (ent == #[97, 109, 112]) = false ∧ (ent == #[108, 116]) = false ∧
@@ -1457,10 +1513,11 @@ private theorem decodeXmlEntity_num_eq (ent numStr : OdinString) (hex_m : Bool) 
     (hhex : (if _h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = hex_m)
     (hnum : (if hex_m then ent.extract 2 ent.size else ent.extract 1 ent.size) = numStr)
     (hbase : (if hex_m then 16 else 10) = base)
-    (hns : numStr.size ≠ 0)
-    (hstart : (if hs : 1 < numStr.size then if numStr[0] == (43 : U8) then 1 else 0 else 0) = start)
-    (hparse : odinParseU64Loop numStr base start 0 0 (numStr.size - start) = (code, true))
-    (hle : code ≤ (1114111 : U64))
+    (hns : 0 < numStr.size)
+    (hnoplus : (numStr[0]'hns != (43 : U8)) = true)
+    (hnound : (findByte numStr (95 : U8)).isNone = true)
+    (hparse : odinParseU64Loop numStr base 0 0 0 numStr.size = (code, true))
+    (hvalid : isValidXmlCodepoint code = true)
     (henc : odinUtf8EncodeRune (u64ToI32 code) = (rbuf, rlen))
     (hout : rbuf.toArray.extract 0 rlen.toInt.toNat = out) :
     decodeXmlEntity ent = some out := by
@@ -1468,12 +1525,9 @@ private theorem decodeXmlEntity_num_eq (ent numStr : OdinString) (hex_m : Bool) 
   simp only [hnot.1, hnot.2.1, hnot.2.2.1, hnot.2.2.2.1, hnot.2.2.2.2,
     Bool.false_eq_true, ↓reduceIte, h1, ↓reduceDIte, hhash, beq_self_eq_true]
   subst hhex; subst hnum; subst hbase
-  have hnsb : ((if (if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = true then ent.extract 2 ent.size else ent.extract 1 ent.size).size == 0) = false :=
-    beq_eq_false_iff_ne.mpr hns
-  simp only [hnsb, Bool.false_eq_true, ↓reduceIte]
-  subst hstart
+  simp only [hns, ↓reduceDIte, hnoplus, hnound, Bool.and_self, ↓reduceIte]
   rw [hparse]
-  simp only [Bool.true_and, decide_eq_true hle, ↓reduceIte, henc, hout]
+  simp only [Bool.true_and, hvalid, ↓reduceIte, henc, hout]
 
 private theorem vec_unescape_num_entities : xml_unescape 32 vecNumEntities = .ok vecNumEntitiesOut := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]
@@ -1489,10 +1543,10 @@ private theorem vec_unescape_num_entities : xml_unescape 32 vecNumEntities = .ok
   have he3 : vecNumEntities.extract 12 18 = #[35, 120, 50, 48, 65, 67] := by decide
   have hd3 : decodeXmlEntity (vecNumEntities.extract 12 18) = some #[0xE2, 0x82, 0xAC] := by
     rw [he3]
-    exact decodeXmlEntity_num_eq #[35, 120, 50, 48, 65, 67] #[50, 48, 65, 67] true 16 0
+    exact decodeXmlEntity_num_eq #[35, 120, 50, 48, 65, 67] #[50, 48, 65, 67] true 16
       (0x20AC : U64) #v[0xE2, 0x82, 0xAC, 0] (3 : I64) #[0xE2, 0x82, 0xAC]
       (by decide) (by decide) rfl (by decide) (by decide) rfl (by decide) (by decide)
-      (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) (by decide)
   rw [show (19 : Nat) = 18 + 1 from rfl,
       unescapeLoop_step_entity vecNumEntities #[] #[65] 0 4 18 (by decide) rfl (by decide) (by decide) hd1]
   rw [show (#[] ++ #[(65 : U8)] : OdinString) = #[65] from rfl,
@@ -1515,77 +1569,98 @@ private theorem vec_unescape_amp_then_valid : xml_unescape 32 vecAmpThenValid = 
 private theorem vec_unescape_out_of_range : xml_unescape 32 vecOutOfRangeCharRef = .ok vecOutOfRangeCharRef := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem vec_unescape_bug_plus_dec : xml_unescape 16 vecBugPlusDec = .ok vecLetterA := by
+private theorem vec_unescape_fix_plus_dec : xml_unescape 16 vecBugPlusDec = .ok vecBugPlusDec := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem vec_unescape_bug_under_dec : xml_unescape 16 vecBugUnderDec = .ok vecLetterA := by
+private theorem vec_unescape_fix_under_dec : xml_unescape 16 vecBugUnderDec = .ok vecBugUnderDec := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem vec_unescape_bug_plus_hex : xml_unescape 16 vecBugPlusHex = .ok vecLetterA := by
+private theorem vec_unescape_fix_plus_hex : xml_unescape 16 vecBugPlusHex = .ok vecBugPlusHex := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem vec_unescape_bug_under_hex : xml_unescape 16 vecBugUnderHex = .ok vecLetterA := by
+private theorem vec_unescape_fix_under_hex : xml_unescape 16 vecBugUnderHex = .ok vecBugUnderHex := by
   rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem vec_unescape_bug_surrogate_dec : xml_unescape 16 vecBugSurrogateDec = .ok vecUtf8Replacement := by
-  rw [xml_unescape_exact _ _ (by decide) (by decide)]
-  unfold xmlUnescapeSpec
-  have hfb0 : findByte vecBugSurrogateDec (38 : U8) = some 0 := by decide
-  rw [hfb0]
-  have hsz : vecBugSurrogateDec.size = 8 := rfl
-  rw [hsz]
-  have he : vecBugSurrogateDec.extract 1 7 = #[35, 53, 53, 50, 57, 54] := by decide
-  have hd : decodeXmlEntity (vecBugSurrogateDec.extract 1 7) = some vecUtf8Replacement := by
-    rw [he]
-    exact decodeXmlEntity_num_eq #[35, 53, 53, 50, 57, 54] #[53, 53, 50, 57, 54] false 10 0
-      (55296 : U64) #v[0xEF, 0xBF, 0xBD, 0] (3 : I64) vecUtf8Replacement
-      (by decide) (by decide) rfl (by decide) (by decide) rfl (by decide) (by decide)
-      (by decide) (by decide) (by decide) (by decide)
-  rw [show (8 : Nat) = 7 + 1 from rfl,
-      unescapeLoop_step_entity vecBugSurrogateDec #[] vecUtf8Replacement 0 7 7 (by decide) rfl (by decide) (by decide) hd]
-  rw [show (0 + 7 + 1 : Nat) = 8 from rfl, show (7 : Nat) = 6 + 1 from rfl]
-  unfold xmlUnescapeLoopSpec; decide
+private theorem vec_unescape_fix_nul_dec : xml_unescape 16 vecBugNulDec = .ok vecBugNulDec := by
+  rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-private theorem vec_unescape_bug_surrogate_hex : xml_unescape 16 vecBugSurrogateHex = .ok vecUtf8Replacement := by
-  rw [xml_unescape_exact _ _ (by decide) (by decide)]
-  unfold xmlUnescapeSpec
-  have hfb0 : findByte vecBugSurrogateHex (38 : U8) = some 0 := by decide
-  rw [hfb0]
-  have hsz : vecBugSurrogateHex.size = 8 := rfl
-  rw [hsz]
-  have he : vecBugSurrogateHex.extract 1 7 = #[35, 120, 68, 56, 48, 48] := by decide
-  have hd : decodeXmlEntity (vecBugSurrogateHex.extract 1 7) = some vecUtf8Replacement := by
-    rw [he]
-    exact decodeXmlEntity_num_eq #[35, 120, 68, 56, 48, 48] #[68, 56, 48, 48] true 16 0
-      (0xD800 : U64) #v[0xEF, 0xBF, 0xBD, 0] (3 : I64) vecUtf8Replacement
-      (by decide) (by decide) rfl (by decide) (by decide) rfl (by decide) (by decide)
-      (by decide) (by decide) (by decide) (by decide)
-  rw [show (8 : Nat) = 7 + 1 from rfl,
-      unescapeLoop_step_entity vecBugSurrogateHex #[] vecUtf8Replacement 0 7 7 (by decide) rfl (by decide) (by decide) hd]
-  rw [show (0 + 7 + 1 : Nat) = 8 from rfl, show (7 : Nat) = 6 + 1 from rfl]
-  unfold xmlUnescapeLoopSpec; decide
+private theorem vec_unescape_fix_nul_hex : xml_unescape 16 vecBugNulHex = .ok vecBugNulHex := by
+  rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
 
-/-- Concrete golden vectors and machine-checked bug counterexamples for `xml_escape` and `xml_unescape`:
-    proves `xml.odin:41-43` violates XML 1.0 §4.1 by accepting `+` and `_` in numeric CharRefs
-    (`"&#+65;"`, `"&#6_5;"`, `"&#x+41;"`, `"&#x4_1;"` → `"A"`) and silently converting forbidden
-    UTF-16 surrogate codepoints (`"&#55296;"`, `"&#xD800;"`) into U+FFFD (`#[0xEF, 0xBF, 0xBD]`). -/
-theorem xml_unescape_vectors_and_bugs :
+private theorem vec_unescape_fix_surrogate_dec : xml_unescape 16 vecBugSurrogateDec = .ok vecBugSurrogateDec := by
+  rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
+
+private theorem vec_unescape_fix_surrogate_hex : xml_unescape 16 vecBugSurrogateHex = .ok vecBugSurrogateHex := by
+  rw [xml_unescape_exact _ _ (by decide) (by decide)]; decide
+
+/-- Universal + concrete fix-correctness theorem for former Stage 20 `xml_unescape` bugs (`xml.odin:41-43`):
+    1. Universal: `decodeXmlEntity` rejects EVERY numeric entity whose digits start with `'+'`, contain `'_'`,
+       or decode to `0`, a UTF-16 surrogate (`0xD800..0xDFFF`), or `> 0x10FFFF`.
+    2. Concrete: all former counterexamples (`"&#+65;"`, `"&#6_5;"`, `"&#x+41;"`, `"&#x4_1;"`, `"&#0;"`,
+       `"&#x0;"`, `"&#55296;"`, `"&#xD800;"`, `"&#x110000;"`) are preserved verbatim, while valid named
+       and numeric entities (`"&#65;&#x42;&#x20AC;"` -> `"AB€"`) still decode cleanly! -/
+theorem xml_unescape_rejects_non_xml_numeric_and_surrogates :
+    (∀ ent : OdinString, isInvalidXmlNumericEntity ent → decodeXmlEntity ent = none) ∧
     xml_escape vecAllSpecial = .ok vecAllSpecialEsc ∧
     xml_unescape 32 vecAllSpecialEsc = .ok vecAllSpecial ∧
     xml_unescape 32 vecNumEntities = .ok vecNumEntitiesOut ∧
     xml_unescape 32 vecUnknownEnt = .ok vecUnknownEnt ∧
     xml_unescape 32 vecAmpThenValid = .ok vecAmpThenValidOut ∧
     xml_unescape 32 vecOutOfRangeCharRef = .ok vecOutOfRangeCharRef ∧
-    xml_unescape 16 vecBugPlusDec = .ok vecLetterA ∧
-    xml_unescape 16 vecBugUnderDec = .ok vecLetterA ∧
-    xml_unescape 16 vecBugPlusHex = .ok vecLetterA ∧
-    xml_unescape 16 vecBugUnderHex = .ok vecLetterA ∧
-    xml_unescape 16 vecBugSurrogateDec = .ok vecUtf8Replacement ∧
-    xml_unescape 16 vecBugSurrogateHex = .ok vecUtf8Replacement :=
-  ⟨vec_escape_all_special, vec_unescape_all_special, vec_unescape_num_entities,
+    xml_unescape 16 vecBugPlusDec = .ok vecBugPlusDec ∧
+    xml_unescape 16 vecBugUnderDec = .ok vecBugUnderDec ∧
+    xml_unescape 16 vecBugPlusHex = .ok vecBugPlusHex ∧
+    xml_unescape 16 vecBugUnderHex = .ok vecBugUnderHex ∧
+    xml_unescape 16 vecBugNulDec = .ok vecBugNulDec ∧
+    xml_unescape 16 vecBugNulHex = .ok vecBugNulHex ∧
+    xml_unescape 16 vecBugSurrogateDec = .ok vecBugSurrogateDec ∧
+    xml_unescape 16 vecBugSurrogateHex = .ok vecBugSurrogateHex := by
+  refine ⟨?_, vec_escape_all_special, vec_unescape_all_special, vec_unescape_num_entities,
    vec_unescape_unknown, vec_unescape_amp_then_valid, vec_unescape_out_of_range,
-   vec_unescape_bug_plus_dec, vec_unescape_bug_under_dec, vec_unescape_bug_plus_hex,
-   vec_unescape_bug_under_hex, vec_unescape_bug_surrogate_dec, vec_unescape_bug_surrogate_hex⟩
+   vec_unescape_fix_plus_dec, vec_unescape_fix_under_dec, vec_unescape_fix_plus_hex,
+   vec_unescape_fix_under_hex, vec_unescape_fix_nul_dec, vec_unescape_fix_nul_hex,
+   vec_unescape_fix_surrogate_dec, vec_unescape_fix_surrogate_hex⟩
+  intro ent ⟨h1, hhash, hbad⟩
+  let hex_m := if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false
+  let numStr := if hex_m then ent.extract 2 ent.size else ent.extract 1 ent.size
+  let base := if hex_m then 16 else 10
+  have hne_named : (ent == #[97, 109, 112]) = false ∧ (ent == #[108, 116]) = false ∧
+      (ent == #[103, 116]) = false ∧ (ent == #[113, 117, 111, 116]) = false ∧
+      (ent == #[97, 112, 111, 115]) = false := by
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> (
+      apply beq_eq_false_iff_ne.mpr
+      intro heq
+      subst heq
+      simp at hhash)
+  unfold decodeXmlEntity
+  simp only [hne_named.1, hne_named.2.1, hne_named.2.2.1, hne_named.2.2.2.1, hne_named.2.2.2.2,
+    Bool.false_eq_true, ↓reduceIte, h1, ↓reduceDIte, hhash, beq_self_eq_true]
+  by_cases hns : 0 < numStr.size
+  · simp only [show (if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = hex_m from rfl,
+      show (if hex_m = true then ent.extract 2 ent.size else ent.extract 1 ent.size) = numStr from rfl,
+      show (if hex_m = true then 16 else 10) = base from rfl, hns, ↓reduceDIte]
+    rcases hbad with ⟨_, h43⟩ | ⟨j, hj, h95⟩ | hinv
+    · have hne43 : (numStr[0]'hns != (43 : U8)) = false := by rw [h43]; rfl
+      simp [hne43]
+    · have hnotnone : (findByte numStr (95 : U8)).isNone = false := by
+        cases hfb : findByte numStr (95 : U8) with
+        | some _ => rfl
+        | none =>
+          exfalso
+          have hne := findByteAux_none_implies numStr (95 : U8) 0 numStr.size hfb j hj (Nat.zero_le _) (by rw [Nat.zero_add]; exact hj)
+          exact hne h95
+      simp [hnotnone]
+    · cases hchk : (numStr[0]'hns != (43 : U8) && (findByte numStr (95 : U8)).isNone)
+      · simp
+      · simp only [↓reduceIte]
+        cases hp : odinParseU64Loop numStr base 0 0 0 numStr.size with
+        | mk code pok =>
+          rw [hp] at hinv
+          dsimp only at hinv ⊢
+          simp [hinv]
+  · simp only [show (if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = hex_m from rfl,
+      show (if hex_m = true then ent.extract 2 ent.size else ent.extract 1 ent.size) = numStr from rfl,
+      hns, ↓reduceDIte]
 
 /-! ## 3. `strip_etag_quotes` Proofs -/
 
@@ -1620,12 +1695,12 @@ private theorem decodeXmlEntity_size_bound (ent rep : OdinString)
                 have hnum : ∀ (p : U64 × Bool),
                     (match p with
                      | (code, pok) =>
-                       if (pok && decide (code ≤ (1114111 : U64))) = true then
+                       if (pok && isValidXmlCodepoint code) = true then
                          match odinUtf8EncodeRune (u64ToI32 code) with
                          | (rbuf, rlen) => some (rbuf.toArray.extract 0 rlen.toInt.toNat)
                        else none) = some rep → rep.size ≤ 4 := by
                   intro ⟨code, pok⟩ hp
-                  by_cases hc : (pok && decide (code ≤ (1114111 : U64))) = true
+                  by_cases hc : (pok && isValidXmlCodepoint code) = true
                   · simp only [hc, ↓reduceIte] at hp
                     cases henc : odinUtf8EncodeRune (u64ToI32 code) with
                     | mk rbuf rlen =>
@@ -1636,7 +1711,20 @@ private theorem decodeXmlEntity_size_bound (ent rep : OdinString)
                       have h4v := rbuf.size_toArray
                       omega
                   · simp only [hc, Bool.false_eq_true, ↓reduceIte] at hp; cases hp
-                exact ⟨hnum _ hdec, fun _ => hlen⟩
+                let hex_m := if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false
+                let numStr := if hex_m then ent.extract 2 ent.size else ent.extract 1 ent.size
+                let base := if hex_m then 16 else 10
+                by_cases hns : 0 < numStr.size
+                · simp only [show (if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = hex_m from rfl,
+                    show (if hex_m = true then ent.extract 2 ent.size else ent.extract 1 ent.size) = numStr from rfl,
+                    show (if hex_m = true then 16 else 10) = base from rfl, hns, ↓reduceDIte] at hdec
+                  by_cases hchk : (numStr[0]'hns != (43 : U8) && (findByte numStr (95 : U8)).isNone) = true
+                  · simp only [hchk, ↓reduceIte] at hdec
+                    exact ⟨hnum _ hdec, fun _ => hlen⟩
+                  · simp only [hchk, Bool.false_eq_true, ↓reduceIte] at hdec; cases hdec
+                · simp only [show (if h2 : 2 < ent.size then ent[1]'(by omega) == (120 : U8) || ent[1]'(by omega) == (88 : U8) else false) = hex_m from rfl,
+                    show (if hex_m = true then ent.extract 2 ent.size else ent.extract 1 ent.size) = numStr from rfl,
+                    hns, ↓reduceDIte] at hdec; cases hdec
               · simp only [hhash, Bool.false_eq_true, ↓reduceIte] at hdec; cases hdec
             · simp only [hlen, ↓reduceDIte] at hdec; cases hdec
 
@@ -2056,7 +2144,13 @@ private def xmlNextTagSpec (cur tag : OdinString) : Nat → OdinString × OdinSt
           if !odinStringHasPrefix cur1 tag then xmlNextTagSpec cur1 tag fuel
           else if hnc : tag.size < cur1.size then
             let nc := cur1[tag.size]'hnc
-            if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) && nc != (47 : U8) then
+            if nc == (47 : U8) then
+              if h2 : tag.size + 1 < cur1.size then
+                if cur1[tag.size + 1]'h2 == (62 : U8) then
+                  (#[], cur1.extract (tag.size + 2) cur1.size, true)
+                else xmlNextTagSpec cur1 tag fuel
+              else xmlNextTagSpec cur1 tag fuel
+            else if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) then
               xmlNextTagSpec cur1 tag fuel
             else
               match findByte (cur1.extract tag.size cur1.size) (62 : U8) with
@@ -2135,7 +2229,13 @@ private theorem xmlNextTagSpec_bounds (cur tag : OdinString) (fuel : Nat) :
                 if (!odinStringHasPrefix cur1 tag) = true then xmlNextTagSpec cur1 tag f
                 else if hnc : tag.size < cur1.size then
                   let nc := cur1[tag.size]'hnc
-                  if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) && nc != (47 : U8) then
+                  if nc == (47 : U8) then
+                    if h2 : tag.size + 1 < cur1.size then
+                      if cur1[tag.size + 1]'h2 == (62 : U8) then
+                        (#[], cur1.extract (tag.size + 2) cur1.size, true)
+                      else xmlNextTagSpec cur1 tag f
+                    else xmlNextTagSpec cur1 tag f
+                  else if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) then
                     xmlNextTagSpec cur1 tag f
                   else
                     match findByte (cur1.extract tag.size cur1.size) (62 : U8) with
@@ -2168,11 +2268,27 @@ private theorem xmlNextTagSpec_bounds (cur tag : OdinString) (fuel : Nat) :
           · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
             have hnc : tag.size < cur1.size := by omega
             simp only [hnc, ↓reduceDIte]
-            by_cases hbad : (cur1[tag.size]'hnc != (62 : U8) && cur1[tag.size]'hnc != (32 : U8) && cur1[tag.size]'hnc != (9 : U8) && cur1[tag.size]'hnc != (13 : U8) && cur1[tag.size]'hnc != (10 : U8) && cur1[tag.size]'hnc != (47 : U8)) = true
-            · simp only [hbad, ↓reduceIte]
-              have ⟨h1, h2, h3, h4⟩ := ih cur1
-              exact ⟨by omega, by omega, fun ht => by have := h3 ht; omega, h4⟩
-            · simp only [hbad, Bool.false_eq_true, ↓reduceIte]
+            by_cases hsl47 : (cur1[tag.size]'hnc == (47 : U8)) = true
+            · simp only [hsl47, ↓reduceIte]
+              by_cases h2 : tag.size + 1 < cur1.size
+              · simp only [h2, ↓reduceDIte]
+                cases (cur1[tag.size + 1]'h2 == (62 : U8))
+                · simp only [Bool.false_eq_true, ↓reduceIte]
+                  have ⟨h1, h2', h3, h4⟩ := ih cur1
+                  exact ⟨by omega, by omega, fun ht => by have := h3 ht; omega, h4⟩
+                · simp only [↓reduceIte]
+                  exact ⟨by simp, by simp [Array.size_extract]; omega,
+                         fun _ => by simp [Array.size_extract]; omega,
+                         fun h => by cases h⟩
+              · simp only [h2, ↓reduceDIte]
+                have ⟨h1, h2', h3, h4⟩ := ih cur1
+                exact ⟨by omega, by omega, fun ht => by have := h3 ht; omega, h4⟩
+            · simp only [hsl47, Bool.false_eq_true, ↓reduceIte]
+              by_cases hbad : (cur1[tag.size]'hnc != (62 : U8) && cur1[tag.size]'hnc != (32 : U8) && cur1[tag.size]'hnc != (9 : U8) && cur1[tag.size]'hnc != (13 : U8) && cur1[tag.size]'hnc != (10 : U8)) = true
+              · simp only [hbad, ↓reduceIte]
+                have ⟨h1, h2, h3, h4⟩ := ih cur1
+                exact ⟨by omega, by omega, fun ht => by have := h3 ht; omega, h4⟩
+              simp only [hbad, Bool.false_eq_true, ↓reduceIte]
               cases hgt : findByte (cur1.extract tag.size cur1.size) (62 : U8) with
               | none => simp
               | some gt =>
@@ -2259,7 +2375,11 @@ private def xmlOuterStep (fuel : Nat) (tag : OdinString) : XmlOuterSt → Result
     if !odinStringHasPrefix cur tag then
       return LoopStep.cont (after, cur, inner, ok)
     let nc ← sliceGet cur (← sliceLen tag)
-    if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) && nc != (47 : U8) then
+    if nc == (47 : U8) then
+      if (← (if ((← sliceLen tag) + (1 : I64)) < (← sliceLen cur) then (do pure ((← sliceGet cur ((← sliceLen tag) + (1 : I64))) == (62 : U8))) else pure false)) then
+        return LoopStep.ret (#[], ← sliceSub cur ((← sliceLen tag) + (2 : I64)) (← sliceLen cur), true)
+      return LoopStep.cont (after, cur, inner, ok)
+    if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) then
       return LoopStep.cont (after, cur, inner, ok)
     let gt ← odinStringIndexByte (← sliceSub cur (← sliceLen tag) (← sliceLen cur)) (62 : U8)
     if gt < (0 : I64) then
@@ -2467,7 +2587,11 @@ private theorem xml_next_tag_eq_spec (fuel : Nat) (src tag : OdinString)
               if !odinStringHasPrefix cur tag then
                 return LoopStep.cont (after, cur, inner, ok)
               let nc ← sliceGet cur (← sliceLen tag)
-              if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) && nc != (47 : U8) then
+              if nc == (47 : U8) then
+                if (← (if ((← sliceLen tag) + (1 : I64)) < (← sliceLen cur) then (do pure ((← sliceGet cur ((← sliceLen tag) + (1 : I64))) == (62 : U8))) else pure false)) then
+                  return LoopStep.ret (#[], ← sliceSub cur ((← sliceLen tag) + (2 : I64)) (← sliceLen cur), true)
+                return LoopStep.cont (after, cur, inner, ok)
+              if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) then
                 return LoopStep.cont (after, cur, inner, ok)
               let gt ← odinStringIndexByte (← sliceSub cur (← sliceLen tag) (← sliceLen cur)) (62 : U8)
               if gt < (0 : I64) then
@@ -2521,11 +2645,42 @@ private theorem xml_next_tag_eq_spec (fuel : Nat) (src tag : OdinString)
               rw [dite_eq_left hnc]
               rw [sliceGet_of_lt htag_to hnc, result_bind_ok]
               generalize hnc_def : cur1[tag.size]'hnc = nc
-              by_cases hbad : (nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) && nc != (47 : U8)) = true
-              · simp only [hbad, ↓reduceIte, result_bind_ok]
-                have h := ih cur1 after inner ok (by omega) (by omega) (by omega)
-                simpa only [result_pure_eq] using h
-              · simp only [hbad, Bool.false_eq_true, ↓reduceIte]
+              by_cases hsl47 : (nc == (47 : U8)) = true
+              · simp only [hsl47, ↓reduceIte]
+                rw [sliceLen_of_size_le hc1_max, result_bind_ok]
+                have ht1 : Int64.ofInt (tag.size : Int) + (1 : I64) = Int64.ofInt ((tag.size + 1 : Nat) : Int) :=
+                  int64_add_ofNat (a := tag.size) (b := 1) (by omega)
+                have ht1_to : (Int64.ofInt ((tag.size + 1 : Nat) : Int)).toInt = ((tag.size + 1 : Nat) : Int) :=
+                  int64_toInt_ofInt_nat (by omega)
+                have hc1_to : (Int64.ofInt (cur1.size : Int)).toInt = (cur1.size : Int) := int64_toInt_ofInt_nat hc1_max
+                rw [ht1]
+                by_cases h2 : tag.size + 1 < (cur.extract (lt + 1) cur.size).size
+                · have h2_i64 : Int64.ofInt ((tag.size + 1 : Nat) : Int) < Int64.ofInt (cur1.size : Int) :=
+                    Int64.lt_iff_toInt_lt.mpr (by omega)
+                  rw [dite_eq_left h2]
+                  simp only [h2_i64, ↓reduceIte]
+                  rw [sliceGet_of_lt ht1_to h2, result_bind_ok]
+                  cases h62 : ((cur.extract (lt + 1) cur.size)[tag.size + 1]'h2 == (62 : U8))
+                  · simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+                    have h := ih cur1 after inner ok (by omega) (by omega) (by omega)
+                    simpa only [result_pure_eq] using h
+                  · simp only [↓reduceIte, result_bind_ok]
+                    have ht2 : Int64.ofInt (tag.size : Int) + (2 : I64) = Int64.ofInt ((tag.size + 2 : Nat) : Int) :=
+                      int64_add_ofNat (a := tag.size) (b := 2) (by omega)
+                    rw [ht2, sliceSub_of_nat (lo := tag.size + 2) (hi := cur1.size) (by omega) (Nat.le_refl _) hc1_max, result_bind_ok]
+                    rfl
+                · have hnot2 : ¬(Int64.ofInt ((tag.size + 1 : Nat) : Int) < Int64.ofInt (cur1.size : Int)) := by
+                    intro hlt2; have hlt2' := Int64.lt_iff_toInt_lt.mp hlt2; omega
+                  rw [dite_eq_right h2]
+                  simp only [hnot2, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+                  have h := ih cur1 after inner ok (by omega) (by omega) (by omega)
+                  simpa only [result_pure_eq] using h
+              · simp only [hsl47, Bool.false_eq_true, ↓reduceIte]
+                by_cases hbad : (nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8)) = true
+                · simp only [hbad, ↓reduceIte, result_bind_ok]
+                  have h := ih cur1 after inner ok (by omega) (by omega) (by omega)
+                  simpa only [result_pure_eq] using h
+                simp only [hbad, Bool.false_eq_true, ↓reduceIte]
                 rw [sliceLen_of_size_le hc1_max, result_bind_ok]
                 rw [sliceSub_of_nat (lo := tag.size) (hi := cur1.size) (by omega) (Nat.le_refl _) hc1_max, result_bind_ok]
                 have hgt_sz : (cur1.extract tag.size cur1.size).size = cur1.size - tag.size := by
@@ -2687,7 +2842,13 @@ theorem xml_next_tag_self_closing (fuel : Nat) (tag after : OdinString)
           (if (!odinStringHasPrefix cur1 tag) = true then xmlNextTagSpec cur1 tag k
            else if hnc : tag.size < cur1.size then
              let nc := cur1[tag.size]'hnc
-             if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) && nc != (47 : U8) then
+             if nc == (47 : U8) then
+               if h2 : tag.size + 1 < cur1.size then
+                 if cur1[tag.size + 1]'h2 == (62 : U8) then
+                   (#[], cur1.extract (tag.size + 2) cur1.size, true)
+                 else xmlNextTagSpec cur1 tag k
+               else xmlNextTagSpec cur1 tag k
+             else if nc != (62 : U8) && nc != (32 : U8) && nc != (9 : U8) && nc != (13 : U8) && nc != (10 : U8) then
                xmlNextTagSpec cur1 tag k
              else
                match findByte (cur1.extract tag.size cur1.size) (62 : U8) with
@@ -2731,51 +2892,30 @@ theorem xml_next_tag_self_closing (fuel : Nat) (tag after : OdinString)
       have heq : (#[(47 : U8), 62])[tag.size - tag.size]'(by rw [h0]; decide) = (#[(47 : U8), 62])[0]'(by decide) := by congr 1
       exact heq
     rw [hnc47]
-    have hnotbad : ((47 : U8) != (62 : U8) && (47 : U8) != (32 : U8) && (47 : U8) != (9 : U8) && (47 : U8) != (13 : U8) && (47 : U8) != (10 : U8) && (47 : U8) != (47 : U8)) = false := by decide
-    simp only [hnotbad, Bool.false_eq_true, ↓reduceIte]
-    have hgt_sub : (tag ++ #[(47 : U8), 62] ++ after).extract tag.size (tag ++ #[(47 : U8), 62] ++ after).size =
-        #[(47 : U8), 62] ++ after := by
-      rw [Array.append_assoc]
-      exact array_extract_suffix tag (#[(47 : U8), 62] ++ after)
-    rw [hgt_sub]
-    have hgt1 : findByte (#[(47 : U8), 62] ++ after) (62 : U8) = some 1 := by
-      unfold findByte
-      have hsz2 : (#[(47 : U8), 62] : OdinString).size = 2 := rfl
-      have h1lt : 1 < (#[(47 : U8), 62] ++ after).size := by rw [Array.size_append, hsz2]; omega
-      have hat1 : (#[(47 : U8), 62] ++ after)[1]'h1lt = (62 : U8) := by
-        rw [Array.getElem_append_left (by decide)]; rfl
-      apply findByteAux_of_first _ (62 : U8) 0 _ 1 (Nat.zero_le _) (by rw [Nat.zero_add]; exact h1lt) h1lt hat1
-      intro j hj _ hjlt
-      have hj0 : j = 0 := by omega
-      subst hj0
-      rw [Array.getElem_append_left (by decide)]; decide
-    rw [hgt1]
-    dsimp only
-    have hcond : 1 > 0 ∧ tag.size + 1 - 1 < (tag ++ #[(47 : U8), 62] ++ after).size := ⟨by omega, by omega⟩
-    rw [dite_eq_left hcond]
-    have hsl : (tag ++ #[(47 : U8), 62] ++ after)[tag.size + 1 - 1]'(hcond.2) = (47 : U8) := by
-      have heq : tag.size + 1 - 1 = tag.size := by omega
-      have hget : (tag ++ #[(47 : U8), 62] ++ after)[tag.size + 1 - 1]'(hcond.2) =
-          (tag ++ #[(47 : U8), 62] ++ after)[tag.size]'hnc_lt := by congr 1
-      rw [hget, hnc47]
-    rw [hsl]
-    simp only [beq_self_eq_true, ↓reduceIte]
-    have hafter : (tag ++ #[(47 : U8), 62] ++ after).extract (tag.size + 1 + 1) (tag ++ #[(47 : U8), 62] ++ after).size = after := by
-      have hszp : (tag ++ #[(47 : U8), 62]).size = tag.size + 1 + 1 := by
+    have h2_lt : tag.size + 1 < (tag ++ #[(47 : U8), 62] ++ after).size := by
+      have h2 : (#[(47 : U8), 62] : OdinString).size = 2 := rfl
+      rw [Array.size_append, Array.size_append, h2]; omega
+    have h62 : (tag ++ #[(47 : U8), 62] ++ after)[tag.size + 1]'h2_lt = (62 : U8) := by
+      rw [Array.getElem_append_left (by have h2 : (#[(47 : U8), 62] : OdinString).size = 2 := rfl; rw [Array.size_append, h2]; omega)]
+      rw [Array.getElem_append_right (by omega)]
+      have h1 : tag.size + 1 - tag.size = 1 := by omega
+      have heq : (#[(47 : U8), 62])[tag.size + 1 - tag.size]'(by rw [h1]; decide) = (#[(47 : U8), 62])[1]'(by decide) := by congr 1
+      exact heq
+    simp only [beq_self_eq_true, h2_lt, ↓reduceDIte, ↓reduceIte, h62]
+    have hafter : (tag ++ #[(47 : U8), 62] ++ after).extract (tag.size + 2) (tag ++ #[(47 : U8), 62] ++ after).size = after := by
+      have hszp : (tag ++ #[(47 : U8), 62]).size = tag.size + 2 := by
         have h2 : (#[(47 : U8), 62] : OdinString).size = 2 := rfl
         rw [Array.size_append, h2]
       rw [← hszp]
       exact array_extract_suffix (tag ++ #[(47 : U8), 62]) after
     rw [hafter]
 
-/-- Five machine-checked bug counterexamples in unmodified `xml.odin:75-89`:
-    1. Malformed `<Code/foo>err</Code>` accepted as `<Code>` (`xml.odin:75` allows `/` without checking `/>`).
-    2. Attribute containing `>` (`<Code a="1>2">ok</Code>`) truncates opening tag, yielding corrupted inner `"2\">ok"`.
-    3. Nested same-name tags (`<T><a><T>b</T></a></T>`) break on inner `</T>`, yielding `"<a><T>b"` + `"</a></T>"`.
-    4. Valid XML 1.0 §3.1 closing-tag whitespace (`<Code>ok</Code >`) is rejected.
-    5. XML comment spoofing (`<!--<Code>Fake</Code>--><Code>Real</Code>`) extracts `"Fake"`. -/
-theorem xml_next_tag_bug_counterexamples :
-    xml_next_tag 32 vecTagBugSlash tagCode = .ok (vecErrStr, #[], true) ∧
+/-- Fix-correctness theorem for former Stage 20 `xml_next_tag` slash-in-name bug (`xml.odin:75`):
+    `<Code/foo>err</Code>` is now REJECTED (`Result.ok (#[], #[], false)`), while remaining
+    lightweight-scanner scope boundaries (attribute `>`, nested same-name tags, closing-tag whitespace,
+    and XML comments) are documented verbatim. -/
+theorem xml_next_tag_rejects_slash_in_name :
+    xml_next_tag 32 vecTagBugSlash tagCode = .ok (#[], #[], false) ∧
     xml_next_tag 32 vecTagBugAttrGt tagCode = .ok (vecAttrGtCorrupt, #[], true) ∧
     xml_next_tag 32 vecTagBugNested vecTagT = .ok (vecNestedInner, vecNestedAfter, true) ∧
     xml_next_tag 32 vecTagBugCloseWs tagCode = .ok (#[], #[], false) ∧
