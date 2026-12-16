@@ -218,25 +218,8 @@ def decodeBlocksAux (data : OdinSlice U8) (isI32 : Bool) (want valsPerMini miniC
             | some (pos3, cur', acc') =>
               decodeBlocksAux data isI32 want valsPerMini miniCount rem pos3 cur' acc'
 
-/-- Header safety predicate: excludes the two signed-overflow domains where
-unmodified TinyQuery `encodings.odin` exhibits UB/corruption (`block_size_u ≥ 2^63`
-and `(vals_per_mini * maxBw) > i64MaxInt` / `data.size + mini_bytes > i64MaxInt`). -/
-def safeHeaderRange (data : OdinSlice U8) (pos0 : Nat) (isI32 : Bool) : Prop :=
-  match decodeUvarintAt data pos0 with
-  | none => True
-  | some (bsU, p1) =>
-    match decodeUvarintAt data p1 with
-    | none => True
-    | some (mcU, _) =>
-      bsU.toNat ≤ i64MaxInt.toNat ∧
-      (mcU.toNat > 0 →
-        let vpm := bsU.toNat / mcU.toNat
-        let maxBw := if isI32 then 32 else 64
-        vpm * maxBw ≤ i64MaxInt.toNat ∧
-        data.size + (vpm * maxBw) / 8 + 1024 ≤ i64MaxInt.toNat)
-
 /-- Reference Parquet `DELTA_BINARY_PACKED` decoder.
-Returns `some (decodedValues, endPos)` iff the stream at `pos0` is valid. -/
+Returns `some (decodedValues, endPos)` iff the stream at `pos0` is valid (with `1 ≤ block_size ≤ i64MaxInt`). -/
 def decodeDeltaRef (data : OdinSlice U8) (pos0 want : Nat) (isI32 : Bool) :
     Option (Array I64 × Nat) :=
   match decodeUvarintAt data pos0 with
@@ -251,11 +234,11 @@ def decodeDeltaRef (data : OdinSlice U8) (pos0 want : Nat) (isI32 : Bool) :
         match decodeZigzagAt data p3 with
         | none => none
         | some (firstVal, p4) =>
-          if bsU == 0 || mcU == 0 || mcU > 1024 then none
+          if bsU == 0 || bsU > i64ToU64 (Int64.ofInt i64MaxInt) || mcU == 0 || mcU > 1024 then none
           else
             let bs := bsU.toNat
             let mc := mcU.toNat
-            if bs % mc ≠ 0 || (u64ToI64 totU).toInt ≠ (want : Int) then none
+            if bs % mc ≠ 0 || totU.toNat ≠ want then none
             else
               let vpm := bs / mc
               if vpm == 0 || vpm % 8 ≠ 0 then none

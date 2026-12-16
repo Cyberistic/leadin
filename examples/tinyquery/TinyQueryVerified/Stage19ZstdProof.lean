@@ -1297,14 +1297,17 @@ theorem fse_build_rle_exact (tbl : FSE_Table) (sym : U8) :
     simp only [Vector.getElem_set, show (0 : I64).toInt.toNat = 0 by decide, ↓reduceIte]
     refine ⟨by have : sym.toNat < 256 := sym.toFin.isLt; omega, by decide, by decide⟩
 
-/-- `fse_build` cleanly rejects any accuracy log outside `[0, 9]` without modifying `tbl`. -/
+/-- `fse_build` cleanly rejects any accuracy log outside RFC 8878 `[5, 9]` (including `log = 1`
+    and `log = 3`) without UB or modifying `tbl`. -/
 theorem fse_build_rejects_bad_log (fuel : Nat) (tbl : FSE_Table) (norm : OdinSlice I16) (log : I64)
-    (hbad : log.toInt < 0 ∨ log.toInt > 9) :
+    (hbad : log.toInt < 5 ∨ log.toInt > 9) :
     fse_build fuel (some tbl) norm log = .ok (false, some tbl) := by
   unfold fse_build
-  have hcond : ((decide (log < (0 : I64))) || (decide (log > (9 : I64)))) = true := by
+  have hcond : ((decide (log < (5 : I64))) || (decide (log > (9 : I64)))) = true := by
     rcases hbad with hlt | hgt
-    · have h1 : log < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by exact hlt)
+    · have h1 : log < (5 : I64) := Int64.lt_iff_toInt_lt.mpr (by
+        have h5 : (5 : I64).toInt = 5 := rfl
+        omega)
       simp [h1]
     · have h2 : log > (9 : I64) := Int64.lt_iff_toInt_lt.mpr (by
         have h9 : (9 : I64).toInt = 9 := rfl
@@ -1312,430 +1315,76 @@ theorem fse_build_rejects_bad_log (fuel : Nat) (tbl : FSE_Table) (norm : OdinSli
       simp [h2]
   simp only [hcond, ↓reduceIte, result_pure_eq]
 
-/-- Helper for the `log ∈ {1, 3}` even-step bug in `fse_build`:
-    whenever `((0 + step) &&& mask) = 0` and `¬ ((0 : I64) > high)`, running the inner
-    `rangeLoopNat` `n` times starting at `pos = 0` writes ONLY to `entries[0]`, leaves `pos = 0`,
-    and never touches any slot `idx > 0`. -/
-private theorem fse_stuck_slot0_loop
-    (fuel : Nat) (hfuel : 1 ≤ fuel) (high mask size step : I64) (sym_next : Vector U16 256)
-    (symByte : U8)
-    (hstep0 : (((0 : I64) + step) &&& mask) = (0 : I64))
-    (hnot_hi : ¬ ((0 : I64) > high))
-    (body : I64 → (I64 × I64 × I64 × I64 × I64 × Vector U16 256 × Option FSE_Table) →
-      Result (LoopStep (I64 × I64 × I64 × I64 × I64 × Vector U16 256 × Option FSE_Table)
-        (OdinBool × Option FSE_Table)))
-    (hbody : ∀ k tbl_i,
-      body k (high, mask, (0 : I64), size, step, sym_next, some tbl_i) = do
-        let e0 ← fixedGetI64 tbl_i.entries (0 : I64)
-        let entries' ← fixedSetI64 tbl_i.entries (0 : I64) { e0 with sym := symByte }
-        let pos' := ((0 : I64) + step) &&& mask
-        match ← whileLoop fuel
-          (fun st => pure (st.2.2.1 > st.1))
-          (fun st => pure (.cont (st.1, st.2.1, (st.2.2.1 + st.2.2.2.2.1) &&& st.2.1,
-            st.2.2.2.1, st.2.2.2.2.1, st.2.2.2.2.2.1, st.2.2.2.2.2.2)))
-          (high, mask, pos', size, step, sym_next, some { tbl_i with entries := entries' }) with
-        | .ret r => pure (.ret r)
-        | .done d => pure (.cont d)) :
-    ∀ (n : Nat) (cur : Int) (tbl_cur : FSE_Table),
-      ∃ tbl_out : FSE_Table,
-        rangeLoopNat cur n (high, mask, (0 : I64), size, step, sym_next, some tbl_cur) body =
-          .ok (.done (high, mask, (0 : I64), size, step, sym_next, some tbl_out)) ∧
-        tbl_out.log = tbl_cur.log ∧
-        (n > 0 → tbl_out.entries[0].sym = symByte) ∧
-        (∀ i (hi : i < 512), i ≠ 0 → tbl_out.entries[i]'hi = tbl_cur.entries[i]'hi) := by
-  intro n
-  induction n with
-  | zero =>
-    intro cur tbl_cur
-    unfold rangeLoopNat
-    exact ⟨tbl_cur, rfl, rfl, fun h => absurd h (by omega), fun _ _ _ => rfl⟩
-  | succ m ih =>
-    intro cur tbl_cur
-    unfold rangeLoopNat
-    rw [hbody]
-    rw [fixedGetI64_of_lt tbl_cur.entries (0 : I64) (by decide) (by decide), result_bind_ok,
-        fixedSetI64_of_lt tbl_cur.entries (0 : I64) _ (by decide) (by decide), result_bind_ok]
-    obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 1 := ⟨fuel - 1, by omega⟩
-    unfold whileLoop
-    simp only [hstep0, hnot_hi, decide_false, Bool.not_false, ↓reduceIte,
-               result_pure_eq, result_bind_ok]
-    let tbl_next : FSE_Table :=
-      { tbl_cur with
-        entries := tbl_cur.entries.set (0 : I64).toInt.toNat
-          { tbl_cur.entries[(0 : I64).toInt.toNat] with sym := symByte } (by decide) }
-    obtain ⟨tbl_out, hloop, hlog, hsym0, hother⟩ := ih (cur + 1) tbl_next
-    rw [hloop]
-    refine ⟨tbl_out, rfl, hlog, ?_, ?_⟩
-    · intro _
-      cases m with
-      | zero =>
-        unfold rangeLoopNat at hloop
-        have heq : tbl_out = tbl_next := by
-          injection hloop with h1; injection h1 with h2
-          have := congrArg (fun x => x.2.2.2.2.2.2) h2
-          injection this with h3
-          exact h3.symm
-        subst heq
-        simp [tbl_next]
-      | succ _ => exact hsym0 (by omega)
-    · intro i hi hne
-      rw [hother i hi hne]
-      have h0ne : (0 : I64).toInt.toNat ≠ i := by
-        have : (0 : I64).toInt.toNat = 0 := rfl; omega
-      simp only [tbl_next, Vector.getElem_set, h0ne, ↓reduceIte]
+/-- `fse_build` cleanly rejects any normalized-probability slice longer than 256 symbols
+    (preventing `sym_next[256]` OOB) without modifying `tbl`. -/
+theorem fse_build_rejects_oversized_norm (fuel : Nat) (tbl : FSE_Table) (norm : OdinSlice I16) (log : I64)
+    (hlog_lo : 5 ≤ log.toInt) (hlog_hi : log.toInt ≤ 9)
+    (hover : 256 < norm.size) (hmax : (norm.size : Int) ≤ i64MaxInt) :
+    fse_build fuel (some tbl) norm log = .ok (false, some tbl) := by
+  unfold fse_build sliceLen
+  have hlog_ok : ((decide (log < (5 : I64))) || (decide (log > (9 : I64)))) = false := by
+    have h1 : ¬ (log < (5 : I64)) := by
+      rw [Int64.lt_iff_toInt_lt]; have h5 : (5 : I64).toInt = 5 := rfl; omega
+    have h2 : ¬ (log > (9 : I64)) := by
+      change ¬ ((9 : I64) < log); rw [Int64.lt_iff_toInt_lt]; have h9 : (9 : I64).toInt = 9 := rfl; omega
+    simp [h1, h2]
+  have hlen_ok : ¬ ((norm.size : Int) > i64MaxInt) := by omega
+  have hsz_toInt : (Int64.ofInt (norm.size : Int)).toInt = (norm.size : Int) := by
+    rw [Int64.toInt_ofInt]
+    unfold i64MaxInt at hmax
+    exact Int.bmod_eq_of_le (by change -(18446744073709551616 / 2 : Int) ≤ _; omega)
+      (by change _ < ((18446744073709551616 + 1) / 2 : Int); omega)
+  have hgt256 : Int64.ofInt (norm.size : Int) > (256 : I64) := by
+    change (256 : I64) < Int64.ofInt (norm.size : Int)
+    rw [Int64.lt_iff_toInt_lt, hsz_toInt]
+    have h256 : (256 : I64).toInt = 256 := rfl
+    omega
+  simp only [hlog_ok, Bool.false_eq_true, ↓reduceIte, hlen_ok, result_bind_ok, hgt256, result_pure_eq]
 
-private theorem fse_stuck_slot0_bind_elim {α : Type} {P : Result α → Prop}
-    (fuel : Nat) (hfuel : 1 ≤ fuel) (high mask size step : I64) (sym_next : Vector U16 256)
-    (symByte : U8) (n : Nat) (cur : Int) (tbl_cur : FSE_Table)
-    (hstep0 : (((0 : I64) + step) &&& mask) = (0 : I64))
-    (hnot_hi : ¬ ((0 : I64) > high))
-    (body : I64 → (I64 × I64 × I64 × I64 × I64 × Vector U16 256 × Option FSE_Table) →
-      Result (LoopStep (I64 × I64 × I64 × I64 × I64 × Vector U16 256 × Option FSE_Table)
-        (OdinBool × Option FSE_Table)))
-    (cont : LoopOut (I64 × I64 × I64 × I64 × I64 × Vector U16 256 × Option FSE_Table)
-      (OdinBool × Option FSE_Table) → Result α)
-    (hbody : ∀ k tbl_i,
-      body k (high, mask, (0 : I64), size, step, sym_next, some tbl_i) = do
-        let e0 ← fixedGetI64 tbl_i.entries (0 : I64)
-        let entries' ← fixedSetI64 tbl_i.entries (0 : I64) { e0 with sym := symByte }
-        let pos' := ((0 : I64) + step) &&& mask
-        match ← whileLoop fuel
-          (fun st => pure (st.2.2.1 > st.1))
-          (fun st => pure (.cont (st.1, st.2.1, (st.2.2.1 + st.2.2.2.2.1) &&& st.2.1,
-            st.2.2.2.1, st.2.2.2.2.1, st.2.2.2.2.2.1, st.2.2.2.2.2.2)))
-          (high, mask, pos', size, step, sym_next, some { tbl_i with entries := entries' }) with
-        | .ret r => pure (.ret r)
-        | .done d => pure (.cont d))
-    (hcont : ∀ tbl_out : FSE_Table,
-      tbl_out.log = tbl_cur.log →
-      (n > 0 → tbl_out.entries[0].sym = symByte) →
-      (∀ i (hi : i < 512), i ≠ 0 → tbl_out.entries[i]'hi = tbl_cur.entries[i]'hi) →
-      P (cont (.done (high, mask, (0 : I64), size, step, sym_next, some tbl_out)))) :
-    P (rangeLoopNat cur n (high, mask, (0 : I64), size, step, sym_next, some tbl_cur) body >>= cont) := by
-  obtain ⟨tbl_out, hloop, hlog, hsym0, hother⟩ :=
-    fse_stuck_slot0_loop fuel hfuel high mask size step sym_next symByte hstep0 hnot_hi body hbody n cur tbl_cur
-  rw [hloop, result_bind_ok]
-  exact hcont tbl_out hlog hsym0 hother
+/-- Universal RFC 8878 §4.1.1 step-coprimality safety theorem: for EVERY accuracy log accepted
+    by patched `fse_build` (`5 ≤ log ≤ 9`), `size = 2^log` and `step = (size >> 1) + (size >> 3) + 3`
+    is strictly odd and coprime to `size`, guaranteeing a single full cycle over all table slots. -/
+theorem fse_build_step_odd_and_coprime (log : Nat) (hlo : 5 ≤ log) (hhi : log ≤ 9) :
+    let size := 2 ^ log
+    let step := size / 2 + size / 8 + 3
+    step % 2 = 1 ∧ Nat.Coprime step size := by
+  have hcases : log = 5 ∨ log = 6 ∨ log = 7 ∨ log = 8 ∨ log = 9 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl <;> decide
 
-/-- **REAL TINYQUERY BUG (`zstd.odin:196,213`) — Stale Table Corruption for `log = 1`**:
-    `fse_build` accepts `log = 1` (`size = 2`), where `step = (size >> 1) + (size >> 3) + 3 = 4`
-    is EVEN, so `pos = (pos + step) & 1` stays stuck at `0` on every write.
-    Starting from ANY table whose `entries[1].sym = 1` (e.g. reused after a previous block or
-    `fse_build_rle`), `fse_build` with `norm = #[1, 1]` and `log = 1` returns `ok = true` while
-    silently dropping symbol `0` — BOTH slots `entries[0]` and `entries[1]` emit symbol `1`! -/
-theorem fse_build_log1_stale_corruption_bug (fuel : Nat) (tbl : FSE_Table)
-    (hfuel : 1 ≤ fuel) (hstale : (tbl.entries[1]'(Nat.succ_lt_succ (Nat.zero_lt_succ 510))).sym = (1 : U8)) :
-    ∃ tbl' : FSE_Table,
-      fse_build fuel (some tbl) (#[1, 1] : OdinSlice I16) (1 : I64) = .ok (true, some tbl') ∧
-      tbl'.log = (1 : I64) ∧
-      (tbl'.entries[0]'(Nat.zero_lt_succ 511)).sym = (1 : U8) ∧
-      (tbl'.entries[1]'(Nat.succ_lt_succ (Nat.zero_lt_succ 510))).sym = (1 : U8) := by
-  unfold fse_build
-  have hlog_ok : ¬ (((1 : I64) < (0 : I64)) || ((1 : I64) > (9 : I64))) = true := by decide
-  simp only [hlog_ok, Bool.false_eq_true, ↓reduceIte, derefMut, result_bind_ok]
-  rw [show i64Shl (1 : I64) (u64ToI64 (i64ToU64 (1 : I64))) = .ok (2 : I64) by decide, result_bind_ok]
+/-- **Stage 19 BUG #1 FIXED (`zstd.odin:196,213`)**: `fse_build` with `log = 1` and `norm = #[1, 1]`
+    no longer corrupts stale table entries — it rejects `log = 1` immediately without modifying `tbl`. -/
+theorem fse_build_log1_stale_corruption_fixed (fuel : Nat) (tbl : FSE_Table) :
+    fse_build fuel (some tbl) (#[1, 1] : OdinSlice I16) (1 : I64) = .ok (false, some tbl) :=
+  fse_build_rejects_bad_log fuel tbl (#[1, 1] : OdinSlice I16) (1 : I64) (Or.inl (by decide))
+
+/-- **Stage 19 BUG #2 FIXED (`zstd.odin:196,213`)**: `fse_build` with `log = 1` and `norm = #[0, 2]`
+    no longer hits shift-overflow UB — it cleanly returns `(false, some tbl)`. -/
+theorem fse_build_log1_shift_ub_fixed (fuel : Nat) (tbl : FSE_Table) :
+    fse_build fuel (some tbl) (#[0, 2] : OdinSlice I16) (1 : I64) = .ok (false, some tbl) :=
+  fse_build_rejects_bad_log fuel tbl (#[0, 2] : OdinSlice I16) (1 : I64) (Or.inl (by decide))
+
+/-- **Stage 19 BUG #3 FIXED (`zstd.odin:196,213`)**: `fse_build` with `log = 3` and `norm = #[0, 8]`
+    no longer hits shift-overflow UB — it cleanly returns `(false, some tbl)`. -/
+theorem fse_build_log3_shift_ub_fixed (fuel : Nat) (tbl : FSE_Table) :
+    fse_build fuel (some tbl) (#[0, 8] : OdinSlice I16) (3 : I64) = .ok (false, some tbl) :=
+  fse_build_rejects_bad_log fuel tbl (#[0, 8] : OdinSlice I16) (3 : I64) (Or.inl (by decide))
+
+/-- `fse_build` also rejects an empty distribution (`total = 0 ≠ 32`) at valid `log = 5`,
+    eliminating stale-table shift-overflow UB on under-populated distributions. -/
+theorem fse_build_rejects_empty_norm (fuel : Nat) (tbl : FSE_Table) :
+    fse_build fuel (some tbl) (#[] : OdinSlice I16) (5 : I64) =
+      .ok (false, some { tbl with log := (5 : I64) }) := by
+  unfold fse_build sliceLen
+  have hlog : ((decide ((5 : I64) < (5 : I64))) || (decide ((5 : I64) > (9 : I64)))) = false := by decide
+  have hlen : ¬ (((#[] : OdinSlice I16).size : Int) > i64MaxInt) := by decide
+  have h256 : ¬ (Int64.ofInt ((#[] : OdinSlice I16).size : Int) > (256 : I64)) := by decide
+  simp only [hlog, Bool.false_eq_true, ↓reduceIte, hlen, result_bind_ok, h256, derefMut]
+  rw [show i64Shl (1 : I64) (u64ToI64 (i64ToU64 (5 : I64))) = .ok (32 : I64) by decide, result_bind_ok]
   unfold sliceLoop
-  have hsz_ok : ¬ (((#[(1 : I16), (1 : I16)] : OdinSlice I16).size : Int) > i64MaxInt) := by decide
-  rw [ite_eq_right hsz_ok]
+  simp only [hlen, ↓reduceIte]
   unfold sliceLoopAux
-  simp only [show (0 : Nat) < (#[(1 : I16), (1 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(1 : I16), (1 : I16)] : OdinSlice I16)[0] = (1 : I16) from rfl,
-             show ((1 : I16) == -(1 : I16)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-             show (1 : I16) > (0 : I16) by decide]
-  rw [fixedSetI64_of_lt _ (Int64.ofInt (0 : Nat)) (i16ToU16 (1 : I16)) (by decide) (by decide),
-      result_bind_ok, result_pure_eq, result_bind_ok]
-  unfold sliceLoopAux
-  simp only [show (1 : Nat) < (#[(1 : I16), (1 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(1 : I16), (1 : I16)] : OdinSlice I16)[1] = (1 : I16) from rfl,
-             show ((1 : I16) == -(1 : I16)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-             show (1 : I16) > (0 : I16) by decide]
-  rw [fixedSetI64_of_lt _ (Int64.ofInt (1 : Nat)) (i16ToU16 (1 : I16)) (by decide) (by decide),
-      result_bind_ok, result_pure_eq, result_bind_ok]
-  unfold sliceLoopAux
-  simp only [show ¬ ((2 : Nat) < (#[(1 : I16), (1 : I16)] : OdinSlice I16).size) by decide,
-             ↓reduceDIte, result_bind_ok]
-  rw [show i64Shr ((2 : I64)) (1 : I64) = .ok (1 : I64) by decide, result_bind_ok,
-      show i64Shr ((2 : I64)) (3 : I64) = .ok (0 : I64) by decide, result_bind_ok]
-  -- Loop 2: step = 4 (EVEN!), so both symbols write ONLY to slot 0!
-  rw [ite_eq_right hsz_ok]
-  simp only [show (0 : Nat) < (#[(1 : I16), (1 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(1 : I16), (1 : I16)] : OdinSlice I16)[0] = (1 : I16) from rfl,
-             show ¬ ((1 : I16) ≤ (0 : I16)) by decide, ↓reduceIte]
-  unfold rangeLoop
-  simp only [show (0 : I64).toInt < (i16ToI64 (1 : I16)).toInt by decide, ↓reduceIte,
-             show ((i16ToI64 (1 : I16)).toInt - (0 : I64).toInt).toNat = 1 by decide]
-  rw [result_bind_assoc, result_bind_assoc]
-  apply fse_stuck_slot0_bind_elim (P := fun res => ∃ tbl' : FSE_Table,
-      res = .ok (true, some tbl') ∧ tbl'.log = (1 : I64) ∧ tbl'.entries[0].sym = (1 : U8) ∧ tbl'.entries[1].sym = (1 : U8))
-    fuel hfuel ((2 : I64) - (1 : I64)) ((2 : I64) - (1 : I64)) (2 : I64)
-    (((1 : I64) + (0 : I64)) + (3 : I64)) _ (i64ToU8 (Int64.ofInt (0 : Nat)))
-    1 (0 : I64).toInt { tbl with log := (1 : I64) } (by decide) (by decide)
-  · intro k tbl_i; rfl
-  · intro tbl1 hlog1 _ hother1
-    dsimp only
-    simp only [result_pure_eq, result_bind_ok]
-    rw [result_bind_assoc, result_bind_assoc]
-    apply fse_stuck_slot0_bind_elim (P := fun res => ∃ tbl' : FSE_Table,
-        res = .ok (true, some tbl') ∧ tbl'.log = (1 : I64) ∧ tbl'.entries[0].sym = (1 : U8) ∧ tbl'.entries[1].sym = (1 : U8))
-      fuel hfuel ((2 : I64) - (1 : I64)) ((2 : I64) - (1 : I64)) (2 : I64)
-      (((1 : I64) + (0 : I64)) + (3 : I64)) _ (i64ToU8 (Int64.ofInt (1 : Nat)))
-      1 (0 : I64).toInt tbl1 (by decide) (by decide)
-    · intro k tbl_i; rfl
-    · intro tbl2 hlog2 hsym0_2 hother2
-      dsimp only
-      simp only [result_pure_eq, result_bind_ok,
-                 show ((0 : I64) != (0 : I64)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-                 show (0 : I64).toInt < (2 : I64).toInt by decide,
-                 show ((2 : I64).toInt - (0 : I64).toInt).toNat = 2 by decide]
-      unfold rangeLoopNat
-      simp only [derefMut, result_bind_ok]
-      rw [fixedGetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) (by decide) (by decide), result_bind_ok]
-      have hsym0 : (tbl2.entries[(Int64.ofInt (0 : I64).toInt).toInt.toNat]'(by decide)).sym = (1 : U8) := by
-        have h0 : (Int64.ofInt (0 : I64).toInt).toInt.toNat = 0 := rfl
-        simp only [h0]; exact hsym0_2 (by omega)
-      rw [hsym0, fixedGet_of_lt _ (u8ToU64 (1 : U8)) (by decide), result_bind_ok, result_bind_ok,
-          fixedSet_of_lt _ (u8ToU64 (1 : U8)) _ (by decide), result_bind_ok]
-      have hns0 : (((Vector.replicate 256 (0 : U16)).set (Int64.ofInt (0 : Nat)).toInt.toNat (i16ToU16 (1 : I16)) (by decide)).set
-          (Int64.ofInt (1 : Nat)).toInt.toNat (i16ToU16 (1 : I16)) (by decide))[(u8ToU64 (1 : U8)).toNat]'(by decide) = (1 : U16) := by
-        simp only [Vector.getElem_set, show (Int64.ofInt (1 : Nat)).toInt.toNat = (u8ToU64 (1 : U8)).toNat by decide, ↓reduceIte]; rfl
-      rw [hns0, show highest_bit_u32 (u16ToU32 (1 : U16)) = .ok (0 : I64) by decide, result_bind_ok,
-          result_bind_ok,
-          fixedSetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) _ (by decide) (by decide), result_bind_ok,
-          show i64Shl (u32ToI64 (u16ToU32 (1 : U16))) (u64ToI64 (i64ToU64 ((1 : I64) - (0 : I64)))) = .ok (2 : I64) by decide,
-          result_bind_ok,
-          fixedGetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) (by decide) (by decide), result_bind_ok,
-          fixedSetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) _ (by decide) (by decide), result_bind_ok,
-          result_bind_ok]
-      unfold rangeLoopNat
-      simp only [result_bind_ok]
-      rw [fixedGetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) (by decide) (by decide), result_bind_ok]
-      have hsym1 : ∀ e1 e2 : FSE_Entry,
-          ((tbl2.entries.set (Int64.ofInt (0 : I64).toInt).toInt.toNat e1 (by decide)).set
-            (Int64.ofInt (0 : I64).toInt).toInt.toNat e2 (by decide))[(Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat]'(by decide) = tbl.entries[1] := by
-        intro e1 e2
-        simp only [Vector.getElem_set,
-          show (Int64.ofInt (0 : I64).toInt).toInt.toNat ≠ (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat by decide,
-          ↓reduceIte]
-        have h1 : (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat = 1 := rfl
-        simp only [h1]
-        rw [hother2 1 (by omega) (by omega), hother1 1 (by omega) (by omega)]
-      rw [hsym1, hstale,
-          fixedGet_of_lt _ (u8ToU64 (1 : U8)) (by decide), result_bind_ok, result_bind_ok,
-          fixedSet_of_lt _ (u8ToU64 (1 : U8)) _ (by decide), result_bind_ok]
-      have hns1 : (((((Vector.replicate 256 (0 : U16)).set (Int64.ofInt (0 : Nat)).toInt.toNat (i16ToU16 (1 : I16)) (by decide)).set
-          (Int64.ofInt (1 : Nat)).toInt.toNat (i16ToU16 (1 : I16)) (by decide)).set (u8ToU64 (1 : U8)).toNat ((1 : U16) + (1 : U16)) (by decide))[(u8ToU64 (1 : U8)).toNat]'(by decide)) = (2 : U16) := by
-        simp only [Vector.getElem_set, ↓reduceIte]; rfl
-      rw [hns1, show highest_bit_u32 (u16ToU32 (2 : U16)) = .ok (1 : I64) by decide, result_bind_ok,
-          result_bind_ok,
-          fixedSetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) _ (by decide) (by decide), result_bind_ok,
-          show i64Shl (u32ToI64 (u16ToU32 (2 : U16))) (u64ToI64 (i64ToU64 ((1 : I64) - (1 : I64)))) = .ok (2 : I64) by decide,
-          result_bind_ok,
-          fixedGetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) (by decide) (by decide), result_bind_ok,
-          fixedSetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) _ (by decide) (by decide), result_bind_ok,
-          result_bind_ok]
-      unfold rangeLoopNat
-      simp only [result_bind_ok, result_pure_eq]
-      refine ⟨_, rfl, ?_, ?_, ?_⟩
-      · exact hlog2.trans hlog1
-      · simp only [Vector.getElem_set,
-          show (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat ≠ 0 by decide,
-          show (Int64.ofInt (0 : I64).toInt).toInt.toNat = 0 by decide, ↓reduceIte]
-        exact hsym0_2 (by omega)
-      · simp only [Vector.getElem_set,
-          show (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat = 1 by decide, ↓reduceIte]
-        exact hstale
-
-/-- **REAL TINYQUERY BUG (`zstd.odin:196,213`) — Shift-Overflow UB Crash for `log = 1`**:
-    With `log = 1` (`size = 2`, even `step = 4`) and `norm = #[0, 2]` on ANY table whose
-    `entries[1].sym = 0` (including the fresh zero-initialized `{}` table), slot `1` is never
-    written (`pos` stays stuck at `0`), `sym_next[0] = 0`, `highest_bit_u32(0)` wraps to
-    `0xFFFFFFFF`, and `i64Shl` hits undefined behavior (`shift left out of range (i64)`)! -/
-theorem fse_build_log1_shift_ub_bug (fuel : Nat) (tbl : FSE_Table)
-    (hfuel : 1 ≤ fuel) (hslot1 : (tbl.entries[1]'(Nat.succ_lt_succ (Nat.zero_lt_succ 510))).sym = (0 : U8)) :
-    fse_build fuel (some tbl) (#[0, 2] : OdinSlice I16) (1 : I64) =
-      .ub "shift left out of range (i64)" := by
-  unfold fse_build
-  have hlog_ok : ¬ (((1 : I64) < (0 : I64)) || ((1 : I64) > (9 : I64))) = true := by decide
-  simp only [hlog_ok, Bool.false_eq_true, ↓reduceIte, derefMut, result_bind_ok]
-  rw [show i64Shl (1 : I64) (u64ToI64 (i64ToU64 (1 : I64))) = .ok (2 : I64) by decide, result_bind_ok]
-  unfold sliceLoop
-  have hsz_ok : ¬ (((#[(0 : I16), (2 : I16)] : OdinSlice I16).size : Int) > i64MaxInt) := by decide
-  rw [ite_eq_right hsz_ok]
-  unfold sliceLoopAux
-  simp only [show (0 : Nat) < (#[(0 : I16), (2 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(0 : I16), (2 : I16)] : OdinSlice I16)[0] = (0 : I16) from rfl,
-             show ((0 : I16) == -(1 : I16)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-             show ¬ ((0 : I16) > (0 : I16)) by decide, result_pure_eq, result_bind_ok]
-  unfold sliceLoopAux
-  simp only [show (1 : Nat) < (#[(0 : I16), (2 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(0 : I16), (2 : I16)] : OdinSlice I16)[1] = (2 : I16) from rfl,
-             show ((2 : I16) == -(1 : I16)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-             show (2 : I16) > (0 : I16) by decide]
-  rw [fixedSetI64_of_lt _ (Int64.ofInt (1 : Nat)) (i16ToU16 (2 : I16)) (by decide) (by decide),
-      result_bind_ok, result_bind_ok]
-  unfold sliceLoopAux
-  simp only [show ¬ ((2 : Nat) < (#[(0 : I16), (2 : I16)] : OdinSlice I16).size) by decide,
-             ↓reduceDIte, result_bind_ok]
-  rw [show i64Shr ((2 : I64)) (1 : I64) = .ok (1 : I64) by decide, result_bind_ok,
-      show i64Shr ((2 : I64)) (3 : I64) = .ok (0 : I64) by decide, result_bind_ok]
-  rw [ite_eq_right hsz_ok]
-  simp only [show ((0 : I16) ≤ (0 : I16)) by decide, ↓reduceIte, result_bind_ok,
-             show ¬ ((2 : I16) ≤ (0 : I16)) by decide]
-  unfold rangeLoop
-  simp only [show (0 : I64).toInt < (i16ToI64 (2 : I16)).toInt by decide, ↓reduceIte,
-             show ((i16ToI64 (2 : I16)).toInt - (0 : I64).toInt).toNat = 2 by decide]
-  rw [result_bind_assoc, result_bind_assoc]
-  apply fse_stuck_slot0_bind_elim (P := fun r => r = .ub "shift left out of range (i64)")
-    fuel hfuel ((2 : I64) - (1 : I64)) ((2 : I64) - (1 : I64)) (2 : I64)
-    (((1 : I64) + (0 : I64)) + (3 : I64)) _ (i64ToU8 (Int64.ofInt (1 : Nat)))
-    2 (0 : I64).toInt { tbl with log := (1 : I64) } (by decide) (by decide)
-  · intro k tbl_i; rfl
-  · intro tbl1 _ hsym0_1 hother1
-    dsimp only
-    simp only [result_pure_eq, result_bind_ok,
-               show ((0 : I64) != (0 : I64)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-               show (0 : I64).toInt < (2 : I64).toInt by decide,
-               show ((2 : I64).toInt - (0 : I64).toInt).toNat = 2 by decide]
-    unfold rangeLoopNat
-    simp only [derefMut, result_bind_ok]
-    rw [fixedGetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) (by decide) (by decide), result_bind_ok]
-    have hsym0 : (tbl1.entries[(Int64.ofInt (0 : I64).toInt).toInt.toNat]'(by decide)).sym = (1 : U8) := by
-      have h0 : (Int64.ofInt (0 : I64).toInt).toInt.toNat = 0 := rfl
-      simp only [h0]; exact hsym0_1 (by omega)
-    rw [hsym0, fixedGet_of_lt _ (u8ToU64 (1 : U8)) (by decide), result_bind_ok, result_bind_ok,
-        fixedSet_of_lt _ (u8ToU64 (1 : U8)) _ (by decide), result_bind_ok]
-    have hns0 : ((Vector.replicate 256 (0 : U16)).set (Int64.ofInt (1 : Nat)).toInt.toNat (i16ToU16 (2 : I16)) (by decide))[(u8ToU64 (1 : U8)).toNat]'(by decide) = (2 : U16) := by
-      simp only [Vector.getElem_set, show (Int64.ofInt (1 : Nat)).toInt.toNat = (u8ToU64 (1 : U8)).toNat by decide, ↓reduceIte]; rfl
-    rw [hns0, show highest_bit_u32 (u16ToU32 (2 : U16)) = .ok (1 : I64) by decide, result_bind_ok,
-        result_bind_ok,
-        fixedSetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) _ (by decide) (by decide), result_bind_ok,
-        show i64Shl (u32ToI64 (u16ToU32 (2 : U16))) (u64ToI64 (i64ToU64 ((1 : I64) - (1 : I64)))) = .ok (2 : I64) by decide,
-        result_bind_ok,
-        fixedGetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) (by decide) (by decide), result_bind_ok,
-        fixedSetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) _ (by decide) (by decide), result_bind_ok,
-        result_bind_ok]
-    unfold rangeLoopNat
-    simp only [result_bind_ok]
-    rw [fixedGetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) (by decide) (by decide), result_bind_ok]
-    have hsym1 : ∀ e1 e2 : FSE_Entry,
-        ((tbl1.entries.set (Int64.ofInt (0 : I64).toInt).toInt.toNat e1 (by decide)).set
-          (Int64.ofInt (0 : I64).toInt).toInt.toNat e2 (by decide))[(Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat]'(by decide) = tbl.entries[1] := by
-      intro e1 e2
-      simp only [Vector.getElem_set,
-        show (Int64.ofInt (0 : I64).toInt).toInt.toNat ≠ (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat by decide,
-        ↓reduceIte]
-      have h1 : (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat = 1 := rfl
-      simp only [h1]
-      exact hother1 1 (by omega) (by omega)
-    rw [hsym1, hslot1,
-        fixedGet_of_lt _ (u8ToU64 (0 : U8)) (by decide), result_bind_ok, result_bind_ok,
-        fixedSet_of_lt _ (u8ToU64 (0 : U8)) _ (by decide), result_bind_ok]
-    have hns1 : (((Vector.replicate 256 (0 : U16)).set (Int64.ofInt (1 : Nat)).toInt.toNat (i16ToU16 (2 : I16)) (by decide)).set (u8ToU64 (1 : U8)).toNat ((2 : U16) + (1 : U16)) (by decide))[(u8ToU64 (0 : U8)).toNat]'(by decide) = (0 : U16) := by
-      simp only [Vector.getElem_set, Vector.getElem_replicate,
-        show (u8ToU64 (1 : U8)).toNat ≠ (u8ToU64 (0 : U8)).toNat by decide,
-        show (Int64.ofInt (1 : Nat)).toInt.toNat ≠ (u8ToU64 (0 : U8)).toNat by decide, ↓reduceIte]
-    rw [hns1, show highest_bit_u32 (u16ToU32 (0 : U16)) = .ok (4294967295 : I64) by decide, result_bind_ok,
-        result_bind_ok,
-        fixedSetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) _ (by decide) (by decide), result_bind_ok]
-    rw [show i64Shl (u32ToI64 (u16ToU32 (0 : U16))) (u64ToI64 (i64ToU64 ((1 : I64) - (4294967295 : I64)))) =
-        .ub "shift left out of range (i64)" by decide]
-    rfl
-
-/-- **REAL TINYQUERY BUG (`zstd.odin:196,213`) — Shift-Overflow UB Crash for `log = 3`**:
-    With `log = 3` (`size = 8`), `step = (8 >> 1) + (8 >> 3) + 3 = 8` is a multiple of `size`,
-    so `pos = (pos + step) & 7` stays stuck at `0` on ALL 8 writes! With `norm = #[0, 8]` on ANY
-    table whose `entries[1].sym = 0`, `fse_build` passes `if pos != 0` and immediately hits
-    `.ub "shift left out of range (i64)"` at `i = 1`! -/
-theorem fse_build_log3_shift_ub_bug (fuel : Nat) (tbl : FSE_Table)
-    (hfuel : 1 ≤ fuel) (hslot1 : (tbl.entries[1]'(Nat.succ_lt_succ (Nat.zero_lt_succ 510))).sym = (0 : U8)) :
-    fse_build fuel (some tbl) (#[0, 8] : OdinSlice I16) (3 : I64) =
-      .ub "shift left out of range (i64)" := by
-  unfold fse_build
-  have hlog_ok : ¬ (((3 : I64) < (0 : I64)) || ((3 : I64) > (9 : I64))) = true := by decide
-  simp only [hlog_ok, Bool.false_eq_true, ↓reduceIte, derefMut, result_bind_ok]
-  rw [show i64Shl (1 : I64) (u64ToI64 (i64ToU64 (3 : I64))) = .ok (8 : I64) by decide, result_bind_ok]
-  unfold sliceLoop
-  have hsz_ok : ¬ (((#[(0 : I16), (8 : I16)] : OdinSlice I16).size : Int) > i64MaxInt) := by decide
-  rw [ite_eq_right hsz_ok]
-  unfold sliceLoopAux
-  simp only [show (0 : Nat) < (#[(0 : I16), (8 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(0 : I16), (8 : I16)] : OdinSlice I16)[0] = (0 : I16) from rfl,
-             show ((0 : I16) == -(1 : I16)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-             show ¬ ((0 : I16) > (0 : I16)) by decide, result_pure_eq, result_bind_ok]
-  unfold sliceLoopAux
-  simp only [show (1 : Nat) < (#[(0 : I16), (8 : I16)] : OdinSlice I16).size by decide, ↓reduceDIte,
-             show (#[(0 : I16), (8 : I16)] : OdinSlice I16)[1] = (8 : I16) from rfl,
-             show ((8 : I16) == -(1 : I16)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-             show (8 : I16) > (0 : I16) by decide]
-  rw [fixedSetI64_of_lt _ (Int64.ofInt (1 : Nat)) (i16ToU16 (8 : I16)) (by decide) (by decide),
-      result_bind_ok, result_bind_ok]
-  unfold sliceLoopAux
-  simp only [show ¬ ((2 : Nat) < (#[(0 : I16), (8 : I16)] : OdinSlice I16).size) by decide,
-             ↓reduceDIte, result_bind_ok]
-  rw [show i64Shr ((8 : I64)) (1 : I64) = .ok (4 : I64) by decide, result_bind_ok,
-      show i64Shr ((8 : I64)) (3 : I64) = .ok (1 : I64) by decide, result_bind_ok]
-  rw [ite_eq_right hsz_ok]
-  simp only [show ((0 : I16) ≤ (0 : I16)) by decide, ↓reduceIte, result_bind_ok,
-             show ¬ ((8 : I16) ≤ (0 : I16)) by decide]
-  unfold rangeLoop
-  simp only [show (0 : I64).toInt < (i16ToI64 (8 : I16)).toInt by decide, ↓reduceIte,
-             show ((i16ToI64 (8 : I16)).toInt - (0 : I64).toInt).toNat = 8 by decide]
-  rw [result_bind_assoc, result_bind_assoc]
-  apply fse_stuck_slot0_bind_elim (P := fun r => r = .ub "shift left out of range (i64)")
-    fuel hfuel ((8 : I64) - (1 : I64)) ((8 : I64) - (1 : I64)) (8 : I64)
-    (((4 : I64) + (1 : I64)) + (3 : I64)) _ (i64ToU8 (Int64.ofInt (1 : Nat)))
-    8 (0 : I64).toInt { tbl with log := (3 : I64) } (by decide) (by decide)
-  · intro k tbl_i; rfl
-  · intro tbl1 _ hsym0_1 hother1
-    dsimp only
-    simp only [result_pure_eq, result_bind_ok,
-               show ((0 : I64) != (0 : I64)) = false by decide, Bool.false_eq_true, ↓reduceIte,
-               show (0 : I64).toInt < (8 : I64).toInt by decide,
-               show ((8 : I64).toInt - (0 : I64).toInt).toNat = 8 by decide]
-    unfold rangeLoopNat
-    simp only [derefMut, result_bind_ok]
-    rw [fixedGetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) (by decide) (by decide), result_bind_ok]
-    have hsym0 : (tbl1.entries[(Int64.ofInt (0 : I64).toInt).toInt.toNat]'(by decide)).sym = (1 : U8) := by
-      have h0 : (Int64.ofInt (0 : I64).toInt).toInt.toNat = 0 := rfl
-      simp only [h0]; exact hsym0_1 (by omega)
-    rw [hsym0, fixedGet_of_lt _ (u8ToU64 (1 : U8)) (by decide), result_bind_ok, result_bind_ok,
-        fixedSet_of_lt _ (u8ToU64 (1 : U8)) _ (by decide), result_bind_ok]
-    have hns0 : ((Vector.replicate 256 (0 : U16)).set (Int64.ofInt (1 : Nat)).toInt.toNat (i16ToU16 (8 : I16)) (by decide))[(u8ToU64 (1 : U8)).toNat]'(by decide) = (8 : U16) := by
-      simp only [Vector.getElem_set, show (Int64.ofInt (1 : Nat)).toInt.toNat = (u8ToU64 (1 : U8)).toNat by decide, ↓reduceIte]; rfl
-    rw [hns0, show highest_bit_u32 (u16ToU32 (8 : U16)) = .ok (3 : I64) by decide, result_bind_ok,
-        result_bind_ok,
-        fixedSetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) _ (by decide) (by decide), result_bind_ok,
-        show i64Shl (u32ToI64 (u16ToU32 (8 : U16))) (u64ToI64 (i64ToU64 ((3 : I64) - (3 : I64)))) = .ok (8 : I64) by decide,
-        result_bind_ok,
-        fixedGetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) (by decide) (by decide), result_bind_ok,
-        fixedSetI64_of_lt _ (Int64.ofInt (0 : I64).toInt) _ (by decide) (by decide), result_bind_ok,
-        result_bind_ok]
-    unfold rangeLoopNat
-    simp only [result_bind_ok]
-    rw [fixedGetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) (by decide) (by decide), result_bind_ok]
-    have hsym1 : ∀ e1 e2 : FSE_Entry,
-        ((tbl1.entries.set (Int64.ofInt (0 : I64).toInt).toInt.toNat e1 (by decide)).set
-          (Int64.ofInt (0 : I64).toInt).toInt.toNat e2 (by decide))[(Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat]'(by decide) = tbl.entries[1] := by
-      intro e1 e2
-      simp only [Vector.getElem_set,
-        show (Int64.ofInt (0 : I64).toInt).toInt.toNat ≠ (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat by decide,
-        ↓reduceIte]
-      have h1 : (Int64.ofInt ((0 : I64).toInt + 1)).toInt.toNat = 1 := rfl
-      simp only [h1]
-      exact hother1 1 (by omega) (by omega)
-    rw [hsym1, hslot1,
-        fixedGet_of_lt _ (u8ToU64 (0 : U8)) (by decide), result_bind_ok, result_bind_ok,
-        fixedSet_of_lt _ (u8ToU64 (0 : U8)) _ (by decide), result_bind_ok]
-    have hns1 : (((Vector.replicate 256 (0 : U16)).set (Int64.ofInt (1 : Nat)).toInt.toNat (i16ToU16 (8 : I16)) (by decide)).set (u8ToU64 (1 : U8)).toNat ((8 : U16) + (1 : U16)) (by decide))[(u8ToU64 (0 : U8)).toNat]'(by decide) = (0 : U16) := by
-      simp only [Vector.getElem_set, Vector.getElem_replicate,
-        show (u8ToU64 (1 : U8)).toNat ≠ (u8ToU64 (0 : U8)).toNat by decide,
-        show (Int64.ofInt (1 : Nat)).toInt.toNat ≠ (u8ToU64 (0 : U8)).toNat by decide, ↓reduceIte]
-    rw [hns1, show highest_bit_u32 (u16ToU32 (0 : U16)) = .ok (4294967295 : I64) by decide, result_bind_ok,
-        result_bind_ok,
-        fixedSetI64_of_lt _ (Int64.ofInt ((0 : I64).toInt + 1)) _ (by decide) (by decide), result_bind_ok]
-    rw [show i64Shl (u32ToI64 (u16ToU32 (0 : U16))) (u64ToI64 (i64ToU64 ((3 : I64) - (4294967295 : I64)))) =
-        .ub "shift left out of range (i64)" by decide]
-    rfl
+  simp only [show ¬ ((0 : Nat) < (#[] : OdinSlice I16).size) by decide, ↓reduceDIte,
+             result_bind_ok, show ((0 : I64) != (32 : I64)) = true by decide, ↓reduceIte, result_pure_eq]
 
 /-- `fse_read_table` cleanly rejects an empty source slice without UB. -/
 theorem fse_read_table_rejects_empty (fuel : Nat) (tbl : FSE_Table) (max_sym max_log : I64) :

@@ -1246,13 +1246,13 @@ private def miniDecodeBody (stackBase : AllocId) (data : OdinSlice U8) (pos : Pt
     return LoopStep.brk (block_size, block_size_u, cur, emitted, first_val, h, max_bw, min_delta, mini_count, mini_count_u, ok1, ok2, ok3, ok4, ok_md, total_u, vals_per_mini)
   let __init_65 : I64 := (u8ToI64 ((← readArrByte h (bws) 1024 (m))))
   let mut w : I64 := __init_65
-  let __init_66 : I64 := (← i64Div (((vals_per_mini * w))) ((8 : I64)))
-  let mut mini_bytes : I64 := __init_66
-  if (((← readI64LE h (pos)) + mini_bytes) > (← sliceLen (data))) then do
-    let __ret_67 : OdinBool := false
-    let __free_68 : SepHeap := (← freeBlock h (stackBase + 0))
-    h := __free_68
-    return LoopStep.ret ((__ret_67, h))
+  if (← (if (w > (0 : I64)) then (do pure (decide (((← i64Div (vals_per_mini) ((8 : I64))) > (← i64Div ((((← sliceLen (data)) - (← readI64LE h (pos))))) (w)))))) else pure false)) then do
+    let __ret_66 : OdinBool := false
+    let __free_67 : SepHeap := (← freeBlock h (stackBase + 0))
+    h := __free_67
+    return LoopStep.ret ((__ret_66, h))
+  let __init_68 : I64 := (((← i64Div (vals_per_mini) ((8 : I64)))) * w)
+  let mut mini_bytes : I64 := __init_68
   let __init_69 : (OdinSlice U8) := (← sliceSub (data) ((← readI64LE h (pos))) (((← readI64LE h (pos)) + mini_bytes)))
   let mut mini : (OdinSlice U8) := __init_69
   let __asgn_70 : I64 := mini_bytes
@@ -1365,7 +1365,7 @@ private def outerBody (stackBase : AllocId) (data : OdinSlice U8) (pos : Ptr)
   let __tup_49 := __mcall_48.1
   let mut min_delta : I64 := __tup_49.1
   let mut ok_md : OdinBool := __tup_49.2
-  if (← (if (!(ok_md)) then pure true else (do pure ((((← readI64LE h (pos)) + mini_count) > (← sliceLen (data))))))) then do
+  if (← (if (!(ok_md)) then pure true else (do pure ((mini_count > ((← sliceLen (data)) - (← readI64LE h (pos)))))))) then do
     let __ret_50 : OdinBool := false
     let __free_51 : SepHeap := (← freeBlock h (stackBase + 0))
     h := __free_51
@@ -1833,14 +1833,12 @@ private theorem miniDecodeLoop_eq
     (block_size : I64) (block_size_u : U64) (first_val max_bw min_delta mini_count : I64)
     (mini_count_u : U64) (ok1 ok2 ok3 ok4 ok_md : OdinBool) (total_u : U64) (vals_per_mini : I64)
     (bwsFull : Array U8) (h0 : SepHeap)
-    (hsize : (data.size : Int) ≤ i64MaxInt)
+    (hsize : (data.size : Int) ≤ i64MaxInt / 8)
     (hwant0 : 0 < want.toInt) (hwantOut : want.toInt ≤ out.2.toInt)
     (_hmc0 : 0 < mini_count.toInt) (_hmc1024 : mini_count.toInt ≤ 1024)
     (hvpm0 : 0 < vals_per_mini.toInt) (hvpm8 : vals_per_mini.toInt % 8 = 0)
     (hbwsSz : bwsFull.size = mini_count.toInt.toNat)
     (hbwsBound : ∀ i (hi : i < bwsFull.size), (bwsFull[i]'hi).toNat ≤ (if is_i32 then 32 else 64))
-    (hvpmMax : vals_per_mini.toInt * (if is_i32 then (32 : Int) else 64) ≤ i64MaxInt)
-    (hdataMax : (data.size : Int) + (vals_per_mini.toInt * (if is_i32 then (32 : Int) else 64)) / 8 + 1024 ≤ i64MaxInt)
     (hnePosOut : pos.alloc ≠ out.1.alloc)
     (hnePosStack : pos.alloc ≠ stackBase)
     (hneOutStack : out.1.alloc ≠ stackBase) :
@@ -1927,58 +1925,96 @@ private theorem miniDecodeLoop_eq
       have hwMax : wNat ≤ (if is_i32 then 32 else 64) := hbwsBound m hmBw
       have hreadBw : readArrByte h { alloc := stackBase + 0, offset := (0 : I64) } 1024 (Int64.ofInt (m : Int)) = .ok bwU8 := by
         simpa using hbws.2 m hmBw
-      have hvpmW_le : vals_per_mini.toInt * wI64.toInt ≤
-          vals_per_mini.toInt * (if is_i32 then (32 : Int) else 64) := by
-        have hwLe : wI64.toInt ≤ (if is_i32 then (32 : Int) else 64) := by
-          rw [hwToInt]; cases is_i32 <;> simp at hwMax ⊢ <;> omega
-        exact Int.mul_le_mul_of_nonneg_left hwLe (by omega)
-      have hvpmW_nn : 0 ≤ vals_per_mini.toInt * wI64.toInt := Int.mul_nonneg (by omega) (by rw [hwToInt]; omega)
-      have hvpmW_toInt : (vals_per_mini * wI64).toInt = vals_per_mini.toInt * wI64.toInt :=
-        i64_mul_toInt (by unfold i64MinInt; omega) (by omega)
-      have hdiv8 : i64Div (vals_per_mini * wI64) (8 : I64) =
-          .ok (Int64.ofInt (Int.tdiv (vals_per_mini.toInt * wI64.toInt) 8)) := by
-        rw [i64_div_ok (by decide : (8 : I64).toInt > 0), hvpmW_toInt]; rfl
+      have hsizeFull : (data.size : Int) ≤ i64MaxInt := by unfold i64MaxInt at hsize ⊢; omega
+      let vpm8Nat : Nat := vals_per_mini.toInt.toNat / 8
+      have hvpm8Eq : vals_per_mini.toInt.toNat = vpm8Nat * 8 := by omega
+      have hvpm8_toInt : (Int64.ofInt (vpm8Nat : Int)).toInt = (vpm8Nat : Int) :=
+        i64_ofInt_nonneg (by omega) (by have := (int64_toInt_mem vals_per_mini).2; omega)
+      have hvpmDiv8 : i64Div vals_per_mini (8 : I64) = .ok (Int64.ofInt (vpm8Nat : Int)) := by
+        rw [i64_div_ok (by decide : (8 : I64).toInt > 0), Int.tdiv_eq_ediv_of_nonneg (by omega)]
+        have h8 : (8 : I64).toInt = 8 := rfl
+        rw [h8]; congr 2; omega
       let miniBytesNat : Nat := (vals_per_mini.toInt.toNat * wNat) / 8
-      have hmbEq : Int.tdiv (vals_per_mini.toInt * wI64.toInt) 8 = (miniBytesNat : Int) := by
-        rw [Int.tdiv_eq_ediv_of_nonneg hvpmW_nn, hwToInt]
-        have hmul : vals_per_mini.toInt * (wNat : Int) = ((vals_per_mini.toInt.toNat * wNat : Nat) : Int) := by
-          rw [Int.natCast_mul]; congr 1; omega
-        rw [hmul]; exact Int.natCast_ediv _ 8 |>.symm
-      let miniBytesI64 : I64 := Int64.ofInt (miniBytesNat : Int)
-      have hmb_le : (miniBytesNat : Int) ≤ (vals_per_mini.toInt * (if is_i32 then (32 : Int) else 64)) / 8 := by
-        rw [← hmbEq, Int.tdiv_eq_ediv_of_nonneg hvpmW_nn]
-        exact Int.ediv_le_ediv (by omega) hvpmW_le
-      have hmb_toInt : miniBytesI64.toInt = (miniBytesNat : Int) :=
-        i64_ofInt_nonneg (by omega) (by omega)
-      have hdiv8' : i64Div (vals_per_mini * wI64) (8 : I64) = .ok miniBytesI64 := by
-        rw [hdiv8, hmbEq]
-      have hposAdd_toInt : (posVal + miniBytesI64).toInt = posVal.toInt + (miniBytesNat : Int) := by
-        have h1 := i64_add_toInt (a := posVal) (b := miniBytesI64)
-          (by rw [hmb_toInt]; unfold i64MinInt; omega) (by rw [hmb_toInt]; omega)
-        rw [hmb_toInt] at h1; exact h1
-      have hlen := sliceLen_ok data hsize
+      have hmbNatEq : miniBytesNat = vpm8Nat * wNat := by
+        dsimp only [miniBytesNat]
+        rw [hvpm8Eq, Nat.mul_right_comm, Nat.mul_div_cancel _ (by omega : 0 < 8)]
+      let remNat : Nat := data.size - posVal.toInt.toNat
+      have hlen := sliceLen_ok data hsizeFull
       have hlenI : (Int64.ofInt (data.size : Int)).toInt = (data.size : Int) :=
-        i64_ofInt_nonneg (by omega) hsize
-      have htruncIff : (posVal + miniBytesI64 > Int64.ofInt (data.size : Int)) ↔
-          (posVal.toInt.toNat + miniBytesNat > data.size) := by
-        rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hposAdd_toInt, hlenI]; omega
+        i64_ofInt_nonneg (by omega) hsizeFull
+      have hremSub_toInt : (Int64.ofInt (data.size : Int) - posVal).toInt = (remNat : Int) := by
+        have h1 := i64_sub_toInt (a := Int64.ofInt (data.size : Int)) (b := posVal)
+          (by rw [hlenI]; unfold i64MinInt; omega) (by rw [hlenI]; omega)
+        rw [hlenI] at h1; omega
+      have hovfCond :
+          (if (u8ToI64 bwU8 > (0 : I64)) then
+            (do pure (decide ((← i64Div vals_per_mini (8 : I64)) >
+              (← i64Div ((← sliceLen data) - (← readI64LE h pos)) (u8ToI64 bwU8)))))
+           else pure false) =
+          .ok (decide (posVal.toInt.toNat + miniBytesNat > data.size)) := by
+        by_cases hw0 : wNat = 0
+        · have hnotGt : ¬ (u8ToI64 bwU8 > (0 : I64)) := by
+            rw [gt_iff_lt, Int64.lt_iff_toInt_lt]; change ¬ ((0 : Int) < wI64.toInt); rw [hwToInt]; omega
+          have hmb0 : miniBytesNat = 0 := by rw [hmbNatEq, hw0]; simp
+          have hnotTr : ¬ (posVal.toInt.toNat + miniBytesNat > data.size) := by rw [hmb0]; omega
+          rw [ite_eq_right hnotGt, decide_eq_false hnotTr]; rfl
+        · have hwPos : 0 < wNat := Nat.pos_of_ne_zero hw0
+          have hwGt : u8ToI64 bwU8 > (0 : I64) := by
+            rw [gt_iff_lt, Int64.lt_iff_toInt_lt]; change (0 : Int) < wI64.toInt; rw [hwToInt]; omega
+          have hremDiv : i64Div (Int64.ofInt (data.size : Int) - posVal) (u8ToI64 bwU8) =
+              .ok (Int64.ofInt ((remNat / wNat : Nat) : Int)) := by
+            change i64Div (Int64.ofInt (data.size : Int) - posVal) wI64 = _
+            rw [i64_div_ok (by rw [hwToInt]; omega), hremSub_toInt, hwToInt,
+                Int.tdiv_eq_ediv_of_nonneg (Int.natCast_nonneg remNat), ← Int.natCast_ediv]
+          have hremDiv_toInt : (Int64.ofInt ((remNat / wNat : Nat) : Int)).toInt = ((remNat / wNat : Nat) : Int) :=
+            i64_ofInt_nonneg (Int.natCast_nonneg _) (by have := Nat.div_le_self remNat wNat; unfold i64MaxInt at hsizeFull ⊢; omega)
+          have hcmpIff : (Int64.ofInt (vpm8Nat : Int) > Int64.ofInt ((remNat / wNat : Nat) : Int)) ↔
+              (posVal.toInt.toNat + miniBytesNat > data.size) := by
+            rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hvpm8_toInt, hremDiv_toInt, hmbNatEq]
+            have hle_iff : vpm8Nat ≤ remNat / wNat ↔ vpm8Nat * wNat ≤ remNat := by
+              rw [Nat.le_div_iff_mul_le hwPos]
+            constructor <;> intro h <;> omega
+          rw [ite_eq_left hwGt]
+          simp only [hvpmDiv8, hlen, hpos, hremDiv, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+          congr 1
+          exact decide_eq_decide.mpr hcmpIff
       simp only [hdone, hmBw, ↓reduceIte, ↓reduceDIte]
       by_cases htrunc : posVal.toInt.toNat + miniBytesNat > data.size
-      · have hgt : posVal + miniBytesI64 > Int64.ofInt (data.size : Int) := htruncIff.mpr htrunc
-        obtain ⟨blk, hblk, _⟩ := hbws.1
+      · obtain ⟨blk, hblk, _⟩ := hbws.1
         have hfree := freeBlock_ok_of_some (h := h) (id := stackBase + 0) (blk := blk) (by simpa using hblk)
         have hbody : miniDecodeBody stackBase data pos want is_i32 out (Int64.ofInt (m : Int))
             (block_size, block_size_u, cur, emitted, first_val, h, max_bw, min_delta, mini_count, mini_count_u, ok1, ok2, ok3, ok4, ok_md, total_u, vals_per_mini) =
             .ok (.ret (false, fun k => if k = stackBase + 0 then none else h k)) := by
           unfold miniDecodeBody
-          simp only [hnotge, ↓reduceIte, hreadBw, hdiv8', hpos, hlen, hgt, hfree,
-            LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, wI64, miniBytesI64]
+          simp only [hnotge, ↓reduceIte, hreadBw, LeadinTheory.result_bind_ok]
+          rw [hovfCond, decide_eq_true htrunc]
+          simp only [LeadinTheory.result_bind_ok, ↓reduceIte, hfree, LeadinTheory.result_pure_eq]
         simp only [show posVal.toInt.toNat + (vals_per_mini.toInt.toNat * (bwsFull[m]'hmBw).toNat) / 8 > data.size from htrunc, ↓reduceIte]
         refine ⟨fun k => if k = stackBase + 0 then none else h k, ?_, by simp,
           fun k _ _ hks => by simp [hks]⟩
         unfold rangeLoopNat
         simp only [hbody, LeadinTheory.result_bind_ok]
-      · have hnotgt : ¬ (posVal + miniBytesI64 > Int64.ofInt (data.size : Int)) := fun hh => htrunc (htruncIff.mp hh)
+      · let miniBytesI64 : I64 := Int64.ofInt (miniBytesNat : Int)
+        have hmb_le_rem : miniBytesNat ≤ remNat := by omega
+        have hmb_le_sz : (miniBytesNat : Int) ≤ (data.size : Int) := by omega
+        have hmb_toInt : miniBytesI64.toInt = (miniBytesNat : Int) :=
+          i64_ofInt_nonneg (by omega) (by omega)
+        have hmulMb : Int64.ofInt (vpm8Nat : Int) * wI64 = miniBytesI64 := by
+          apply Int64.toInt_inj.mp
+          have hm1 : (Int64.ofInt (vpm8Nat : Int) * wI64).toInt =
+              (Int64.ofInt (vpm8Nat : Int)).toInt * wI64.toInt := by
+            apply i64_mul_toInt
+            · rw [hvpm8_toInt, hwToInt]; unfold i64MinInt; omega
+            · rw [hvpm8_toInt, hwToInt]
+              have : (vpm8Nat : Int) * (wNat : Int) = (miniBytesNat : Int) := by
+                rw [hmbNatEq]; exact (Int.natCast_mul vpm8Nat wNat).symm
+              omega
+          rw [hm1, hvpm8_toInt, hwToInt, hmb_toInt, hmbNatEq]
+          exact (Int.natCast_mul vpm8Nat wNat).symm
+        have hposAdd_toInt : (posVal + miniBytesI64).toInt = posVal.toInt + (miniBytesNat : Int) := by
+          have h1 := i64_add_toInt (a := posVal) (b := miniBytesI64)
+            (by rw [hmb_toInt]; unfold i64MinInt; omega) (by rw [hmb_toInt]; omega)
+          rw [hmb_toInt] at h1; exact h1
         let posNextNat : Nat := posVal.toInt.toNat + miniBytesNat
         have hsub : sliceSub data posVal (posVal + miniBytesI64) =
             .ok (data.extract posVal.toInt.toNat posNextNat) := by
@@ -2027,14 +2063,15 @@ private theorem miniDecodeLoop_eq
         have htakeW_le : takeI64.toInt * wI64.toInt ≤ vals_per_mini.toInt * wI64.toInt :=
           Int.mul_le_mul_of_nonneg_right htakeLeVpm (by rw [hwToInt]; omega)
         have h8mb : vals_per_mini.toInt * wI64.toInt = (miniBytesNat : Int) * 8 := by
-          have hdiv : vals_per_mini.toInt = (vals_per_mini.toInt / 8) * 8 := by omega
-          have hmb2 : (miniBytesNat : Int) = (vals_per_mini.toInt * wI64.toInt) / 8 := by
-            rw [← hmbEq, Int.tdiv_eq_ediv_of_nonneg hvpmW_nn]
-          rw [hmb2]
-          have hmod0 : (vals_per_mini.toInt * wI64.toInt) % 8 = 0 := by
-            rw [hdiv, Int.mul_assoc, Int.mul_comm 8 wI64.toInt, ← Int.mul_assoc]
-            exact Int.mul_emod_left _ 8
-          omega
+          rw [hwToInt, hmbNatEq]
+          have h1 : vals_per_mini.toInt = (vpm8Nat : Int) * 8 := by omega
+          rw [h1]
+          have h2 : ((vpm8Nat * wNat : Nat) : Int) = (vpm8Nat : Int) * (wNat : Int) := Int.natCast_mul vpm8Nat wNat
+          rw [h2, Int.mul_right_comm]
+        have hbitMax : takeI64.toInt * wI64.toInt ≤ i64MaxInt := by
+          unfold i64MaxInt at hsize ⊢; omega
+        have hbp8Max : takeI64.toInt * wI64.toInt / 8 + 8 ≤ i64MaxInt := by
+          unfold i64MaxInt at hsize ⊢; omega
         have htakeNatEq : takeI64.toInt.toNat = takeNat := by rw [htake_toInt]; exact Int.toNat_natCast takeNat
         have hwNatEq : wI64.toInt.toNat = wNat := by rw [hwToInt]; exact Int.toNat_natCast wNat
         -- Run either inner32Loop_eq or inner64Loop_eq
@@ -2054,13 +2091,6 @@ private theorem miniDecodeLoop_eq
           cases his : is_i32 with
           | true =>
             have hw32 : wI64.toInt ≤ 32 := by rw [hwToInt]; simp only [his, ↓reduceIte] at hwMax; omega
-            have hvpmW_le' : vals_per_mini.toInt * wI64.toInt ≤ vals_per_mini.toInt * 32 := by
-              rw [his] at hvpmW_le; exact hvpmW_le
-            have hvpmMax' : vals_per_mini.toInt * 32 ≤ i64MaxInt := by rw [his] at hvpmMax; exact hvpmMax
-            have hdataMax' : (data.size : Int) + (vals_per_mini.toInt * 32) / 8 + 1024 ≤ i64MaxInt := by
-              rw [his] at hdataMax; exact hdataMax
-            have hbitMax : takeI64.toInt * wI64.toInt ≤ i64MaxInt := by omega
-            have hbp8Max : takeI64.toInt * wI64.toInt / 8 + 8 ≤ i64MaxInt := by omega
             obtain ⟨h2, c32', hloop, _, hcPos, hout2, hmatch2, htail2, hfr2⟩ :=
               inner32Loop_eq out block_size block_size_u cur emitted first_val max_bw min_delta
                 mini miniBytesI64 mini_count mini_count_u ok1 ok2 ok3 ok4 ok_md takeI64 total_u vals_per_mini wI64
@@ -2089,8 +2119,10 @@ private theorem miniDecodeLoop_eq
             refine ⟨h2, ?_, ?_, hout2, by rwa [hwNatEq, htakeNatEq] at hmatch2,
               by rwa [hwNatEq, htakeNatEq] at htail2, ?_, hnorm2, ?_⟩
             · unfold miniDecodeBody
-              simp only [hnotge, ↓reduceIte, hreadBw, hdiv8', hpos, hlen, hnotgt, hsub, hwrPos,
-                hrange, hcEq, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
+              simp only [hnotge, ↓reduceIte, hreadBw, LeadinTheory.result_bind_ok]
+              rw [hovfCond, decide_eq_false htrunc]
+              simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
+                hvpmDiv8, hmulMb, hpos, hsub, hwrPos, hrange, hcEq, LeadinTheory.result_pure_eq,
                 wI64, miniBytesI64, mini, takeI64]
             · rw [readI64LE_congr (hfr2 pos.alloc hnePosOut)]; exact hpos1
             · refine ⟨?_, ?_⟩
@@ -2100,13 +2132,6 @@ private theorem miniDecodeLoop_eq
             · intro k hkp hko; rw [hfr2 k hko, hfrPos k hkp]
           | false =>
             have hw64 : wI64.toInt ≤ 64 := by rw [hwToInt]; simp only [his, Bool.false_eq_true, ↓reduceIte] at hwMax; omega
-            have hvpmW_le' : vals_per_mini.toInt * wI64.toInt ≤ vals_per_mini.toInt * 64 := by
-              rw [his] at hvpmW_le; exact hvpmW_le
-            have hvpmMax' : vals_per_mini.toInt * 64 ≤ i64MaxInt := by rw [his] at hvpmMax; exact hvpmMax
-            have hdataMax' : (data.size : Int) + (vals_per_mini.toInt * 64) / 8 + 1024 ≤ i64MaxInt := by
-              rw [his] at hdataMax; exact hdataMax
-            have hbitMax : takeI64.toInt * wI64.toInt ≤ i64MaxInt := by omega
-            have hbp8Max : takeI64.toInt * wI64.toInt / 8 + 8 ≤ i64MaxInt := by omega
             obtain ⟨h2, c64', hloop, hcEq, hout2, hmatch2, htail2, hfr2⟩ :=
               inner64Loop_eq out block_size block_size_u cur emitted first_val max_bw min_delta
                 mini miniBytesI64 mini_count mini_count_u ok1 ok2 ok3 ok4 ok_md takeI64 total_u vals_per_mini wI64
@@ -2127,8 +2152,10 @@ private theorem miniDecodeLoop_eq
             rw [hwNatEq, htakeNatEq] at hcEq hmatch2 htail2
             refine ⟨h2, ?_, ?_, hout2, hmatch2, htail2, ?_, rfl, ?_⟩
             · unfold miniDecodeBody
-              simp only [hnotge, Bool.false_eq_true, ↓reduceIte, hreadBw, hdiv8', hpos, hlen, hnotgt, hsub, hwrPos,
-                hrange, hcEq, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
+              simp only [hnotge, Bool.false_eq_true, ↓reduceIte, hreadBw, LeadinTheory.result_bind_ok]
+              rw [hovfCond, decide_eq_false htrunc]
+              simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
+                hvpmDiv8, hmulMb, hpos, hsub, hwrPos, hrange, hcEq, LeadinTheory.result_pure_eq,
                 wI64, miniBytesI64, mini, takeI64]
             · rw [readI64LE_congr (hfr2 pos.alloc hnePosOut)]; exact hpos1
             · refine ⟨?_, ?_⟩
@@ -2186,12 +2213,10 @@ private theorem outerLoop_eq
     (block_size : I64) (block_size_u : U64) (first_val : I64) (mini_count : I64)
     (mini_count_u : U64) (ok1 ok2 ok3 ok4 : OdinBool) (total_u : U64) (vals_per_mini : I64)
     (h0 : SepHeap)
-    (hsize : (data.size : Int) ≤ i64MaxInt)
+    (hsize : (data.size : Int) ≤ i64MaxInt / 8)
     (hwant0 : 0 < want.toInt) (hwantOut : want.toInt ≤ out.2.toInt)
     (hmc0 : 0 < mini_count.toInt) (hmc1024 : mini_count.toInt ≤ 1024)
     (hvpm0 : 0 < vals_per_mini.toInt) (hvpm8 : vals_per_mini.toInt % 8 = 0)
-    (hvpmMax : vals_per_mini.toInt * (if is_i32 then (32 : Int) else 64) ≤ i64MaxInt)
-    (hdataMax : (data.size : Int) + (vals_per_mini.toInt * (if is_i32 then (32 : Int) else 64)) / 8 + 1024 ≤ i64MaxInt)
     (hnePosOut : pos.alloc ≠ out.1.alloc)
     (hnePosStack : pos.alloc ≠ stackBase)
     (hneOutStack : out.1.alloc ≠ stackBase) :
@@ -2274,8 +2299,9 @@ private theorem outerLoop_eq
         simp only [decide_eq_false hnotlt, Bool.not_false, ↓reduceIte,
           LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, hemEq]
       · have hlt : emitted < want := by rw [Int64.lt_iff_toInt_lt]; omega
+        have hsizeFull : (data.size : Int) ≤ i64MaxInt := by unfold i64MaxInt at hsize ⊢; omega
         simp only [hge, ↓reduceIte]
-        have hzz := read_zigzag_at_eq_ref hsize hpos hp0 hpLe
+        have hzz := read_zigzag_at_eq_ref hsizeFull hpos hp0 hpLe
         cases hdecZz : decodeZigzagAt data posVal.toInt.toNat with
         | none =>
           dsimp only
@@ -2309,22 +2335,23 @@ private theorem outerLoop_eq
               omega
           have hpos1_toInt : (Int64.ofInt (pos1 : Int)).toInt = (pos1 : Int) :=
             i64_ofInt_nonneg (by omega) (by omega)
-          have hpos1Add : (Int64.ofInt (pos1 : Int) + mini_count).toInt = (pos1 : Int) + mini_count.toInt := by
-            have h := i64_add_toInt (a := Int64.ofInt (pos1 : Int)) (b := mini_count)
-              (by rw [hpos1_toInt]; unfold i64MinInt; omega)
-              (by rw [hpos1_toInt]; cases is_i32 <;> simp at hdataMax <;> omega)
-            rw [hpos1_toInt] at h; exact h
-          have hlen := sliceLen_ok data hsize
+          have hlen := sliceLen_ok data hsizeFull
           have hlenI : (Int64.ofInt (data.size : Int)).toInt = (data.size : Int) :=
-            i64_ofInt_nonneg (by omega) hsize
-          have htruncIff : (Int64.ofInt (pos1 : Int) + mini_count > Int64.ofInt (data.size : Int)) ↔
+            i64_ofInt_nonneg (by omega) hsizeFull
+          have hrem1Sub : (Int64.ofInt (data.size : Int) - Int64.ofInt (pos1 : Int)).toInt =
+              (data.size : Int) - (pos1 : Int) := by
+            have h := i64_sub_toInt (a := Int64.ofInt (data.size : Int)) (b := Int64.ofInt (pos1 : Int))
+              (by rw [hlenI, hpos1_toInt]; unfold i64MinInt; omega)
+              (by rw [hlenI, hpos1_toInt]; omega)
+            rw [hlenI, hpos1_toInt] at h; exact h
+          have htruncIff : (mini_count > Int64.ofInt (data.size : Int) - Int64.ofInt (pos1 : Int)) ↔
               (pos1 + mini_count.toInt.toNat > data.size) := by
-            rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hpos1Add, hlenI]; omega
+            rw [gt_iff_lt, Int64.lt_iff_toInt_lt, hrem1Sub]; omega
           have hstk1 : ∃ blk, h1 stackBase = some blk ∧ blk.size = 1024 := by
             obtain ⟨blk, hblk, hszb⟩ := hstk
             exact ⟨blk, by rw [hfr1 stackBase hnePosStack.symm]; exact hblk, hszb⟩
           by_cases htruncMc : pos1 + mini_count.toInt.toNat > data.size
-          · have hgt : Int64.ofInt (pos1 : Int) + mini_count > Int64.ofInt (data.size : Int) := htruncIff.mpr htruncMc
+          · have hgt : mini_count > Int64.ofInt (data.size : Int) - Int64.ofInt (pos1 : Int) := htruncIff.mpr htruncMc
             obtain ⟨blk, hblk1, _⟩ := hstk1
             have hfree := freeBlock_ok_of_some (h := h1) (id := stackBase + 0) (blk := blk) (by simpa using hblk1)
             have hbody : outerBody stackBase data pos want is_i32 out
@@ -2340,12 +2367,17 @@ private theorem outerLoop_eq
             simp only [decide_eq_true hlt, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
               LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
             rw [hbody]; rfl
-          · have hnotgt : ¬ (Int64.ofInt (pos1 : Int) + mini_count > Int64.ofInt (data.size : Int)) :=
+          · have hnotgt : ¬ (mini_count > Int64.ofInt (data.size : Int) - Int64.ofInt (pos1 : Int)) :=
               fun hh => htruncMc (htruncIff.mp hh)
+            have hpos1Add : (Int64.ofInt (pos1 : Int) + mini_count).toInt = (pos1 : Int) + mini_count.toInt := by
+              have h := i64_add_toInt (a := Int64.ofInt (pos1 : Int)) (b := mini_count)
+                (by rw [hpos1_toInt]; unfold i64MinInt; omega)
+                (by rw [hpos1_toInt]; omega)
+              rw [hpos1_toInt] at h; exact h
             simp only [htruncMc, ↓reduceIte]
             have hbwLoop := bwReadLoop_eq stackBase data pos block_size block_size_u cur emitted first_val
               max_bw minDelta mini_count mini_count_u ok1 ok2 ok3 ok4 true total_u vals_per_mini
-              (Int64.ofInt (pos1 : Int)) hsize (by rw [hpos1_toInt]; omega) hmc0 hmc1024
+              (Int64.ofInt (pos1 : Int)) hsizeFull (by rw [hpos1_toInt]; omega) hmc0 hmc1024
               (by rw [hpos1_toInt]; omega) (by rw [hmaxBw_toInt]; cases is_i32 <;> simp)
               (by rw [hmaxBw_toInt]; cases is_i32 <;> simp) hnePosStack
               mini_count.toInt.toNat 0 h1 #[] (by omega) (by omega) rfl (fun _ hi => by simp at hi)
@@ -2414,7 +2446,7 @@ private theorem outerLoop_eq
               have hminiLoop := miniDecodeLoop_eq stackBase data pos want is_i32 out
                 block_size block_size_u first_val max_bw minDelta mini_count mini_count_u
                 ok1 ok2 ok3 ok4 true total_u vals_per_mini bwsFull h0
-                hsize hwant0 hwantOut hmc0 hmc1024 hvpm0 hvpm8 hbwsSz hbwsBd hvpmMax hdataMax
+                hsize hwant0 hwantOut hmc0 hmc1024 hvpm0 hvpm8 hbwsSz hbwsBd
                 hnePosOut hnePosStack hneOutStack
                 mini_count.toInt.toNat 0 (Int64.ofInt (pos2 : Int)) cur emitted h3 acc
                 (by omega) (by omega) (by rw [hpos2_toInt]; omega) (by rw [hpos2_toInt]; omega)
@@ -2537,14 +2569,14 @@ private theorem decode_delta_raw_eq_factored
       h := __mcall_35.2
       let first_val : I64 := __mcall_35.1.1
       let ok4 : OdinBool := __mcall_35.1.2
-      if (((((((!(ok1)) || (!(ok2))) || (!(ok3))) || (!(ok4))) || (block_size_u == (0 : U64))) || (mini_count_u == (0 : U64))) || (mini_count_u > (1024 : U64))) then do
+      if (((((((((!(ok1)) || (!(ok2))) || (!(ok3))) || (!(ok4))) || (block_size_u == (0 : U64))) || (block_size_u > (i64ToU64 ((Int64.ofInt i64MaxInt))))) || (mini_count_u == (0 : U64))) || (mini_count_u > (1024 : U64))) || (total_u != (i64ToU64 (want)))) then do
+        return (false, h)
+      if ((← u64Rem (block_size_u) (mini_count_u)) != (0 : U64)) then do
         return (false, h)
       let block_size : I64 := (u64ToI64 (block_size_u))
       let mini_count : I64 := (u64ToI64 (mini_count_u))
-      if (((← i64Rem (block_size) (mini_count)) != (0 : I64)) || ((u64ToI64 (total_u)) != want)) then do
-        return (false, h)
       let vals_per_mini : I64 := (← i64Div (block_size) (mini_count))
-      if (← (if (vals_per_mini == (0 : I64)) then pure true else (do pure (((← i64Rem (vals_per_mini) ((8 : I64))) != (0 : I64)))))) then do
+      if (← (if (vals_per_mini <= (0 : I64)) then pure true else (do pure (((← i64Rem (vals_per_mini) ((8 : I64))) != (0 : I64)))))) then do
         return (false, h)
       if (want == (0 : I64)) then do
         return (true, h)
@@ -2560,9 +2592,9 @@ private theorem decode_delta_raw_eq_factored
         h := (← freeBlock st.2.2.2.2.2.1 (stackBase + 0))
         return (true, h)) := rfl
 
-/-- Theorem 2 (Main Equivalence, Truncation Safety, Zero-UB & Heap Framing):
-On any byte buffer `data` with safe header arithmetic (`safeHeaderRange`) and
-disjoint separation-heap state (`deltaHeapInv`), unmodified TinyQuery
+/-- Theorem 2 (Universal Equivalence, Overflow-Free Safety, Zero-UB & Heap Framing):
+On ANY byte buffer `data` (size `≤ i64MaxInt / 8`, NO `safeHeaderRange` needed!) and
+disjoint separation-heap state (`deltaHeapInv`), patched TinyQuery
 `decode_delta_binary_packed_raw` is completely UB-free (discharging all 3
 `#no_bounds_check` sites at `encodings.odin:36,81,85`), returns `.ok (ok, h')`
 where `ok` agrees with the reference Parquet `DELTA_BINARY_PACKED` decoder
@@ -2572,11 +2604,10 @@ and preserves every unrelated heap allocation and `out[want..]`. -/
 theorem decode_delta_eq_ref
     (fuel : Nat) (h : SepHeap) (stackBase : AllocId) (data : OdinSlice U8)
     (pos : Ptr) (want : I64) (is_i32 : OdinBool) (out : Ptr × I64) (posVal : I64)
-    (hsize : (data.size : Int) ≤ i64MaxInt)
+    (hsize : (data.size : Int) ≤ i64MaxInt / 8)
     (hinv : deltaHeapInv h stackBase pos out posVal)
     (hp0 : 0 ≤ posVal.toInt) (hpLe : posVal.toInt ≤ (data.size : Int))
     (hw0 : 0 ≤ want.toInt) (hwOut : want.toInt ≤ out.2.toInt)
-    (hsafe : safeHeaderRange data posVal.toInt.toNat is_i32)
     (hfuel : want.toInt.toNat < fuel) :
     (decodeDeltaRef data posVal.toInt.toNat want.toInt.toNat is_i32 = none →
       ∃ h', decode_delta_binary_packed_raw fuel h stackBase data pos want is_i32 out = .ok (false, h') ∧
@@ -2615,6 +2646,7 @@ theorem decode_delta_eq_ref
     · intro hd; rw [hd] at hmatch; exact hmatch
     · intro expected endPos hd; rw [hd] at hmatch; exact hmatch
   obtain ⟨hpos, hout, hnePosOut, hnePosStack, hneOutStack, hstkNone⟩ := hinv
+  have hsizeFull : (data.size : Int) ≤ i64MaxInt := by unfold i64MaxInt at hsize ⊢; omega
   have hnotBad : ((want < (0 : I64)) || (out.2 < want)) = false := by
     have h1 : ¬ (want < (0 : I64)) := by rw [Int64.lt_iff_toInt_lt]; show ¬ (want.toInt < 0); omega
     have h2 : ¬ (out.2 < want) := by rw [Int64.lt_iff_toInt_lt]; omega
@@ -2622,21 +2654,20 @@ theorem decode_delta_eq_ref
   rw [decode_delta_raw_eq_factored]
   simp only [hnotBad, Bool.false_eq_true, ↓reduceIte]
   unfold decodeDeltaRef
-  unfold safeHeaderRange at hsafe
   -- Helper to absorb subsequent zigzag read when an earlier header read failed
   have hzzAny : ∀ (hX : SepHeap) (pX : I64),
       readI64LE hX pos = .ok pX → 0 ≤ pX.toInt → pX.toInt ≤ (data.size : Int) →
       (∃ z ok h1, read_zigzag_at hX data pos = .ok ((z, ok), h1) ∧
         ∀ k, k ≠ pos.alloc → h1 k = hX k) := by
     intro hX pX hpX h0X hleX
-    have hr := read_zigzag_at_eq_ref hsize hpX h0X hleX
+    have hr := read_zigzag_at_eq_ref hsizeFull hpX h0X hleX
     cases hd : decodeZigzagAt data pX.toInt.toNat with
     | none => exact ⟨0, false, hX, hr.1 hd, fun _ _ => rfl⟩
     | some pr =>
       obtain ⟨h1, hrz, _, hfr1⟩ := hr.2 pr.1 pr.2 hd
       exact ⟨pr.1, true, h1, hrz, hfr1⟩
   -- Header read 1: block_size_u
-  have hr1 := read_uvarint_at_eq_ref hsize hpos hp0 hpLe
+  have hr1 := read_uvarint_at_eq_ref hsizeFull hpos hp0 hpLe
   cases hd1 : decodeUvarintAt data posVal.toInt.toNat with
   | none =>
     dsimp only
@@ -2647,16 +2678,14 @@ theorem decode_delta_eq_ref
     simp only [hr1N, hr4, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
       Bool.not_false, Bool.true_or, ↓reduceIte]
   | some p1pair =>
-    dsimp only at hsafe ⊢
+    dsimp only
     obtain ⟨bsU, p1⟩ := p1pair
-    rw [hd1] at hsafe
-    dsimp only at hsafe
     obtain ⟨h1, hru1, hpos1, hfr1⟩ := hr1.2 bsU p1 hd1
     have hb1 := decodeUvarintAt_bounds hd1
     have hp1I : (Int64.ofInt (p1 : Int)).toInt = (p1 : Int) := i64_ofInt_nonneg (by omega) (by omega)
     have hp1Nat : (Int64.ofInt (p1 : Int)).toInt.toNat = p1 := by rw [hp1I]; exact Int.toNat_natCast p1
     -- Header read 2: mini_count_u
-    have hr2 := read_uvarint_at_eq_ref hsize hpos1 (by rw [hp1I]; omega) (by rw [hp1I]; omega)
+    have hr2 := read_uvarint_at_eq_ref hsizeFull hpos1 (by rw [hp1I]; omega) (by rw [hp1I]; omega)
     rw [hp1Nat] at hr2
     cases hd2 : decodeUvarintAt data p1 with
     | none =>
@@ -2670,16 +2699,14 @@ theorem decode_delta_eq_ref
       simp only [hr2N, hr4, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
         Bool.not_false, Bool.or_true, Bool.true_or, ↓reduceIte]
     | some p2pair =>
-      dsimp only at hsafe ⊢
+      dsimp only
       obtain ⟨mcU, p2⟩ := p2pair
-      rw [hd2] at hsafe
-      dsimp only at hsafe
       obtain ⟨h2, hru2, hpos2, hfr2⟩ := hr2.2 mcU p2 hd2
       have hb2 := decodeUvarintAt_bounds hd2
       have hp2I : (Int64.ofInt (p2 : Int)).toInt = (p2 : Int) := i64_ofInt_nonneg (by omega) (by omega)
       have hp2Nat : (Int64.ofInt (p2 : Int)).toInt.toNat = p2 := by rw [hp2I]; exact Int.toNat_natCast p2
       -- Header read 3: total_u
-      have hr3 := read_uvarint_at_eq_ref hsize hpos2 (by rw [hp2I]; omega) (by rw [hp2I]; omega)
+      have hr3 := read_uvarint_at_eq_ref hsizeFull hpos2 (by rw [hp2I]; omega) (by rw [hp2I]; omega)
       rw [hp2Nat] at hr3
       cases hd3 : decodeUvarintAt data p2 with
       | none =>
@@ -2702,7 +2729,7 @@ theorem decode_delta_eq_ref
         have hp3I : (Int64.ofInt (p3 : Int)).toInt = (p3 : Int) := i64_ofInt_nonneg (by omega) (by omega)
         have hp3Nat : (Int64.ofInt (p3 : Int)).toInt.toNat = p3 := by rw [hp3I]; exact Int.toNat_natCast p3
         -- Header read 4: first_val
-        have hr4 := read_zigzag_at_eq_ref hsize hpos3 (by rw [hp3I]; omega) (by rw [hp3I]; omega)
+        have hr4 := read_zigzag_at_eq_ref hsizeFull hpos3 (by rw [hp3I]; omega) (by rw [hp3I]; omega)
         rw [hp3Nat] at hr4
         cases hd4 : decodeZigzagAt data p3 with
         | none =>
@@ -2732,41 +2759,46 @@ theorem decode_delta_eq_ref
               omega
           have hp4I : (Int64.ofInt (p4 : Int)).toInt = (p4 : Int) := i64_ofInt_nonneg (by omega) (by omega)
           have hp4Nat : (Int64.ofInt (p4 : Int)).toInt.toNat = p4 := by rw [hp4I]; exact Int.toNat_natCast p4
-          have hhdrStep : ∀ {α : Type} (cont : U64 → U64 → U64 → I64 → SepHeap → Result α),
-              (do
-                let __mcall_29 ← read_uvarint_at h data pos
-                let __mcall_31 ← read_uvarint_at __mcall_29.2 data pos
-                let __mcall_33 ← read_uvarint_at __mcall_31.2 data pos
-                let __mcall_35 ← read_zigzag_at __mcall_33.2 data pos
-                cont __mcall_29.1.1 __mcall_31.1.1 __mcall_33.1.1 __mcall_35.1.1 __mcall_35.2) =
-              cont bsU mcU totU firstVal h4 := by
-            intro α cont
-            simp only [hru1, LeadinTheory.result_bind_ok]
-            simp only [hru2, LeadinTheory.result_bind_ok]
-            simp only [hru3, LeadinTheory.result_bind_ok]
-            simp only [hrz4, LeadinTheory.result_bind_ok]
           -- Collapse the 4 header reads cleanly once!
           simp only [hru1, LeadinTheory.result_bind_ok]
           simp only [hru2, LeadinTheory.result_bind_ok]
           simp only [hru3, LeadinTheory.result_bind_ok]
           simp only [hrz4, LeadinTheory.result_bind_ok]
-          clear hhdrStep
-          by_cases hhdrBad : (bsU == 0 || mcU == 0 || mcU > 1024) = true
+          have hi64MaxU64 : (i64ToU64 (Int64.ofInt i64MaxInt)).toNat = i64MaxInt.toNat := by decide
+          have hi64MaxNat : i64MaxInt.toNat = 2^63 - 1 := by decide
+          have hwantU64 : (i64ToU64 want).toNat = want.toInt.toNat := by
+            have hbv : (i64ToU64 want).toBitVec = want.toBitVec := rfl
+            have hlt : want.toBitVec.toNat < 2 ^ 63 := by
+              have hti := want.toBitVec.toInt_eq_toNat_cond
+              have : want.toBitVec.toInt = want.toInt := rfl
+              omega
+            have hti := want.toBitVec.toInt_eq_toNat_cond
+            have : want.toBitVec.toInt = want.toInt := rfl
+            change want.toBitVec.toNat = want.toInt.toNat
+            omega
+          have htotNeIff : (totU != i64ToU64 want) = true ↔ totU.toNat ≠ want.toInt.toNat := by
+            rw [bne_iff_ne, ne_eq, ← UInt64.toNat_inj, hwantU64]
+          by_cases hhdrBad : (bsU == 0 || decide (bsU > i64ToU64 (Int64.ofInt i64MaxInt)) || mcU == 0 || decide (mcU > 1024)) = true
           · simp only [hhdrBad, ↓reduceIte]
             refine ⟨h4, ?_, by rw [hfr14 stackBase hnePosStack.symm]; exact hstkNone,
               fun k hkp _ => hfr14 k hkp⟩
-            have hcondTrue : (((((((!true) || (!true)) || (!true)) || (!true)) || (bsU == (0 : U64))) ||
-                (mcU == (0 : U64))) || decide (mcU > (1024 : U64))) = true := by
-              simpa [Bool.not_true, Bool.false_or] using hhdrBad
+            have hcondTrue : (((((((((!true) || (!true)) || (!true)) || (!true)) || (bsU == (0 : U64))) ||
+                decide (bsU > i64ToU64 (Int64.ofInt i64MaxInt))) || (mcU == (0 : U64))) ||
+                decide (mcU > (1024 : U64))) || (totU != i64ToU64 want)) = true := by
+              simp only [Bool.not_true, Bool.false_or]
+              rw [hhdrBad]; rfl
             simp only [hcondTrue, ↓reduceIte, LeadinTheory.result_pure_eq]
           · simp only [hhdrBad, Bool.false_eq_true, ↓reduceIte]
-            have hcondFalse : (((((((!true) || (!true)) || (!true)) || (!true)) || (bsU == (0 : U64))) ||
-                (mcU == (0 : U64))) || decide (mcU > (1024 : U64))) = false := by
-              have h1 := Bool.eq_false_iff.mpr hhdrBad
-              simpa [Bool.not_true, Bool.false_or] using h1
+            have hhdrF : (bsU == 0 || decide (bsU > i64ToU64 (Int64.ofInt i64MaxInt)) || mcU == 0 || decide (mcU > 1024)) = false :=
+              Bool.eq_false_iff.mpr hhdrBad
             have hbsPos : 0 < bsU.toNat := by
               apply Classical.byContradiction; intro hc; apply hhdrBad
               have : bsU = 0 := UInt64.toNat_inj.mp (by show bsU.toNat = 0; omega)
+              simp [this]
+            have hbsSafe : bsU.toNat ≤ i64MaxInt.toNat := by
+              apply Classical.byContradiction; intro hc; apply hhdrBad
+              have : bsU > i64ToU64 (Int64.ofInt i64MaxInt) := by
+                rw [gt_iff_lt, UInt64.lt_iff_toNat_lt, hi64MaxU64]; omega
               simp [this]
             have hmcPos : 0 < mcU.toNat := by
               apply Classical.byContradiction; intro hc; apply hhdrBad
@@ -2777,267 +2809,249 @@ theorem decode_delta_eq_ref
               have : mcU > 1024 := by
                 rw [gt_iff_lt, UInt64.lt_iff_toNat_lt]; show 1024 < mcU.toNat; omega
               simp [this]
-            obtain ⟨hbsSafe, hvpmSafeFn⟩ := hsafe
-            obtain ⟨hvpmMaxNat, hdataMaxNat⟩ := hvpmSafeFn hmcPos
-            have hi64MaxNat : i64MaxInt.toNat = 2^63 - 1 := by decide
-            have hbs_toInt : (u64ToI64 bsU).toInt = (bsU.toNat : Int) := u64ToI64_toInt_of_le hbsSafe
-            have hmc_toInt : (u64ToI64 mcU).toInt = (mcU.toNat : Int) :=
-              u64ToI64_toInt_of_le (by omega)
-            have hremOk : i64Rem (u64ToI64 bsU) (u64ToI64 mcU) =
-                .ok (Int64.ofInt ((bsU.toNat % mcU.toNat : Nat) : Int)) := by
-              rw [i64_rem_ok (by rw [hmc_toInt]; omega), hbs_toInt, hmc_toInt,
-                  Int.tmod_eq_emod_of_nonneg (by omega), ← Int.natCast_emod]
-            have hrem_toInt : (Int64.ofInt ((bsU.toNat % mcU.toNat : Nat) : Int)).toInt =
-                ((bsU.toNat % mcU.toNat : Nat) : Int) :=
-              i64_ofInt_nonneg (by omega) (by have := Nat.mod_lt bsU.toNat hmcPos; unfold i64MaxInt; omega)
-            have hremNeIff : (Int64.ofInt ((bsU.toNat % mcU.toNat : Nat) : Int) != (0 : I64)) = true ↔
-                bsU.toNat % mcU.toNat ≠ 0 := by
-              rw [bne_iff_ne, ne_eq, ← Int64.toInt_inj, hrem_toInt]
-              show ¬ (((bsU.toNat % mcU.toNat : Nat) : Int) = 0) ↔ bsU.toNat % mcU.toNat ≠ 0; omega
-            have htotNeIff : (u64ToI64 totU != want) = true ↔ (u64ToI64 totU).toInt ≠ (want.toInt.toNat : Int) := by
-              rw [bne_iff_ne, ne_eq, ← Int64.toInt_inj]; omega
-            by_cases hremOrTot : bsU.toNat % mcU.toNat ≠ 0 ∨ (u64ToI64 totU).toInt ≠ (want.toInt.toNat : Int)
-            · have hcond2 : ((Int64.ofInt ((bsU.toNat % mcU.toNat : Nat) : Int) != (0 : I64)) ||
-                  (u64ToI64 totU != want)) = true := by
-                cases hremOrTot with
-                | inl h => rw [hremNeIff.mpr h]; rfl
-                | inr h => rw [htotNeIff.mpr h]; exact Bool.or_true _
-              have hspecCond2 : (decide (bsU.toNat % mcU.toNat ≠ 0) ||
-                  decide ((u64ToI64 totU).toInt ≠ (want.toInt.toNat : Int))) = true := by
-                cases hremOrTot with
-                | inl h => simp [h]
-                | inr h => rw [decide_eq_true h]; exact Bool.or_true _
+            by_cases htotBad : totU.toNat ≠ want.toInt.toNat
+            · have hspecCond2 : (decide (bsU.toNat % mcU.toNat ≠ 0) || decide (totU.toNat ≠ want.toInt.toNat)) = true := by
+                rw [decide_eq_true htotBad]; exact Bool.or_true _
               simp only [hspecCond2, ↓reduceIte]
               refine ⟨h4, ?_, by rw [hfr14 stackBase hnePosStack.symm]; exact hstkNone,
                 fun k hkp _ => hfr14 k hkp⟩
-              simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
-                hremOk, hcond2, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-            · have hremEq0 : bsU.toNat % mcU.toNat = 0 := by
-                apply Classical.byContradiction; intro hc; exact hremOrTot (Or.inl hc)
-              have htotEq : (u64ToI64 totU).toInt = (want.toInt.toNat : Int) := by
-                apply Classical.byContradiction; intro hc; exact hremOrTot (Or.inr hc)
-              have hcond2 : ((Int64.ofInt ((bsU.toNat % mcU.toNat : Nat) : Int) != (0 : I64)) ||
-                  (u64ToI64 totU != want)) = false := by
-                have h1 : (Int64.ofInt ((bsU.toNat % mcU.toNat : Nat) : Int) != (0 : I64)) = false := by
-                  apply Bool.eq_false_iff.mpr; intro hh; exact (hremNeIff.mp hh) hremEq0
-                have h2 : (u64ToI64 totU != want) = false := by
-                  apply Bool.eq_false_iff.mpr; intro hh; exact (htotNeIff.mp hh) htotEq
-                rw [h1, h2]; rfl
-              have hspecCond2 : (decide (bsU.toNat % mcU.toNat ≠ 0) ||
-                  decide ((u64ToI64 totU).toInt ≠ (want.toInt.toNat : Int))) = false := by
-                simp [hremEq0, htotEq]
-              simp only [hspecCond2, Bool.false_eq_true, ↓reduceIte]
-              let vpmNat := bsU.toNat / mcU.toNat
-              have hvpmLe : vpmNat ≤ i64MaxInt.toNat := by
-                have := Nat.div_le_self bsU.toNat mcU.toNat; omega
-              have hdivOk : i64Div (u64ToI64 bsU) (u64ToI64 mcU) = .ok (Int64.ofInt (vpmNat : Int)) := by
-                rw [i64_div_ok (by rw [hmc_toInt]; omega), hbs_toInt, hmc_toInt,
-                    Int.tdiv_eq_ediv_of_nonneg (by omega), ← Int.natCast_ediv]
-              have hvpm_toInt : (Int64.ofInt (vpmNat : Int)).toInt = (vpmNat : Int) :=
-                i64_ofInt_nonneg (Int.natCast_nonneg vpmNat) (by unfold i64MaxInt; omega)
-              have hrem8Ok : i64Rem (Int64.ofInt (vpmNat : Int)) (8 : I64) =
-                  .ok (Int64.ofInt ((vpmNat % 8 : Nat) : Int)) := by
-                rw [i64_rem_ok (by decide : (8 : I64).toInt > 0), hvpm_toInt,
-                    Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg vpmNat)]
-                exact congrArg Result.ok (congrArg Int64.ofInt (Int.natCast_emod vpmNat 8).symm)
-              have hrem8_toInt : (Int64.ofInt ((vpmNat % 8 : Nat) : Int)).toInt = ((vpmNat % 8 : Nat) : Int) :=
-                i64_ofInt_nonneg (by omega) (by unfold i64MaxInt; omega)
-              by_cases hvpmBad : vpmNat = 0 ∨ vpmNat % 8 ≠ 0
-              · have hvpmCond : (if (Int64.ofInt (vpmNat : Int) == (0 : I64)) then pure true else
-                    (do pure ((← i64Rem (Int64.ofInt (vpmNat : Int)) (8 : I64)) != (0 : I64)))) = Result.ok true := by
-                  cases hvpmBad with
-                  | inl hv0 =>
-                    have heq : (Int64.ofInt (vpmNat : Int) == (0 : I64)) = true := by
-                      apply beq_iff_eq.mpr; apply Int64.toInt_inj.mp; rw [hvpm_toInt, hv0]; rfl
-                    simp [heq]
-                  | inr hne8 =>
-                    by_cases hv0 : Int64.ofInt (vpmNat : Int) == (0 : I64)
-                    · simp [hv0]
-                    · simp only [hv0, Bool.false_eq_true, ↓reduceIte, hrem8Ok,
-                        LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, LeadinTheory.result_ok_inj]
-                      apply bne_iff_ne.mpr
-                      intro heq
-                      have h0 : (Int64.ofInt ((vpmNat % 8 : Nat) : Int)).toInt = (0 : I64).toInt :=
-                        congrArg Int64.toInt heq
-                      rw [hrem8_toInt] at h0
-                      have h0' : ((vpmNat % 8 : Nat) : Int) = 0 := h0
-                      exact hne8 (by omega)
-                have hvpmBadSpec : (vpmNat == 0 || decide (vpmNat % 8 ≠ 0)) = true := by
-                  cases hvpmBad with
-                  | inl h => simp [h]
-                  | inr h => rw [decide_eq_true h]; exact Bool.or_true _
-                simp only [show (bsU.toNat / mcU.toNat == 0 || decide (bsU.toNat / mcU.toNat % 8 ≠ 0)) = true from hvpmBadSpec, ↓reduceIte]
+              have hcondTrue : (((((((((!true) || (!true)) || (!true)) || (!true)) || (bsU == (0 : U64))) ||
+                  decide (bsU > i64ToU64 (Int64.ofInt i64MaxInt))) || (mcU == (0 : U64))) ||
+                  decide (mcU > (1024 : U64))) || (totU != i64ToU64 want)) = true := by
+                rw [htotNeIff.mpr htotBad]; exact Bool.or_true _
+              simp only [hcondTrue, ↓reduceIte, LeadinTheory.result_pure_eq]
+            · have htotEq : totU.toNat = want.toInt.toNat := Classical.byContradiction htotBad
+              have htotNeF : (totU != i64ToU64 want) = false :=
+                Bool.eq_false_iff.mpr (fun hh => htotBad (htotNeIff.mp hh))
+              have hcondFalse : (((((((((!true) || (!true)) || (!true)) || (!true)) || (bsU == (0 : U64))) ||
+                  decide (bsU > i64ToU64 (Int64.ofInt i64MaxInt))) || (mcU == (0 : U64))) ||
+                  decide (mcU > (1024 : U64))) || (totU != i64ToU64 want)) = false := by
+                simp only [Bool.not_true, Bool.false_or, hhdrF, htotNeF, Bool.or_false]
+              have hmcNe0 : (mcU == (0 : U64)) = false :=
+                beq_eq_false_iff_ne.mpr (fun h => by have h0 := congrArg UInt64.toNat h; change mcU.toNat = 0 at h0; omega)
+              have hu64RemOk : u64Rem bsU mcU = .ok (bsU % mcU) := by
+                unfold u64Rem; simp [hmcNe0]
+              have hu64RemNeIff : ((bsU % mcU) != (0 : U64)) = true ↔ bsU.toNat % mcU.toNat ≠ 0 := by
+                rw [bne_iff_ne, ne_eq, ← UInt64.toNat_inj, UInt64.toNat_mod]
+                show bsU.toNat % mcU.toNat ≠ 0 ↔ bsU.toNat % mcU.toNat ≠ 0; rfl
+              by_cases hremBad : bsU.toNat % mcU.toNat ≠ 0
+              · have hspecCond2 : (decide (bsU.toNat % mcU.toNat ≠ 0) || decide (totU.toNat ≠ want.toInt.toNat)) = true := by
+                  simp [hremBad]
+                simp only [hspecCond2, ↓reduceIte]
                 refine ⟨h4, ?_, by rw [hfr14 stackBase hnePosStack.symm]; exact hstkNone,
                   fun k hkp _ => hfr14 k hkp⟩
-                simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
-                  hremOk, hcond2, hdivOk, LeadinTheory.result_bind_ok]
-                rw [hvpmCond]
-                simp only [LeadinTheory.result_bind_ok, ↓reduceIte, LeadinTheory.result_pure_eq]
-              · have hvpmPos : 0 < vpmNat := Nat.pos_of_ne_zero (fun h0 => hvpmBad (Or.inl h0))
-                have hvpm8 : vpmNat % 8 = 0 := Classical.byContradiction (fun hne => hvpmBad (Or.inr hne))
-                have hvpmNe0 : (Int64.ofInt (vpmNat : Int) == (0 : I64)) = false := by
-                  apply beq_eq_false_iff_ne.mpr; intro heq
-                  have h0 : (Int64.ofInt (vpmNat : Int)).toInt = (0 : I64).toInt := congrArg Int64.toInt heq
-                  rw [hvpm_toInt] at h0
-                  have h0' : (vpmNat : Int) = 0 := h0
-                  omega
-                have hrem8Eq0 : (Int64.ofInt ((vpmNat % 8 : Nat) : Int) != (0 : I64)) = false := by
-                  apply Bool.eq_false_iff.mpr; intro hne
-                  apply (bne_iff_ne.mp hne)
-                  apply Int64.toInt_inj.mp; rw [hrem8_toInt, hvpm8]; rfl
-                have hvpmCondFalse : (if (Int64.ofInt (vpmNat : Int) == (0 : I64)) then pure true else
-                    (do pure ((← i64Rem (Int64.ofInt (vpmNat : Int)) (8 : I64)) != (0 : I64)))) = Result.ok false := by
-                  simp only [hvpmNe0, Bool.false_eq_true, ↓reduceIte, hrem8Ok, hrem8Eq0,
-                    LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-                have hvpmBadSpec : (bsU.toNat / mcU.toNat == 0 || decide (bsU.toNat / mcU.toNat % 8 ≠ 0)) = false := by
-                  have h1 : (bsU.toNat / mcU.toNat == 0) = false := beq_eq_false_iff_ne.mpr (by dsimp [vpmNat] at hvpmPos; omega)
-                  have h2 : decide (bsU.toNat / mcU.toNat % 8 ≠ 0) = false := decide_eq_false (by dsimp [vpmNat] at hvpm8; omega)
-                  rw [h1, h2]; rfl
-                simp only [hvpmBadSpec, Bool.false_eq_true, ↓reduceIte]
-                by_cases hwant0 : want.toInt.toNat = 0
-                · have hwEq0 : (want == (0 : I64)) = true := by
-                    apply beq_iff_eq.mpr; apply Int64.toInt_inj.mp; show want.toInt = 0; omega
-                  simp only [hwant0, beq_self_eq_true, ↓reduceIte]
-                  refine ⟨h4, ?_, by simp, hpos4, fun _ hi => by simp at hi,
-                    fun j _ _ => readSliceI64LE_congr (hfr14 out.1.alloc hnePosOut.symm),
-                    by rw [hfr14 stackBase hnePosStack.symm]; exact hstkNone,
+                simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte, hu64RemOk, hu64RemNeIff.mpr hremBad,
+                  LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+              · have hremEq0 : bsU.toNat % mcU.toNat = 0 := Classical.byContradiction hremBad
+                have hremNeF : ((bsU % mcU) != (0 : U64)) = false :=
+                  Bool.eq_false_iff.mpr (fun hh => hremBad (hu64RemNeIff.mp hh))
+                have hspecCond2 : (decide (bsU.toNat % mcU.toNat ≠ 0) || decide (totU.toNat ≠ want.toInt.toNat)) = false := by
+                  simp [hremEq0, htotEq]
+                simp only [hspecCond2, Bool.false_eq_true, ↓reduceIte]
+                have hbs_toInt : (u64ToI64 bsU).toInt = (bsU.toNat : Int) := u64ToI64_toInt_of_le hbsSafe
+                have hmc_toInt : (u64ToI64 mcU).toInt = (mcU.toNat : Int) :=
+                  u64ToI64_toInt_of_le (by omega)
+                let vpmNat := bsU.toNat / mcU.toNat
+                have hvpmLe : vpmNat ≤ i64MaxInt.toNat := by
+                  have := Nat.div_le_self bsU.toNat mcU.toNat; omega
+                have hdivOk : i64Div (u64ToI64 bsU) (u64ToI64 mcU) = .ok (Int64.ofInt (vpmNat : Int)) := by
+                  rw [i64_div_ok (by rw [hmc_toInt]; omega), hbs_toInt, hmc_toInt,
+                      Int.tdiv_eq_ediv_of_nonneg (by omega), ← Int.natCast_ediv]
+                have hvpm_toInt : (Int64.ofInt (vpmNat : Int)).toInt = (vpmNat : Int) :=
+                  i64_ofInt_nonneg (Int.natCast_nonneg vpmNat) (by unfold i64MaxInt; omega)
+                have hrem8Ok : i64Rem (Int64.ofInt (vpmNat : Int)) (8 : I64) =
+                    .ok (Int64.ofInt ((vpmNat % 8 : Nat) : Int)) := by
+                  rw [i64_rem_ok (by decide : (8 : I64).toInt > 0), hvpm_toInt,
+                      Int.tmod_eq_emod_of_nonneg (Int.natCast_nonneg vpmNat)]
+                  exact congrArg Result.ok (congrArg Int64.ofInt (Int.natCast_emod vpmNat 8).symm)
+                have hrem8_toInt : (Int64.ofInt ((vpmNat % 8 : Nat) : Int)).toInt = ((vpmNat % 8 : Nat) : Int) :=
+                  i64_ofInt_nonneg (by omega) (by unfold i64MaxInt; omega)
+                by_cases hvpmBad : vpmNat = 0 ∨ vpmNat % 8 ≠ 0
+                · have hvpmCond : (if (Int64.ofInt (vpmNat : Int) ≤ (0 : I64)) then pure true else
+                      (do pure ((← i64Rem (Int64.ofInt (vpmNat : Int)) (8 : I64)) != (0 : I64)))) = Result.ok true := by
+                    cases hvpmBad with
+                    | inl hv0 =>
+                      have hle : Int64.ofInt (vpmNat : Int) ≤ (0 : I64) := by
+                        rw [Int64.le_iff_toInt_le, hvpm_toInt, hv0]; decide
+                      simp [hle]
+                    | inr hne8 =>
+                      by_cases hv0 : Int64.ofInt (vpmNat : Int) ≤ (0 : I64)
+                      · simp [hv0]
+                      · simp only [hv0, ↓reduceIte, hrem8Ok,
+                          LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, LeadinTheory.result_ok_inj]
+                        apply bne_iff_ne.mpr
+                        intro heq
+                        have h0 : (Int64.ofInt ((vpmNat % 8 : Nat) : Int)).toInt = (0 : I64).toInt :=
+                          congrArg Int64.toInt heq
+                        rw [hrem8_toInt] at h0
+                        have h0' : ((vpmNat % 8 : Nat) : Int) = 0 := h0
+                        exact hne8 (by omega)
+                  have hvpmBadSpec : (vpmNat == 0 || decide (vpmNat % 8 ≠ 0)) = true := by
+                    cases hvpmBad with
+                    | inl h => simp [h]
+                    | inr h => rw [decide_eq_true h]; exact Bool.or_true _
+                  simp only [show (bsU.toNat / mcU.toNat == 0 || decide (bsU.toNat / mcU.toNat % 8 ≠ 0)) = true from hvpmBadSpec, ↓reduceIte]
+                  refine ⟨h4, ?_, by rw [hfr14 stackBase hnePosStack.symm]; exact hstkNone,
                     fun k hkp _ => hfr14 k hkp⟩
                   simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
-                    hremOk, hcond2, hdivOk, LeadinTheory.result_bind_ok]
-                  rw [hvpmCondFalse]
-                  simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
-                    hwEq0, LeadinTheory.result_pure_eq]
-                · have hwNe0 : (want == (0 : I64)) = false := by
-                    apply beq_eq_false_iff_ne.mpr; intro heq
-                    have h0 : want.toInt = (0 : I64).toInt := congrArg Int64.toInt heq
-                    have h0' : want.toInt = 0 := h0
-                    exact hwant0 (by omega)
-                  have hwSpec0 : (want.toInt.toNat == 0) = false := beq_eq_false_iff_ne.mpr hwant0
-                  simp only [hwSpec0, Bool.false_eq_true, ↓reduceIte]
-                  let cur0 : I64 := normalizeVal is_i32 firstVal
-                  have hout4 : outSliceReady h4 out := by
-                    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout
-                    exact ⟨a, b, c, blk, by rw [hfr14 out.1.alloc hnePosOut.symm]; exact hblk, hszb⟩
-                  obtain ⟨h5, hwr0, hout5, hrd0, hfr5, hother5⟩ :=
-                    writeSliceI64LE_ok (idx := (0 : I64)) (v := cur0) hout4 (by decide) (by show (0 : Int) < out.2.toInt; omega)
-                  have hstk5None : h5 (stackBase + 0) = none := by
-                    rw [Nat.add_zero, hfr5 stackBase hneOutStack.symm, hfr14 stackBase hnePosStack.symm]
-                    exact hstkNone
-                  have halloc := allocBlock_ok_of_none (h := h5) (id := stackBase + 0) 1024 hstk5None
-                  let h6 : SepHeap := fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k
-                  have hfr46 : ∀ k, k ≠ pos.alloc → k ≠ out.1.alloc → k ≠ stackBase → h6 k = h k := by
-                    intro k hkp hko hks
-                    have hks0 : k ≠ stackBase + 0 := by omega
-                    simp only [h6, hks0, ↓reduceIte]
-                    rw [hfr5 k hko, hfr14 k hkp]
-                  have hpos6 : readI64LE h6 pos = .ok (Int64.ofInt (p4 : Int)) := by
-                    have heq : h6 pos.alloc = h4 pos.alloc := by
-                      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-                      simp only [h6, hne0, ↓reduceIte]; exact hfr5 pos.alloc hnePosOut
-                    rw [readI64LE_congr heq]; exact hpos4
-                  have hout6 : outSliceReady h6 out := by
-                    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout5
-                    refine ⟨a, b, c, blk, ?_, hszb⟩
-                    have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-                    simp only [h6, hne0, ↓reduceIte]; exact hblk
-                  have hmatch6 : outMatchesArr h6 out #[cur0] := by
-                    intro i hi
-                    have hi0 : i = 0 := by simp at hi; omega
-                    subst hi0
-                    have heq : h6 out.1.alloc = h5 out.1.alloc := by
-                      have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-                      simp only [h6, hne0, ↓reduceIte]
-                    rw [readSliceI64LE_congr heq]; exact hrd0
-                  have htail6 : outTailUnchanged h6 h out 1 := by
-                    intro j hj1 hjlt
-                    have hjI : (Int64.ofInt (j : Int)).toInt = (j : Int) :=
-                      i64_ofInt_nonneg (by omega) (by have := (int64_toInt_mem out.2).2; omega)
-                    have heq : h6 out.1.alloc = h5 out.1.alloc := by
-                      have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-                      simp only [h6, hne0, ↓reduceIte]
-                    rw [readSliceI64LE_congr heq]
-                    rw [hother5 (Int64.ofInt (j : Int)) (by rw [hjI]; omega) (by rw [hjI]; exact hjlt)
-                        (by rw [hjI]; show (j : Int) ≠ 0; omega)]
-                    exact readSliceI64LE_congr (hfr14 out.1.alloc hnePosOut.symm)
-                  have hstk6 : ∃ blk, h6 stackBase = some blk ∧ blk.size = 1024 :=
-                    ⟨Array.replicate 1024 (0 : U8), by simp [h6], by simp⟩
-                  have hnorm0 : cur0 = normalizeVal is_i32 cur0 := by
-                    cases is_i32 with
-                    | false => rfl
-                    | true =>
-                      unfold cur0 normalizeVal
-                      simp only [↓reduceIte, ← i32ToI64_u32ToI32_i64ToU32, i64ToU32_i32ToI64_u32ToI32]
-                  have hvpmMaxI : (Int64.ofInt (vpmNat : Int)).toInt * (if is_i32 then (32 : Int) else 64) ≤ i64MaxInt := by
-                    rw [hvpm_toInt]; unfold i64MaxInt
-                    cases is_i32 <;> simp at hvpmMaxNat ⊢ <;> omega
-                  have hdataMaxI : (data.size : Int) + ((Int64.ofInt (vpmNat : Int)).toInt * (if is_i32 then (32 : Int) else 64)) / 8 + 1024 ≤ i64MaxInt := by
-                    rw [hvpm_toInt]; unfold i64MaxInt
-                    cases is_i32 <;> simp at hdataMaxNat ⊢ <;> omega
-                  have houter := outerLoop_eq stackBase data pos want is_i32 out
-                    (u64ToI64 bsU) bsU firstVal (u64ToI64 mcU) mcU true true true true totU (Int64.ofInt (vpmNat : Int))
-                    h hsize (by omega) hwOut (by rw [hmc_toInt]; omega) (by rw [hmc_toInt]; omega)
-                    (by rw [hvpm_toInt]; omega) (by rw [hvpm_toInt]; omega) hvpmMaxI hdataMaxI
-                    hnePosOut hnePosStack hneOutStack
-                    want.toInt.toNat fuel (Int64.ofInt (p4 : Int)) cur0 (1 : I64) h6 #[cur0]
-                    (by show want.toInt.toNat - 1 ≤ want.toInt.toNat; omega) hfuel (by rw [hp4I]; omega) (by rw [hp4I]; omega)
-                    (by decide) (by show (1 : Int) ≤ want.toInt; omega) (by show #[cur0].size = (1 : I64).toInt.toNat; rfl)
-                    hnorm0 hpos6 hout6 hmatch6 htail6 hstk6
-                  have hvpmNatEq : (Int64.ofInt (vpmNat : Int)).toInt.toNat = vpmNat := by
-                    rw [hvpm_toInt]; exact Int.toNat_natCast vpmNat
-                  have hmcNatEq : (u64ToI64 mcU).toInt.toNat = mcU.toNat := by
-                    rw [hmc_toInt]; exact Int.toNat_natCast mcU.toNat
-                  rw [hp4Nat, hvpmNatEq, hmcNatEq] at houter
-                  have hcur0Eq : (if is_i32 = true then i32ToI64 (i64ToI32 firstVal) else firstVal) = cur0 := rfl
-                  cases hblks : decodeBlocksAux data is_i32 want.toInt.toNat vpmNat mcU.toNat want.toInt.toNat p4 cur0 #[cur0] with
-                  | none =>
-                    dsimp only
-                    rw [hblks] at houter
-                    obtain ⟨h', hwl, hnone', hfr'⟩ := houter
-                    refine ⟨h', ?_, hnone', fun k hkp hko => ?_⟩
-                    · simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
-                        hremOk, hcond2, hdivOk, LeadinTheory.result_bind_ok]
-                      rw [hvpmCondFalse]
-                      simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
-                        hwNe0, hcur0Eq, hwr0, halloc, LeadinTheory.result_pure_eq]
-                      rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl, hwl]
-                      rfl
-                    · by_cases hks : k = stackBase
-                      · subst hks; rw [hnone', hstkNone]
-                      · rw [hfr' k hkp hko hks, hfr46 k hkp hko hks]
-                  | some finalPair =>
-                    dsimp only
-                    obtain ⟨finalAcc, endPos⟩ := finalPair
-                    rw [hblks] at houter
-                    obtain ⟨h', curEnd, hwl, hfinSz, hpos', _, _, hmatch', htail', ⟨blk', hblk', _⟩, hfr'⟩ := houter
-                    have hfree := freeBlock_ok_of_some (h := h') (id := stackBase + 0) (blk := blk') (by simpa using hblk')
-                    let hFinal : SepHeap := fun k => if k = stackBase + 0 then none else h' k
-                    refine ⟨hFinal, ?_, hfinSz, ?_, ?_, ?_, by simp [hFinal], fun k hkp hko => ?_⟩
-                    · simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
-                        hremOk, hcond2, hdivOk, LeadinTheory.result_bind_ok]
-                      rw [hvpmCondFalse]
-                      simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
-                        hwNe0, hcur0Eq, hwr0, halloc, LeadinTheory.result_pure_eq]
-                      rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl, hwl]
-                      simp only [LeadinTheory.result_bind_ok, hfree, hFinal]
-                    · have heq : hFinal pos.alloc = h' pos.alloc := by
+                    hu64RemOk, hremNeF, hdivOk, LeadinTheory.result_bind_ok]
+                  rw [hvpmCond]
+                  simp only [LeadinTheory.result_bind_ok, ↓reduceIte, LeadinTheory.result_pure_eq]
+                · have hvpmPos : 0 < vpmNat := Nat.pos_of_ne_zero (fun h0 => hvpmBad (Or.inl h0))
+                  have hvpm8 : vpmNat % 8 = 0 := Classical.byContradiction (fun hne => hvpmBad (Or.inr hne))
+                  have hvpmNotLe0 : ¬ (Int64.ofInt (vpmNat : Int) ≤ (0 : I64)) := by
+                    rw [Int64.le_iff_toInt_le, hvpm_toInt]; show ¬ ((vpmNat : Int) ≤ 0); omega
+                  have hrem8Eq0 : (Int64.ofInt ((vpmNat % 8 : Nat) : Int) != (0 : I64)) = false := by
+                    apply Bool.eq_false_iff.mpr; intro hne
+                    apply (bne_iff_ne.mp hne)
+                    apply Int64.toInt_inj.mp; rw [hrem8_toInt, hvpm8]; rfl
+                  have hvpmCondFalse : (if (Int64.ofInt (vpmNat : Int) ≤ (0 : I64)) then pure true else
+                      (do pure ((← i64Rem (Int64.ofInt (vpmNat : Int)) (8 : I64)) != (0 : I64)))) = Result.ok false := by
+                    simp only [hvpmNotLe0, ↓reduceIte, hrem8Ok, hrem8Eq0,
+                      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+                  have hvpmBadSpec : (bsU.toNat / mcU.toNat == 0 || decide (bsU.toNat / mcU.toNat % 8 ≠ 0)) = false := by
+                    have h1 : (bsU.toNat / mcU.toNat == 0) = false := beq_eq_false_iff_ne.mpr (by dsimp [vpmNat] at hvpmPos; omega)
+                    have h2 : decide (bsU.toNat / mcU.toNat % 8 ≠ 0) = false := decide_eq_false (by dsimp [vpmNat] at hvpm8; omega)
+                    rw [h1, h2]; rfl
+                  simp only [hvpmBadSpec, Bool.false_eq_true, ↓reduceIte]
+                  by_cases hwant0 : want.toInt.toNat = 0
+                  · have hwEq0 : (want == (0 : I64)) = true := by
+                      apply beq_iff_eq.mpr; apply Int64.toInt_inj.mp; show want.toInt = 0; omega
+                    simp only [hwant0, beq_self_eq_true, ↓reduceIte]
+                    refine ⟨h4, ?_, by simp, hpos4, fun _ hi => by simp at hi,
+                      fun j _ _ => readSliceI64LE_congr (hfr14 out.1.alloc hnePosOut.symm),
+                      by rw [hfr14 stackBase hnePosStack.symm]; exact hstkNone,
+                      fun k hkp _ => hfr14 k hkp⟩
+                    simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
+                      hu64RemOk, hremNeF, hdivOk, LeadinTheory.result_bind_ok]
+                    rw [hvpmCondFalse]
+                    simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
+                      hwEq0, LeadinTheory.result_pure_eq]
+                  · have hwNe0 : (want == (0 : I64)) = false := by
+                      apply beq_eq_false_iff_ne.mpr; intro heq
+                      have h0 : want.toInt = (0 : I64).toInt := congrArg Int64.toInt heq
+                      have h0' : want.toInt = 0 := h0
+                      exact hwant0 (by omega)
+                    have hwSpec0 : (want.toInt.toNat == 0) = false := beq_eq_false_iff_ne.mpr hwant0
+                    simp only [hwSpec0, Bool.false_eq_true, ↓reduceIte]
+                    let cur0 : I64 := normalizeVal is_i32 firstVal
+                    have hout4 : outSliceReady h4 out := by
+                      obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout
+                      exact ⟨a, b, c, blk, by rw [hfr14 out.1.alloc hnePosOut.symm]; exact hblk, hszb⟩
+                    obtain ⟨h5, hwr0, hout5, hrd0, hfr5, hother5⟩ :=
+                      writeSliceI64LE_ok (idx := (0 : I64)) (v := cur0) hout4 (by decide) (by show (0 : Int) < out.2.toInt; omega)
+                    have hstk5None : h5 (stackBase + 0) = none := by
+                      rw [Nat.add_zero, hfr5 stackBase hneOutStack.symm, hfr14 stackBase hnePosStack.symm]
+                      exact hstkNone
+                    have halloc := allocBlock_ok_of_none (h := h5) (id := stackBase + 0) 1024 hstk5None
+                    let h6 : SepHeap := fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k
+                    have hfr46 : ∀ k, k ≠ pos.alloc → k ≠ out.1.alloc → k ≠ stackBase → h6 k = h k := by
+                      intro k hkp hko hks
+                      have hks0 : k ≠ stackBase + 0 := by omega
+                      simp only [h6, hks0, ↓reduceIte]
+                      rw [hfr5 k hko, hfr14 k hkp]
+                    have hpos6 : readI64LE h6 pos = .ok (Int64.ofInt (p4 : Int)) := by
+                      have heq : h6 pos.alloc = h4 pos.alloc := by
                         have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-                        simp only [hFinal, hne0, ↓reduceIte]
-                      rw [readI64LE_congr heq]; exact hpos'
-                    · intro i hi
-                      have heq : hFinal out.1.alloc = h' out.1.alloc := by
+                        simp only [h6, hne0, ↓reduceIte]; exact hfr5 pos.alloc hnePosOut
+                      rw [readI64LE_congr heq]; exact hpos4
+                    have hout6 : outSliceReady h6 out := by
+                      obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout5
+                      refine ⟨a, b, c, blk, ?_, hszb⟩
+                      have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
+                      simp only [h6, hne0, ↓reduceIte]; exact hblk
+                    have hmatch6 : outMatchesArr h6 out #[cur0] := by
+                      intro i hi
+                      have hi0 : i = 0 := by simp at hi; omega
+                      subst hi0
+                      have heq : h6 out.1.alloc = h5 out.1.alloc := by
                         have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-                        simp only [hFinal, hne0, ↓reduceIte]
-                      rw [readSliceI64LE_congr heq]; exact hmatch' i hi
-                    · intro j hjlo hjhi
-                      have heq : hFinal out.1.alloc = h' out.1.alloc := by
+                        simp only [h6, hne0, ↓reduceIte]
+                      rw [readSliceI64LE_congr heq]; exact hrd0
+                    have htail6 : outTailUnchanged h6 h out 1 := by
+                      intro j hj1 hjlt
+                      have hjI : (Int64.ofInt (j : Int)).toInt = (j : Int) :=
+                        i64_ofInt_nonneg (by omega) (by have := (int64_toInt_mem out.2).2; omega)
+                      have heq : h6 out.1.alloc = h5 out.1.alloc := by
                         have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-                        simp only [hFinal, hne0, ↓reduceIte]
-                      rw [readSliceI64LE_congr heq]; exact htail' j hjlo hjhi
-                    · by_cases hks : k = stackBase
-                      · subst hks; simp [hFinal, hstkNone]
-                      · have hks0 : k ≠ stackBase + 0 := by omega
-                        simp only [hFinal, hks0, ↓reduceIte]
-                        rw [hfr' k hkp hko hks, hfr46 k hkp hko hks]
+                        simp only [h6, hne0, ↓reduceIte]
+                      rw [readSliceI64LE_congr heq]
+                      rw [hother5 (Int64.ofInt (j : Int)) (by rw [hjI]; omega) (by rw [hjI]; exact hjlt)
+                          (by rw [hjI]; show (j : Int) ≠ 0; omega)]
+                      exact readSliceI64LE_congr (hfr14 out.1.alloc hnePosOut.symm)
+                    have hstk6 : ∃ blk, h6 stackBase = some blk ∧ blk.size = 1024 :=
+                      ⟨Array.replicate 1024 (0 : U8), by simp [h6], by simp⟩
+                    have hnorm0 : cur0 = normalizeVal is_i32 cur0 := by
+                      cases is_i32 with
+                      | false => rfl
+                      | true =>
+                        unfold cur0 normalizeVal
+                        simp only [↓reduceIte, ← i32ToI64_u32ToI32_i64ToU32, i64ToU32_i32ToI64_u32ToI32]
+                    have houter := outerLoop_eq stackBase data pos want is_i32 out
+                      (u64ToI64 bsU) bsU firstVal (u64ToI64 mcU) mcU true true true true totU (Int64.ofInt (vpmNat : Int))
+                      h hsize (by omega) hwOut (by rw [hmc_toInt]; omega) (by rw [hmc_toInt]; omega)
+                      (by rw [hvpm_toInt]; omega) (by rw [hvpm_toInt]; omega)
+                      hnePosOut hnePosStack hneOutStack
+                      want.toInt.toNat fuel (Int64.ofInt (p4 : Int)) cur0 (1 : I64) h6 #[cur0]
+                      (by show want.toInt.toNat - 1 ≤ want.toInt.toNat; omega) hfuel (by rw [hp4I]; omega) (by rw [hp4I]; omega)
+                      (by decide) (by show (1 : Int) ≤ want.toInt; omega) (by show #[cur0].size = (1 : I64).toInt.toNat; rfl)
+                      hnorm0 hpos6 hout6 hmatch6 htail6 hstk6
+                    have hvpmNatEq : (Int64.ofInt (vpmNat : Int)).toInt.toNat = vpmNat := by
+                      rw [hvpm_toInt]; exact Int.toNat_natCast vpmNat
+                    have hmcNatEq : (u64ToI64 mcU).toInt.toNat = mcU.toNat := by
+                      rw [hmc_toInt]; exact Int.toNat_natCast mcU.toNat
+                    rw [hp4Nat, hvpmNatEq, hmcNatEq] at houter
+                    have hcur0Eq : (if is_i32 = true then i32ToI64 (i64ToI32 firstVal) else firstVal) = cur0 := rfl
+                    cases hblks : decodeBlocksAux data is_i32 want.toInt.toNat vpmNat mcU.toNat want.toInt.toNat p4 cur0 #[cur0] with
+                    | none =>
+                      dsimp only
+                      rw [hblks] at houter
+                      obtain ⟨h', hwl, hnone', hfr'⟩ := houter
+                      refine ⟨h', ?_, hnone', fun k hkp hko => ?_⟩
+                      · simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
+                          hu64RemOk, hremNeF, hdivOk, LeadinTheory.result_bind_ok]
+                        rw [hvpmCondFalse]
+                        simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
+                          hwNe0, hcur0Eq, hwr0, halloc, LeadinTheory.result_pure_eq]
+                        rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl, hwl]
+                        rfl
+                      · by_cases hks : k = stackBase
+                        · subst hks; rw [hnone', hstkNone]
+                        · rw [hfr' k hkp hko hks, hfr46 k hkp hko hks]
+                    | some finalPair =>
+                      dsimp only
+                      obtain ⟨finalAcc, endPos⟩ := finalPair
+                      rw [hblks] at houter
+                      obtain ⟨h', curEnd, hwl, hfinSz, hpos', _, _, hmatch', htail', ⟨blk', hblk', _⟩, hfr'⟩ := houter
+                      have hfree := freeBlock_ok_of_some (h := h') (id := stackBase + 0) (blk := blk') (by simpa using hblk')
+                      let hFinal : SepHeap := fun k => if k = stackBase + 0 then none else h' k
+                      refine ⟨hFinal, ?_, hfinSz, ?_, ?_, ?_, by simp [hFinal], fun k hkp hko => ?_⟩
+                      · simp only [hcondFalse, Bool.false_eq_true, ↓reduceIte,
+                          hu64RemOk, hremNeF, hdivOk, LeadinTheory.result_bind_ok]
+                        rw [hvpmCondFalse]
+                        simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
+                          hwNe0, hcur0Eq, hwr0, halloc, LeadinTheory.result_pure_eq]
+                        rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl, hwl]
+                        simp only [LeadinTheory.result_bind_ok, hfree, hFinal]
+                      · have heq : hFinal pos.alloc = h' pos.alloc := by
+                          have hne0 : pos.alloc ≠ stackBase + 0 := by omega
+                          simp only [hFinal, hne0, ↓reduceIte]
+                        rw [readI64LE_congr heq]; exact hpos'
+                      · intro i hi
+                        have heq : hFinal out.1.alloc = h' out.1.alloc := by
+                          have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
+                          simp only [hFinal, hne0, ↓reduceIte]
+                        rw [readSliceI64LE_congr heq]; exact hmatch' i hi
+                      · intro j hjlo hjhi
+                        have heq : hFinal out.1.alloc = h' out.1.alloc := by
+                          have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
+                          simp only [hFinal, hne0, ↓reduceIte]
+                        rw [readSliceI64LE_congr heq]; exact htail' j hjlo hjhi
+                      · by_cases hks : k = stackBase
+                        · subst hks; simp [hFinal, hstkNone]
+                        · have hks0 : k ≠ stackBase + 0 := by omega
+                          simp only [hFinal, hks0, ↓reduceIte]
+                          rw [hfr' k hkp hko hks, hfr46 k hkp hko hks]
 
 -- ============================================================
 -- Part C: Reference Encoder–Decoder Round-Trip (`i64` & `i32`)
@@ -4130,21 +4144,25 @@ theorem decodeDeltaRef_encodeDeltaRef_append
   have hbsU : (UInt64.ofNat blockSize).toNat = blockSize := ofNat_u64_toNat_of_lt hbs64
   have hmcU : (UInt64.ofNat miniCount).toNat = miniCount := ofNat_u64_toNat_of_lt hmc64
   have hvsU : (UInt64.ofNat vals.size).toNat = vals.size := ofNat_u64_toNat_of_lt hvs64
-  have hhdrOk : ((UInt64.ofNat blockSize == (0 : U64)) || (UInt64.ofNat miniCount == (0 : U64)) ||
+  have hhdrOk : ((UInt64.ofNat blockSize == (0 : U64)) ||
+      decide (UInt64.ofNat blockSize > i64ToU64 (Int64.ofInt i64MaxInt)) ||
+      (UInt64.ofNat miniCount == (0 : U64)) ||
       decide (UInt64.ofNat miniCount > (1024 : U64))) = false := by
     have h1 : (UInt64.ofNat blockSize == (0 : U64)) = false := by
       apply beq_eq_false_iff_ne.mpr; intro h; have := congrArg UInt64.toNat h; rw [hbsU] at this; exact absurd this (by show blockSize ≠ 0; omega)
+    have h1b : decide (UInt64.ofNat blockSize > i64ToU64 (Int64.ofInt i64MaxInt)) = false := by
+      apply decide_eq_false; rw [gt_iff_lt, UInt64.lt_iff_toNat_lt, hbsU]
+      have : (i64ToU64 (Int64.ofInt i64MaxInt)).toNat = i64MaxInt.toNat := by decide
+      omega
     have h2 : (UInt64.ofNat miniCount == (0 : U64)) = false := by
       apply beq_eq_false_iff_ne.mpr; intro h; have := congrArg UInt64.toNat h; rw [hmcU] at this; exact absurd this (by show miniCount ≠ 0; omega)
     have h3 : decide (UInt64.ofNat miniCount > (1024 : U64)) = false := by
       apply decide_eq_false; rw [gt_iff_lt, UInt64.lt_iff_toNat_lt, hmcU]; show ¬ (1024 < miniCount); omega
-    rw [h1, h2, h3]; rfl
+    rw [h1, h1b, h2, h3]; rfl
   simp only [hhdrOk, Bool.false_eq_true, ↓reduceIte, hbsU, hmcU]
-  have htotEq : (u64ToI64 (UInt64.ofNat vals.size)).toInt = (vals.size : Int) := by
-    rw [u64ToI64_toInt_of_le (by rw [hvsU]; exact hvalsLen), hvsU]
   have hcond2 : (decide (blockSize % miniCount ≠ 0) ||
-      decide ((u64ToI64 (UInt64.ofNat vals.size)).toInt ≠ (vals.size : Int))) = false := by
-    simp [hdiv, htotEq]
+      decide ((UInt64.ofNat vals.size).toNat ≠ vals.size)) = false := by
+    simp [hdiv, hvsU]
   have hcond3 : ((blockSize / miniCount == 0) || decide (blockSize / miniCount % 8 ≠ 0)) = false := by
     have h1 : (blockSize / miniCount == 0) = false := beq_eq_false_iff_ne.mpr (by omega)
     have h2 : decide (blockSize / miniCount % 8 ≠ 0) = false := decide_eq_false (by omega)
@@ -4191,67 +4209,9 @@ theorem decodeDeltaRef_encodeDeltaRef_append
     congr 1
     simp [hvPos, hdr, e1, e2, e3, e4, firstVal]
 
-private theorem safeHeaderRange_encodeDeltaRef
-    (blockSize miniCount : Nat) (isI32 : Bool) (vals : Array I64) (suff : Array U8)
-    (hp : validDeltaParams blockSize miniCount)
-    (hbuf : (encodeDeltaRef blockSize miniCount isI32 vals ++ suff).size +
-      ((blockSize / miniCount) * 64) / 8 + 1024 ≤ i64MaxInt.toNat) :
-    safeHeaderRange (encodeDeltaRef blockSize miniCount isI32 vals ++ suff) 0 isI32 := by
-  obtain ⟨hbs0, hmc0, hmc1024, hdiv, hvpm0, hvpm8, hbsMax, hvpmMul⟩ := hp
-  have hi64MaxNat : i64MaxInt.toNat = 2^63 - 1 := by decide
-  unfold safeHeaderRange encodeDeltaRef
-  dsimp only
-  let firstVal : I64 := if h : 0 < vals.size then vals[0]'h else (0 : I64)
-  let e1 := encodeUvarint (UInt64.ofNat blockSize)
-  let e2 := encodeUvarint (UInt64.ofNat miniCount)
-  let e3 := encodeUvarint (UInt64.ofNat vals.size)
-  let e4 := encodeZigzag firstVal
-  let hdr := e1 ++ e2 ++ e3 ++ e4
-  have hbodyExtra : ∃ bodyTail : Array U8,
-      (if 0 < vals.size then
-        encodeBlocksAux isI32 vals blockSize (blockSize / miniCount) miniCount vals.size 1 (normalizeVal isI32 firstVal) hdr
-      else hdr) = hdr ++ bodyTail := by
-    by_cases hv0 : 0 < vals.size
-    · simp only [hv0, ↓reduceIte]
-      have hbsEq : blockSize = miniCount * (blockSize / miniCount) := by
-        have := Nat.div_add_mod blockSize miniCount; rw [hdiv, Nat.add_zero] at this; omega
-      exact (encodeBlocksAux_spec isI32 vals blockSize (blockSize / miniCount) miniCount
-        hvpm0 hvpm8 hmc0 hbsEq vals.size 1 (normalizeVal isI32 firstVal) hdr (by omega) (by omega)).1
-    · simp only [hv0, ↓reduceIte]; exact ⟨#[], by simp⟩
-  obtain ⟨bodyTail, hbodyEq⟩ := hbodyExtra
-  have h1 : (if 0 < vals.size then
-        encodeBlocksAux isI32 vals blockSize (blockSize / miniCount) miniCount vals.size 1 (normalizeVal isI32 firstVal) hdr
-      else hdr) ++ suff = #[] ++ e1 ++ (e2 ++ e3 ++ e4 ++ bodyTail ++ suff) := by
-    rw [hbodyEq]; dsimp only [hdr]; simp [Array.append_assoc]
-  have h2 : #[] ++ e1 ++ (e2 ++ e3 ++ e4 ++ bodyTail ++ suff) =
-      e1 ++ e2 ++ (e3 ++ e4 ++ bodyTail ++ suff) := by
-    simp [Array.append_assoc]
-  rw [h1]
-  have hd1 := decodeUvarintAt_encodeUvarint_append #[] (e2 ++ e3 ++ e4 ++ bodyTail ++ suff) (UInt64.ofNat blockSize)
-  simp only [Array.size_empty, Nat.zero_add] at hd1
-  rw [hd1]; dsimp only
-  rw [h2, decodeUvarintAt_encodeUvarint_append]; dsimp only
-  have hbsU : (UInt64.ofNat blockSize).toNat = blockSize := ofNat_u64_toNat_of_lt (by omega)
-  have hmcU : (UInt64.ofNat miniCount).toNat = miniCount := ofNat_u64_toNat_of_lt (by omega)
-  rw [hbsU, hmcU]
-  refine ⟨hbsMax, fun _ => ?_⟩
-  have hszEq : (e1 ++ e2 ++ (e3 ++ e4 ++ bodyTail ++ suff)).size =
-      (encodeDeltaRef blockSize miniCount isI32 vals ++ suff).size := by
-    rw [← h2, ← h1]; rfl
-  rw [hszEq]
-  cases isI32 with
-  | false => exact ⟨hvpmMul, hbuf⟩
-  | true =>
-    simp only [↓reduceIte]
-    have hmul32 : (blockSize / miniCount) * 32 ≤ (blockSize / miniCount) * 64 :=
-      Nat.mul_le_mul_left _ (by decide)
-    have hdiv32 : ((blockSize / miniCount) * 32) / 8 ≤ ((blockSize / miniCount) * 64) / 8 :=
-      Nat.div_le_div_right hmul32
-    exact ⟨by omega, by omega⟩
-
-/-- Theorem 3 (Full 64-bit Encoder–Decoder Round-Trip on Unmodified `decode_delta_binary_packed_raw`):
+/-- Theorem 3 (Full 64-bit Encoder–Decoder Round-Trip on Patched `decode_delta_binary_packed_raw`):
 For ANY array `vals : Array I64`, ANY valid Parquet geometry (`blockSize`, `miniCount`),
-and ANY trailing bytes `suffix`, encoding with `encodeDeltaRef` and running unmodified
+and ANY trailing bytes `suffix`, encoding with `encodeDeltaRef` and running patched
 TinyQuery `decode_delta_binary_packed_raw` (`is_i32 = false`) succeeds without UB,
 recovers every `vals[i]` bit-for-bit into `out[i]`, advances `pos^` to the exact encoded
 byte length, frees the `[1024]u8` scratch array, and leaves `out[vals.size..]` and all
@@ -4263,8 +4223,7 @@ theorem decode_delta_roundtrip_i64
     (hp : validDeltaParams blockSize miniCount)
     (hinv : deltaHeapInv h stackBase pos out (0 : I64))
     (hvalsOut : (vals.size : Int) ≤ out.2.toInt)
-    (hbuf : (encodeDeltaRef blockSize miniCount false vals ++ suff).size +
-      ((blockSize / miniCount) * 64) / 8 + 1024 ≤ i64MaxInt.toNat)
+    (hbuf : ((encodeDeltaRef blockSize miniCount false vals ++ suff).size : Int) ≤ i64MaxInt / 8)
     (hfuel : vals.size < fuel) :
     ∃ h',
       decode_delta_binary_packed_raw fuel h stackBase
@@ -4285,15 +4244,12 @@ theorem decode_delta_roundtrip_i64
     i64_ofInt_nonneg (Int.natCast_nonneg _) (by unfold i64MaxInt; omega)
   have hwantNat : (Int64.ofInt (vals.size : Int)).toInt.toNat = vals.size := by
     rw [hwantI]; exact Int.toNat_natCast vals.size
-  have hsize : ((encodeDeltaRef blockSize miniCount false vals ++ suff).size : Int) ≤ i64MaxInt := by
-    unfold i64MaxInt; omega
-  have hsafe := safeHeaderRange_encodeDeltaRef blockSize miniCount false vals suff hp hbuf
   have hmain := (decode_delta_eq_ref fuel h stackBase
     (encodeDeltaRef blockSize miniCount false vals ++ suff) pos
     (Int64.ofInt (vals.size : Int)) false out (0 : I64)
-    hsize hinv (by decide) (by show (0 : Int) ≤ _; omega)
+    hbuf hinv (by decide) (by show (0 : Int) ≤ _; omega)
     (by rw [hwantI]; omega) (by rw [hwantI]; exact hvalsOut)
-    (by simpa using hsafe) (by rw [hwantNat]; exact hfuel)).2
+    (by rw [hwantNat]; exact hfuel)).2
   have hrt := decodeDeltaRef_encodeDeltaRef_append blockSize miniCount false vals suff hp hvalsMax
   have hpos0Nat : (0 : I64).toInt.toNat = 0 := rfl
   rw [hpos0Nat, hwantNat] at hmain
@@ -4303,7 +4259,7 @@ theorem decode_delta_roundtrip_i64
   have hm := hmatch' i (by simp; exact hi)
   simpa [normalizeVal] using hm
 
-/-- Theorem 4 (Full 32-bit Sign-Extended Encoder–Decoder Round-Trip on Unmodified
+/-- Theorem 4 (Full 32-bit Sign-Extended Encoder–Decoder Round-Trip on Patched
 `decode_delta_binary_packed_raw`):
 Identical round-trip guarantee with `is_i32 = true`, recovering the exact sign-extended
 32-bit value `normalizeVal true vals[i] = i32ToI64 (i64ToI32 vals[i])` for every `i < vals.size`. -/
@@ -4314,8 +4270,7 @@ theorem decode_delta_roundtrip_i32
     (hp : validDeltaParams blockSize miniCount)
     (hinv : deltaHeapInv h stackBase pos out (0 : I64))
     (hvalsOut : (vals.size : Int) ≤ out.2.toInt)
-    (hbuf : (encodeDeltaRef blockSize miniCount true vals ++ suff).size +
-      ((blockSize / miniCount) * 64) / 8 + 1024 ≤ i64MaxInt.toNat)
+    (hbuf : ((encodeDeltaRef blockSize miniCount true vals ++ suff).size : Int) ≤ i64MaxInt / 8)
     (hfuel : vals.size < fuel) :
     ∃ h',
       decode_delta_binary_packed_raw fuel h stackBase
@@ -4336,15 +4291,12 @@ theorem decode_delta_roundtrip_i32
     i64_ofInt_nonneg (Int.natCast_nonneg _) (by unfold i64MaxInt; omega)
   have hwantNat : (Int64.ofInt (vals.size : Int)).toInt.toNat = vals.size := by
     rw [hwantI]; exact Int.toNat_natCast vals.size
-  have hsize : ((encodeDeltaRef blockSize miniCount true vals ++ suff).size : Int) ≤ i64MaxInt := by
-    unfold i64MaxInt; omega
-  have hsafe := safeHeaderRange_encodeDeltaRef blockSize miniCount true vals suff hp hbuf
   have hmain := (decode_delta_eq_ref fuel h stackBase
     (encodeDeltaRef blockSize miniCount true vals ++ suff) pos
     (Int64.ofInt (vals.size : Int)) true out (0 : I64)
-    hsize hinv (by decide) (by show (0 : Int) ≤ _; omega)
+    hbuf hinv (by decide) (by show (0 : Int) ≤ _; omega)
     (by rw [hwantI]; omega) (by rw [hwantI]; exact hvalsOut)
-    (by simpa using hsafe) (by rw [hwantNat]; exact hfuel)).2
+    (by rw [hwantNat]; exact hfuel)).2
   have hrt := decodeDeltaRef_encodeDeltaRef_append blockSize miniCount true vals suff hp hvalsMax
   have hpos0Nat : (0 : I64).toInt.toNat = 0 := rfl
   rw [hpos0Nat, hwantNat] at hmain
@@ -4355,12 +4307,9 @@ theorem decode_delta_roundtrip_i32
   simpa using hm
 
 -- ============================================================
--- Part D: `is_i32` Wraparound & Machine-Checked Bug Counterexamples
---         for Unmodified TinyQuery `encodings.odin`
+-- Part D: `is_i32` Wraparound & Machine-Checked Stage 19 Bug-Fix
+--         Theorems for Patched TinyQuery `encodings.odin`
 -- ============================================================
-
-private theorem result_bind_ub {α β : Type} (m : String) (f : α → Result β) :
-    (Result.ub m >>= f) = .ub m := rfl
 
 private theorem decodeUvarintAt_of_split {data pref suff : Array U8} {pos nextPos : Nat} {v : U64}
     (heq : data = pref ++ encodeUvarint v ++ suff) (hpos : pos = pref.size)
@@ -4374,41 +4323,9 @@ private theorem decodeZigzagAt_of_split {data pref suff : Array U8} {pos nextPos
     decodeZigzagAt data pos = some (n, nextPos) := by
   subst hpos hnext; rw [heq]; exact decodeZigzagAt_encodeZigzag_append pref suff n
 
-private theorem read_uvarint_at_of_split {h : SepHeap} {data pref suff : Array U8}
-    {posPtr : Ptr} {p : I64} {nextPos : Nat} {v : U64}
-    (hsize : (data.size : Int) ≤ i64MaxInt)
-    (hpos : readI64LE h posPtr = .ok p)
-    (hp0 : 0 ≤ p.toInt) (hpLe : p.toInt ≤ (data.size : Int))
-    (heq : data = pref ++ encodeUvarint v ++ suff)
-    (hpEq : p.toInt.toNat = pref.size)
-    (hnext : nextPos = pref.size + (encodeUvarint v).size) :
-    ∃ h',
-      read_uvarint_at h data posPtr = .ok ((v, true), h') ∧
-      readI64LE h' posPtr = .ok (Int64.ofInt (nextPos : Int)) ∧
-      (∀ k, k ≠ posPtr.alloc → h' k = h k) := by
-  have hr := (read_uvarint_at_eq_ref hsize hpos hp0 hpLe).2
-  have hd := decodeUvarintAt_of_split heq hpEq hnext
-  exact hr v nextPos hd
-
-private theorem read_zigzag_at_of_split {h : SepHeap} {data pref suff : Array U8}
-    {posPtr : Ptr} {p : I64} {nextPos : Nat} {n : I64}
-    (hsize : (data.size : Int) ≤ i64MaxInt)
-    (hpos : readI64LE h posPtr = .ok p)
-    (hp0 : 0 ≤ p.toInt) (hpLe : p.toInt ≤ (data.size : Int))
-    (heq : data = pref ++ encodeZigzag n ++ suff)
-    (hpEq : p.toInt.toNat = pref.size)
-    (hnext : nextPos = pref.size + (encodeZigzag n).size) :
-    ∃ h',
-      read_zigzag_at h data posPtr = .ok ((n, true), h') ∧
-      readI64LE h' posPtr = .ok (Int64.ofInt (nextPos : Int)) ∧
-      (∀ k, k ≠ posPtr.alloc → h' k = h k) := by
-  have hr := (read_zigzag_at_eq_ref hsize hpos hp0 hpLe).2
-  have hd := decodeZigzagAt_of_split heq hpEq hnext
-  exact hr n nextPos hd
-
 /-- Theorem 5 (`is_i32` Wraparound vs 64-bit Exact Accumulation):
 On the concrete 10-byte stream `i32WraparoundStream` (`first_val = 2147483647`,
-`min_delta = 1`, `bw = 0`), unmodified `decode_delta_binary_packed_raw` produces
+`min_delta = 1`, `bw = 0`), patched `decode_delta_binary_packed_raw` produces
 `[2147483647, -2147483648]` when `is_i32 = true` (32-bit two's-complement wraparound
 and sign-extension) and `[2147483647, 2147483648]` when `is_i32 = false`. -/
 theorem decode_delta_i32_wraparound_vs_i64
@@ -4426,7 +4343,7 @@ theorem decode_delta_i32_wraparound_vs_i64
       readSliceI64LE h64 out.1 out.2 (0 : I64) = .ok (2147483647 : I64) ∧
       readSliceI64LE h64 out.1 out.2 (1 : I64) = .ok (2147483648 : I64) ∧
       readI64LE h64 pos = .ok (10 : I64)) := by
-  have hsz : (i32WraparoundStream.size : Int) ≤ i64MaxInt := by decide
+  have hsz : (i32WraparoundStream.size : Int) ≤ i64MaxInt / 8 := by decide
   have hd1 : decodeUvarintAt i32WraparoundStream 0 = some ((8 : U64), 1) :=
     decodeUvarintAt_of_split (pref := #[]) (suff := #[1, 2, 254, 255, 255, 255, 15, 2, 0]) rfl rfl rfl
   have hd2 : decodeUvarintAt i32WraparoundStream 1 = some ((1 : U64), 2) :=
@@ -4437,12 +4354,6 @@ theorem decode_delta_i32_wraparound_vs_i64
     decodeZigzagAt_of_split (pref := #[8, 1, 2]) (suff := #[2, 0]) rfl rfl rfl
   have hdMd : decodeZigzagAt i32WraparoundStream 8 = some ((1 : I64), 9) :=
     decodeZigzagAt_of_split (pref := #[8, 1, 2, 254, 255, 255, 255, 15]) (suff := #[0]) rfl rfl rfl
-  have hsafe32 : safeHeaderRange i32WraparoundStream 0 true := by
-    unfold safeHeaderRange; rw [hd1]; dsimp only; rw [hd2]; dsimp only
-    exact ⟨by decide, fun _ => ⟨by decide, by decide⟩⟩
-  have hsafe64 : safeHeaderRange i32WraparoundStream 0 false := by
-    unfold safeHeaderRange; rw [hd1]; dsimp only; rw [hd2]; dsimp only
-    exact ⟨by decide, fun _ => ⟨by decide, by decide⟩⟩
   have hrbw32 : readBitWidthsAux i32WraparoundStream 9 1 32 0 #[] = some #[(0 : U8)] := by
     rw [readBitWidthsAux.eq_def]
     simp only [show (0 : Nat) < 1 by decide, ↓reduceIte, show 9 + 0 < i32WraparoundStream.size by decide, ↓reduceDIte]
@@ -4459,9 +4370,10 @@ theorem decode_delta_i32_wraparound_vs_i64
     rw [readBitWidthsAux.eq_def]
     simp only [show ¬ ((0 + 1 : Nat) < 1) by decide, ↓reduceIte]
     rfl
-  have hhdrCond : (((8 : U64) == 0 || (1 : U64) == 0 || decide ((1 : U64) > 1024)) = false) := by decide
+  have hhdrCond : (((8 : U64) == 0 || decide ((8 : U64) > i64ToU64 (Int64.ofInt i64MaxInt)) ||
+      (1 : U64) == 0 || decide ((1 : U64) > 1024)) = false) := by decide
   have hcond2 : ((decide ((8 : Nat) % 1 ≠ 0) ||
-      decide ((u64ToI64 (2 : U64)).toInt ≠ ((2 : Nat) : Int))) = false) := by decide
+      decide ((2 : U64).toNat ≠ (2 : Nat))) = false) := by decide
   have hcond3 : (((8 : Nat) / 1 == 0 ||
       decide ((8 : Nat) / 1 % 8 ≠ 0)) = false) := by decide
   have href32 : decodeDeltaRef i32WraparoundStream 0 2 true =
@@ -4520,623 +4432,205 @@ theorem decode_delta_i32_wraparound_vs_i64
     simp [hstep]
   constructor
   · have hm := (decode_delta_eq_ref fuel h stackBase i32WraparoundStream pos (2 : I64) true out (0 : I64)
-      hsz hinv (by decide) (by decide) (by decide) hout2 hsafe32 hfuel).2
+      hsz hinv (by decide) (by decide) (by decide) hout2 hfuel).2
     rw [show (0 : I64).toInt.toNat = 0 from rfl, show (2 : I64).toInt.toNat = 2 from rfl] at hm
     obtain ⟨h32, hrun, _, hpos', hmatch, _, _, _⟩ := hm _ _ href32
     exact ⟨h32, hrun, hmatch 0 (by decide), hmatch 1 (by decide), hpos'⟩
   · have hm := (decode_delta_eq_ref fuel h stackBase i32WraparoundStream pos (2 : I64) false out (0 : I64)
-      hsz hinv (by decide) (by decide) (by decide) hout2 hsafe64 hfuel).2
+      hsz hinv (by decide) (by decide) (by decide) hout2 hfuel).2
     rw [show (0 : I64).toInt.toNat = 0 from rfl, show (2 : I64).toInt.toNat = 2 from rfl] at hm
     obtain ⟨h64, hrun, _, hpos', hmatch, _, _, _⟩ := hm _ _ href64
     exact ⟨h64, hrun, hmatch 0 (by decide), hmatch 1 (by decide), hpos'⟩
 
--- Helper: execute one single-miniblock `bwReadLoop` (`mini_count = 1`) at concrete byte `bw`
-private theorem bwReadLoop_single_ok
-    (stackBase : AllocId) (data : OdinSlice U8) (pos : Ptr)
-    (block_size : I64) (block_size_u : U64) (cur emitted first_val max_bw min_delta : I64)
-    (ok1 ok2 ok3 ok4 ok_md : OdinBool) (total_u : U64) (vals_per_mini : I64)
-    (h : SepHeap) (p : I64) (bw : U8) (blk : Block)
-    (hget : sliceGet data (p + (0 : I64)) = .ok bw)
-    (hnotGt : ¬ (u8ToI64 bw > max_bw))
-    (hpos : readI64LE h pos = .ok p)
-    (hstk : h stackBase = some blk) (hblksz : blk.size = 1024)
-    (hnePosStack : pos.alloc ≠ stackBase) :
-    ∃ h1,
-      rangeLoop (0 : I64) (1 : I64)
-        (block_size, block_size_u, cur, emitted, first_val, h, max_bw, min_delta, (1 : I64), (1 : U64),
-         ok1, ok2, ok3, ok4, ok_md, total_u, vals_per_mini)
-        (bwReadBody stackBase data pos) =
-      .ok (.done (block_size, block_size_u, cur, emitted, first_val, h1, max_bw, min_delta, (1 : I64), (1 : U64),
-         ok1, ok2, ok3, ok4, ok_md, total_u, vals_per_mini)) ∧
-      readI64LE h1 pos = .ok p ∧
-      readArrByte h1 { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) = .ok bw ∧
-      (∃ blk', h1 stackBase = some blk' ∧ blk'.size = 1024) ∧
-      (∀ k, k ≠ stackBase → h1 k = h k) := by
-  obtain ⟨hW, hwrBws, ⟨blk', hblk', hsz'⟩, hrdBws, hfrW, _⟩ :=
-    writeArrByte_bws_ok (m := 0) (bw := bw) hstk hblksz (by decide)
-  have hwrBws0 : writeArrByte h { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) bw = .ok hW := by
-    simpa using hwrBws
-  have hposW : readI64LE hW pos = .ok p := by
-    rw [readI64LE_congr (hfrW pos.alloc hnePosStack)]; exact hpos
-  have hrdBws0 : readArrByte hW { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) = .ok bw := by
-    simpa using hrdBws
-  refine ⟨hW, ?_, hposW, hrdBws0, ⟨blk', hblk', hsz'⟩, hfrW⟩
-  unfold rangeLoop
-  have h0lt1 : (0 : I64).toInt < (1 : I64).toInt := by decide
-  have hsteps : ((1 : I64).toInt - (0 : I64).toInt).toNat = 1 := rfl
-  simp only [h0lt1, ↓reduceIte, hsteps]
-  unfold rangeLoopNat bwReadBody
-  simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl, hpos, hget,
-    hnotGt, ↓reduceIte, hwrBws0, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, rangeLoopNat]
-
-/-- Theorem 6 (BUG 1a — Unmodified `encodings.odin:52-56,77` Runtime Slice Bounds Panic):
-Because `encodings.odin:52` checks only `block_size_u == 0` and not `block_size_u > i64Max`,
-the 15-byte input `bugNegBlockSizeSubsliceInput` (`block_size_u = 2^64 - 8`, so signed
-`vals_per_mini = -8`, `mini_count = 1`, `bw = 1`) passes all header validation, computes
-`mini_bytes = -1`, bypasses `pos^ + mini_bytes > len(data)` (`15 + (-1) ≤ 15`), and
-traps at `data[pos^ : pos^ + mini_bytes]` with `.ub "slice low > high"`. -/
-theorem decode_delta_bug_neg_block_size_subslice_ub
+/-- Theorem 6 (Stage 19 BUG 1a FIXED — `encodings.odin:52` unsigned `block_size_u > max(int)` check):
+On `bugNegBlockSizeSubsliceInput` (`block_size_u = 2^64 - 8`), patched `decode_delta_binary_packed_raw`
+no longer triggers `.ub "slice low > high"` — it cleanly returns `.ok (false, h')` with zero UB,
+freed stack, and intact heap framing! -/
+theorem decode_delta_fix_neg_block_size_subslice
     (fuel : Nat) (h : SepHeap) (stackBase : AllocId) (pos : Ptr) (out : Ptr × I64)
     (hinv : deltaHeapInv h stackBase pos out (0 : I64))
     (hout2 : (2 : Int) ≤ out.2.toInt)
-    (hfuel : 1 ≤ fuel) :
-    decode_delta_binary_packed_raw fuel h stackBase bugNegBlockSizeSubsliceInput pos (2 : I64) false out =
-      .ub "slice low > high" := by
-  obtain ⟨hpos, hout, hnePosOut, hnePosStack, hneOutStack, hstkNone⟩ := hinv
-  have hnotBad : (((2 : I64) < (0 : I64)) || (out.2 < (2 : I64))) = false := by
-    have h1 : ¬ ((2 : I64) < (0 : I64)) := by decide
-    have h2 : ¬ (out.2 < (2 : I64)) := by rw [Int64.lt_iff_toInt_lt]; show ¬ (out.2.toInt < 2); omega
-    simp [h1, h2]
-  rw [decode_delta_raw_eq_factored]
-  simp only [hnotBad, Bool.false_eq_true, ↓reduceIte]
-  have hsz : (bugNegBlockSizeSubsliceInput.size : Int) ≤ i64MaxInt := by decide
-  obtain ⟨h1, hru1, hpos1, hfr1⟩ := read_uvarint_at_of_split (v := (18446744073709551608 : U64))
-    (pref := #[]) (suff := #[1, 2, 0, 0, 1]) (nextPos := 10) hsz hpos (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h2, hru2, hpos2, hfr2⟩ := read_uvarint_at_of_split (v := (1 : U64))
-    (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1]) (suff := #[2, 0, 0, 1]) (nextPos := 11)
-    hsz hpos1 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h3, hru3, hpos3, hfr3⟩ := read_uvarint_at_of_split (v := (2 : U64))
-    (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1]) (suff := #[0, 0, 1]) (nextPos := 12)
-    hsz hpos2 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h4, hrz4, hpos4, hfr4⟩ := read_zigzag_at_of_split (n := (0 : I64))
-    (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1, 2]) (suff := #[0, 1]) (nextPos := 13)
-    hsz hpos3 (by decide) (by decide) rfl rfl rfl
-  have hfr14 : ∀ k, k ≠ pos.alloc → h4 k = h k := fun k hk => by
-    rw [hfr4 k hk, hfr3 k hk, hfr2 k hk, hfr1 k hk]
-  have hout4 : outSliceReady h4 out := by
-    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout
-    exact ⟨a, b, c, blk, by rw [hfr14 out.1.alloc hnePosOut.symm]; exact hblk, hszb⟩
-  obtain ⟨h5, hwr0, _, _, hfr5, _⟩ :=
-    writeSliceI64LE_ok (idx := (0 : I64)) (v := (0 : I64)) hout4 (by decide) (by show (0 : Int) < out.2.toInt; omega)
-  have hstk5None : h5 (stackBase + 0) = none := by
-    rw [Nat.add_zero, hfr5 stackBase hneOutStack.symm, hfr14 stackBase hnePosStack.symm]; exact hstkNone
-  have halloc := allocBlock_ok_of_none (h := h5) (id := stackBase + 0) 1024 hstk5None
-  let h6 : SepHeap := fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k
-  have hpos6 : readI64LE h6 pos = .ok (13 : I64) := by
-    have heq : h6 pos.alloc = h4 pos.alloc := by
-      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-      simp only [h6, hne0, ↓reduceIte]; exact hfr5 pos.alloc hnePosOut
-    rw [readI64LE_congr heq]; exact hpos4
-  obtain ⟨h7, hrzMd, hpos7, hfr7⟩ := read_zigzag_at_of_split (n := (0 : I64))
-    (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1, 2, 0]) (suff := #[1]) (nextPos := 14)
-    hsz hpos6 (by decide) (by decide) rfl rfl rfl
-  have hpos7' : readI64LE h7 pos = .ok (14 : I64) := hpos7
-  have hstk7 : h7 stackBase = some (Array.replicate 1024 (0 : U8)) := by
-    rw [hfr7 stackBase hnePosStack.symm]; simp [h6]
-  obtain ⟨h8, hbwLoop, hpos8, hrdBw, _, _⟩ :=
-    bwReadLoop_single_ok stackBase bugNegBlockSizeSubsliceInput pos (-8 : I64) (18446744073709551608 : U64)
-      (0 : I64) (1 : I64) (0 : I64) (64 : I64) (0 : I64) true true true true true (2 : U64) (-8 : I64)
-      h7 (14 : I64) (1 : U8) (Array.replicate 1024 (0 : U8))
-      (by decide) (by decide) hpos7' hstk7 (by simp) hnePosStack
-  obtain ⟨h8p, hwrPos8p, hpos8p, hfr8p⟩ := writeI64LE_ok_of_read (v := (14 : I64) + (1 : I64)) hpos8
-  have hrdBw8p : readArrByte h8p { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) = .ok (1 : U8) := by
-    rw [readArrByte_congr (hfr8p (stackBase + 0) (by rw [Nat.add_zero]; exact hnePosStack.symm))]; exact hrdBw
-  cases fuel with
-  | zero => omega
-  | succ f' =>
-    have hhdrEval : (((((((!true) || (!true)) || (!true)) || (!true)) ||
-        ((18446744073709551608 : U64) == (0 : U64))) || ((1 : U64) == (0 : U64))) ||
-        decide ((1 : U64) > (1024 : U64))) = false := by decide
-    have hrem1 : i64Rem (u64ToI64 (18446744073709551608 : U64)) (u64ToI64 (1 : U64)) = .ok (0 : I64) := by decide
-    have hdiv1 : i64Div (u64ToI64 (18446744073709551608 : U64)) (u64ToI64 (1 : U64)) = .ok (-8 : I64) := by decide
-    have hrem8 : i64Rem (-8 : I64) (8 : I64) = .ok (0 : I64) := by decide
-    have hdivMini : i64Div ((-8 : I64) * u8ToI64 (1 : U8)) (8 : I64) = .ok (-1 : I64) := by decide
-    have hlen : sliceLen bugNegBlockSizeSubsliceInput = .ok (15 : I64) := rfl
-    have hsubUb : sliceSub bugNegBlockSizeSubsliceInput ((14 : I64) + (1 : I64)) (((14 : I64) + (1 : I64)) + (-1 : I64)) =
-        .ub "slice low > high" := by decide
-    simp only [hru1, hru2, hru3, hrz4, LeadinTheory.result_bind_ok, hhdrEval, Bool.false_eq_true, ↓reduceIte,
-      hrem1, hdiv1, hrem8, show (u64ToI64 (2 : U64) != (2 : I64)) = false from rfl,
-      show ((-8 : I64) == (0 : I64)) = false from rfl, show ((0 : I64) != (0 : I64)) = false from rfl,
-      show ((2 : I64) == (0 : I64)) = false from rfl, Bool.false_or,
-      LeadinTheory.result_pure_eq, hwr0, halloc]
-    rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl]
-    rw [show u64ToI64 (18446744073709551608 : U64) = (-8 : I64) by decide]
-    rw [show u64ToI64 (1 : U64) = (1 : I64) by decide]
-    unfold whileLoop outerCond outerBody
-    simp only [show decide ((1 : I64) < (2 : I64)) = true from rfl, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, hrzMd, hpos7', hlen,
-      show decide ((14 : I64) + (1 : I64) > (15 : I64)) = false from rfl, hbwLoop, hpos8, hwrPos8p]
-    unfold rangeLoop
-    simp only [show (0 : I64).toInt < (1 : I64).toInt by decide, ↓reduceIte,
-      show ((1 : I64).toInt - (0 : I64).toInt).toNat = 1 from rfl]
-    unfold rangeLoopNat miniDecodeBody
-    simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl,
-      show ¬ ((1 : I64) ≥ (2 : I64)) by decide, ↓reduceIte,
-      hrdBw8p, hdivMini, hpos8p, hlen,
-      show ¬ (((14 : I64) + (1 : I64)) + (-1 : I64) > (15 : I64)) by decide,
-      hsubUb, LeadinTheory.result_bind_ok, result_bind_ub]
-
-/-- Theorem 7 (BUG 1b — Unmodified `encodings.odin:52-56,81-94` Silent Uninitialized-Output Bypass):
-On the 19-byte input `bugNegBlockSizeWrapInput` (`block_size_u = 0xC000000000000000`, so
-signed `vals_per_mini = -2^62`, `mini_count = 1`, `total = 2`, `first_val = 42`, followed
-by three empty blocks `min_delta = 0, bw = 0`), unmodified `decode_delta_binary_packed_raw`
-returns `.ok (true, h')` (for any `fuel ≥ 4`) after wrapping `emitted` mod `2^64`
-(`1 → 1 - 2^62 → 1 - 2^63 → 2 = want`) while executing the inner write loop ZERO times,
-leaving `out[1]` completely untouched (stale/uninitialized memory)! -/
-theorem decode_delta_bug_neg_block_size_wrap_bypass
-    (fuel : Nat) (h : SepHeap) (stackBase : AllocId) (pos : Ptr) (out : Ptr × I64)
-    (hinv : deltaHeapInv h stackBase pos out (0 : I64))
-    (hout2 : (2 : Int) ≤ out.2.toInt)
-    (hfuel : 4 ≤ fuel) :
+    (hfuel : 2 < fuel) :
     ∃ h',
-      decode_delta_binary_packed_raw fuel h stackBase bugNegBlockSizeWrapInput pos (2 : I64) false out = .ok (true, h') ∧
-      readSliceI64LE h' out.1 out.2 (0 : I64) = .ok (42 : I64) ∧
-      readSliceI64LE h' out.1 out.2 (1 : I64) = readSliceI64LE h out.1 out.2 (1 : I64) ∧
-      readI64LE h' pos = .ok (19 : I64) ∧
-      h' stackBase = none := by
-  obtain ⟨hpos, hout, hnePosOut, hnePosStack, hneOutStack, hstkNone⟩ := hinv
-  have hnotBad : (((2 : I64) < (0 : I64)) || (out.2 < (2 : I64))) = false := by
-    have h1 : ¬ ((2 : I64) < (0 : I64)) := by decide
-    have h2 : ¬ (out.2 < (2 : I64)) := by rw [Int64.lt_iff_toInt_lt]; show ¬ (out.2.toInt < 2); omega
-    simp [h1, h2]
-  rw [decode_delta_raw_eq_factored]
-  simp only [hnotBad, Bool.false_eq_true, ↓reduceIte]
-  have hsz : (bugNegBlockSizeWrapInput.size : Int) ≤ i64MaxInt := by decide
-  obtain ⟨h1, hru1, hpos1, hfr1⟩ := read_uvarint_at_of_split (v := (13835058055282163712 : U64))
-    (pref := #[]) (suff := #[1, 2, 84, 0, 0, 0, 0, 0, 0]) (nextPos := 10)
-    hsz hpos (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h2, hru2, hpos2, hfr2⟩ := read_uvarint_at_of_split (v := (1 : U64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1]) (suff := #[2, 84, 0, 0, 0, 0, 0, 0]) (nextPos := 11)
-    hsz hpos1 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h3, hru3, hpos3, hfr3⟩ := read_uvarint_at_of_split (v := (2 : U64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1]) (suff := #[84, 0, 0, 0, 0, 0, 0]) (nextPos := 12)
-    hsz hpos2 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h4, hrz4, hpos4, hfr4⟩ := read_zigzag_at_of_split (n := (42 : I64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1, 2]) (suff := #[0, 0, 0, 0, 0, 0]) (nextPos := 13)
-    hsz hpos3 (by decide) (by decide) rfl rfl rfl
-  have hfr14 : ∀ k, k ≠ pos.alloc → h4 k = h k := fun k hk => by
-    rw [hfr4 k hk, hfr3 k hk, hfr2 k hk, hfr1 k hk]
-  have hout4 : outSliceReady h4 out := by
-    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout
-    exact ⟨a, b, c, blk, by rw [hfr14 out.1.alloc hnePosOut.symm]; exact hblk, hszb⟩
-  obtain ⟨h5, hwr0, _, hrd0, hfr5, hother5⟩ :=
-    writeSliceI64LE_ok (idx := (0 : I64)) (v := (42 : I64)) hout4 (by decide) (by show (0 : Int) < out.2.toInt; omega)
-  have hstk5None : h5 (stackBase + 0) = none := by
-    rw [Nat.add_zero, hfr5 stackBase hneOutStack.symm, hfr14 stackBase hnePosStack.symm]; exact hstkNone
-  have halloc := allocBlock_ok_of_none (h := h5) (id := stackBase + 0) 1024 hstk5None
-  let h6 : SepHeap := fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k
-  have hpos6 : readI64LE h6 pos = .ok (13 : I64) := by
-    have heq : h6 pos.alloc = h4 pos.alloc := by
-      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-      simp only [h6, hne0, ↓reduceIte]; exact hfr5 pos.alloc hnePosOut
-    rw [readI64LE_congr heq]; exact hpos4
-  -- Helper for one empty block (`min_delta = 0, bw = 0`) when `take < 0`
-  have hstepEmptyBlock : ∀ (hIn : SepHeap) (pIn pMid emIn takeVal : I64) (blkIn : Block),
-      0 ≤ pIn.toInt → pIn.toInt ≤ 19 →
-      Int64.ofInt ((pIn.toInt.toNat + 1 : Nat) : Int) = pMid →
-      decodeZigzagAt bugNegBlockSizeWrapInput pIn.toInt.toNat = some ((0 : I64), pIn.toInt.toNat + 1) →
-      sliceGet bugNegBlockSizeWrapInput (pMid + (0 : I64)) = .ok (0 : U8) →
-      decide (pMid + (1 : I64) > (19 : I64)) = false →
-      sliceSub bugNegBlockSizeWrapInput (pMid + (1 : I64)) ((pMid + (1 : I64)) + (0 : I64)) = .ok #[] →
-      emIn < (2 : I64) →
-      odinMinI64 (-4611686018427387904 : I64) ((2 : I64) - emIn) = takeVal →
-      ¬ ((0 : I64).toInt < takeVal.toInt) →
-      readI64LE hIn pos = .ok pIn →
-      hIn stackBase = some blkIn → blkIn.size = 1024 →
-      ∃ hOut blkOut,
-        outerBody stackBase bugNegBlockSizeWrapInput pos (2 : I64) false out
-          ((-4611686018427387904 : I64), (13835058055282163712 : U64), (42 : I64), emIn, (42 : I64), hIn,
-           (64 : I64), (1 : I64), (1 : U64), true, true, true, true, (2 : U64), (-4611686018427387904 : I64)) =
-        .ok (.cont ((-4611686018427387904 : I64), (13835058055282163712 : U64), (42 : I64), emIn + takeVal, (42 : I64), hOut,
-           (64 : I64), (1 : I64), (1 : U64), true, true, true, true, (2 : U64), (-4611686018427387904 : I64))) ∧
-        readI64LE hOut pos = .ok (pMid + (1 : I64)) ∧
-        hOut stackBase = some blkOut ∧ blkOut.size = 1024 ∧
-        hOut out.1.alloc = hIn out.1.alloc := by
-    intro hIn pIn pMid emIn takeVal blkIn hp0 hp19 hpMidEq hzz hgetB hnoTr hsubOk hemLt htakeEq hnotPos hposIn hstkIn hblkSzIn
-    have hrz := (read_zigzag_at_eq_ref (data := bugNegBlockSizeWrapInput) hsz hposIn hp0 hp19).2 (0 : I64) (pIn.toInt.toNat + 1) hzz
-    obtain ⟨hA, hrzA, hposA, hfrA⟩ := hrz
-    rw [hpMidEq] at hposA
-    have hstkA : hA stackBase = some blkIn := by rw [hfrA stackBase hnePosStack.symm]; exact hstkIn
-    obtain ⟨hB, hbwL, hposB, hrdBw, ⟨blkOut, hblkOut, hblkSzOut⟩, hfrB⟩ :=
-      bwReadLoop_single_ok stackBase bugNegBlockSizeWrapInput pos (-4611686018427387904 : I64)
-        (13835058055282163712 : U64) (42 : I64) emIn (42 : I64) (64 : I64) (0 : I64)
-        true true true true true (2 : U64) (-4611686018427387904 : I64)
-        hA pMid (0 : U8) blkIn hgetB (by decide) hposA hstkA hblkSzIn hnePosStack
-    obtain ⟨hBp, hwrPosBp, hposBp, hfrBp⟩ := writeI64LE_ok_of_read (v := pMid + (1 : I64)) hposB
-    have hrdBwBp : readArrByte hBp { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) = .ok (0 : U8) := by
-      rw [readArrByte_congr (hfrBp (stackBase + 0) (by rw [Nat.add_zero]; exact hnePosStack.symm))]; exact hrdBw
-    obtain ⟨hC, hwrPosC, hposC, hfrC⟩ := writeI64LE_ok_of_read (v := (pMid + (1 : I64)) + (0 : I64)) hposBp
-    have hposC' : readI64LE hC pos = .ok (pMid + (1 : I64)) := by simpa using hposC
-    have hstkC : hC stackBase = some blkOut := by
-      rw [hfrC stackBase hnePosStack.symm, hfrBp stackBase hnePosStack.symm]; exact hblkOut
-    have houtC : hC out.1.alloc = hIn out.1.alloc := by
-      rw [hfrC out.1.alloc hnePosOut.symm, hfrBp out.1.alloc hnePosOut.symm,
-          hfrB out.1.alloc hneOutStack, hfrA out.1.alloc hnePosOut.symm]
-    have hlen19 : sliceLen bugNegBlockSizeWrapInput = .ok (19 : I64) := rfl
-    have hdiv0 : i64Div ((-4611686018427387904 : I64) * u8ToI64 (0 : U8)) (8 : I64) = .ok (0 : I64) := by decide
-    have hnotGe : ¬ (emIn ≥ (2 : I64)) := by
-      rw [Int64.lt_iff_toInt_lt] at hemLt; rw [ge_iff_le, Int64.le_iff_toInt_le]; omega
-    have hnotOob2 : ¬ (((pMid + (1 : I64)) + (0 : I64)) > (19 : I64)) := by
-      intro hc
-      have hc' : (pMid + (1 : I64)) > (19 : I64) := by simpa using hc
-      rw [decide_eq_true hc'] at hnoTr; cases hnoTr
-    refine ⟨hC, blkOut, ?_, hposC', hstkC, hblkSzOut, houtC⟩
-    unfold outerBody
-    simp only [hrzA, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hposA, hlen19, hnoTr,
-      hbwL, hposB, hwrPosBp, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-    unfold rangeLoop
-    simp only [show (0 : I64).toInt < (1 : I64).toInt by decide, ↓reduceIte,
-      show ((1 : I64).toInt - (0 : I64).toInt).toNat = 1 from rfl]
-    unfold rangeLoopNat miniDecodeBody
-    simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl,
-      hnotGe, Bool.false_eq_true, ↓reduceIte, hrdBwBp, hdiv0, hposBp, hlen19,
-      hnotOob2, hsubOk, hwrPosC, htakeEq, rangeLoop, hnotPos,
-      show u64ToI64 (i64ToU64 (42 : I64)) = (42 : I64) from rfl,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, rangeLoopNat]
-  -- Execute the 3 empty blocks
-  have hzz13 : decodeZigzagAt bugNegBlockSizeWrapInput 13 = some ((0 : I64), 14) :=
-    decodeZigzagAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1, 2, 84]) (suff := #[0, 0, 0, 0, 0]) rfl rfl rfl
-  have hzz15 : decodeZigzagAt bugNegBlockSizeWrapInput 15 = some ((0 : I64), 16) :=
-    decodeZigzagAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1, 2, 84, 0, 0]) (suff := #[0, 0, 0]) rfl rfl rfl
-  have hzz17 : decodeZigzagAt bugNegBlockSizeWrapInput 17 = some ((0 : I64), 18) :=
-    decodeZigzagAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1, 2, 84, 0, 0, 0, 0]) (suff := #[0]) rfl rfl rfl
-  obtain ⟨hB1, blk1, hstep1, hposB1, hstkB1, hszB1, houtB1⟩ :=
-    hstepEmptyBlock h6 (13 : I64) (14 : I64) (1 : I64) (-4611686018427387904 : I64) (Array.replicate 1024 (0 : U8))
-      (by decide) (by decide) rfl hzz13 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-      hpos6 (by simp [h6]) (by simp)
-  have hposB1' : readI64LE hB1 pos = .ok (15 : I64) := by simpa using hposB1
-  obtain ⟨hB2, blk2, hstep2, hposB2, hstkB2, hszB2, houtB2⟩ :=
-    hstepEmptyBlock hB1 (15 : I64) (16 : I64) (-4611686018427387903 : I64) (-4611686018427387904 : I64) blk1
-      (by decide) (by decide) rfl hzz15 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-      hposB1' hstkB1 hszB1
-  have hposB2' : readI64LE hB2 pos = .ok (17 : I64) := by simpa using hposB2
-  obtain ⟨hB3, blk3, hstep3, hposB3, hstkB3, hszB3, houtB3⟩ :=
-    hstepEmptyBlock hB2 (17 : I64) (18 : I64) (-9223372036854775807 : I64) (-9223372036854775807 : I64) blk2
-      (by decide) (by decide) rfl hzz17 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-      hposB2' hstkB2 hszB2
-  have hposB3' : readI64LE hB3 pos = .ok (19 : I64) := by simpa using hposB3
-  have hfree := freeBlock_ok_of_some (h := hB3) (id := stackBase + 0) (blk := blk3) (by simpa using hstkB3)
-  let hFinal : SepHeap := fun k => if k = stackBase + 0 then none else hB3 k
-  have hFinalOutEq : hFinal out.1.alloc = h5 out.1.alloc := by
-    have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-    simp only [hFinal, hne0, ↓reduceIte]
-    rw [houtB3, houtB2, houtB1]
-    simp only [h6, hne0, ↓reduceIte]
-  have hFinalPos : readI64LE hFinal pos = .ok (19 : I64) := by
-    have heq : hFinal pos.alloc = hB3 pos.alloc := by
-      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-      simp only [hFinal, hne0, ↓reduceIte]
-    rw [readI64LE_congr heq]; exact hposB3'
-  have hFinalOut0 : readSliceI64LE hFinal out.1 out.2 (0 : I64) = .ok (42 : I64) := by
-    rw [readSliceI64LE_congr hFinalOutEq]; exact hrd0
-  have hFinalOut1 : readSliceI64LE hFinal out.1 out.2 (1 : I64) = readSliceI64LE h out.1 out.2 (1 : I64) := by
-    rw [readSliceI64LE_congr hFinalOutEq,
-        hother5 (1 : I64) (by decide) (by show (1 : Int) < out.2.toInt; omega) (by decide)]
-    exact readSliceI64LE_congr (hfr14 out.1.alloc hnePosOut.symm)
-  obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 4 := ⟨fuel - 4, by omega⟩
-  refine ⟨hFinal, ?_, hFinalOut0, hFinalOut1, hFinalPos, by simp [hFinal]⟩
-  have hhdrEval : (((((((!true) || (!true)) || (!true)) || (!true)) ||
-      ((13835058055282163712 : U64) == (0 : U64))) || ((1 : U64) == (0 : U64))) ||
-      decide ((1 : U64) > (1024 : U64))) = false := by decide
-  have hrem1 : i64Rem (u64ToI64 (13835058055282163712 : U64)) (u64ToI64 (1 : U64)) = .ok (0 : I64) := by decide
-  have hdiv1 : i64Div (u64ToI64 (13835058055282163712 : U64)) (u64ToI64 (1 : U64)) = .ok (-4611686018427387904 : I64) := by decide
-  have hrem8 : i64Rem (-4611686018427387904 : I64) (8 : I64) = .ok (0 : I64) := by decide
-  simp only [hru1, hru2, hru3, hrz4, LeadinTheory.result_bind_ok, hhdrEval, Bool.false_eq_true, ↓reduceIte,
-    hrem1, hdiv1, hrem8, show (u64ToI64 (2 : U64) != (2 : I64)) = false from rfl,
-    show ((-4611686018427387904 : I64) == (0 : I64)) = false from rfl, show ((0 : I64) != (0 : I64)) = false from rfl,
-    show ((2 : I64) == (0 : I64)) = false from rfl, Bool.false_or,
-    LeadinTheory.result_pure_eq, hwr0, halloc]
-  rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl]
-  rw [show u64ToI64 (13835058055282163712 : U64) = (-4611686018427387904 : I64) by decide]
-  rw [show u64ToI64 (1 : U64) = (1 : I64) by decide]
-  have hsum1 : (1 : I64) + (-4611686018427387904 : I64) = (-4611686018427387903 : I64) := by decide
-  have hsum2 : (-4611686018427387903 : I64) + (-4611686018427387904 : I64) = (-9223372036854775807 : I64) := by decide
-  have hsum3 : (-9223372036854775807 : I64) + (-9223372036854775807 : I64) = (2 : I64) := by decide
-  rw [hsum1] at hstep1; rw [hsum2] at hstep2; rw [hsum3] at hstep3
-  unfold whileLoop outerCond
-  simp only [show decide ((1 : I64) < (2 : I64)) = true from rfl, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-    LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, hstep1]
-  unfold whileLoop
-  simp only [show decide ((-4611686018427387903 : I64) < (2 : I64)) = true from rfl, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-    LeadinTheory.result_bind_ok, hstep2]
-  unfold whileLoop
-  simp only [show decide ((-9223372036854775807 : I64) < (2 : I64)) = true from rfl, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-    LeadinTheory.result_bind_ok, hstep3]
-  unfold whileLoop
-  simp only [show decide ((2 : I64) < (2 : I64)) = false from rfl, Bool.not_false, ↓reduceIte,
-    LeadinTheory.result_bind_ok, hfree, hFinal]
+      decode_delta_binary_packed_raw fuel h stackBase bugNegBlockSizeSubsliceInput pos (2 : I64) false out =
+        .ok (false, h') ∧
+      h' stackBase = none ∧
+      (∀ k, k ≠ pos.alloc → k ≠ out.1.alloc → h' k = h k) := by
+  have hm := (decode_delta_eq_ref fuel h stackBase bugNegBlockSizeSubsliceInput pos (2 : I64) false out (0 : I64)
+    (by decide) hinv (by decide) (by decide) (by decide) hout2 hfuel).1
+  have hd1 : decodeUvarintAt bugNegBlockSizeSubsliceInput 0 = some ((18446744073709551608 : U64), 10) :=
+    decodeUvarintAt_of_split (pref := #[]) (suff := #[1, 2, 0, 0, 1]) rfl rfl rfl
+  have hd2 : decodeUvarintAt bugNegBlockSizeSubsliceInput 10 = some ((1 : U64), 11) :=
+    decodeUvarintAt_of_split (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1]) (suff := #[2, 0, 0, 1]) rfl rfl rfl
+  have hd3 : decodeUvarintAt bugNegBlockSizeSubsliceInput 11 = some ((2 : U64), 12) :=
+    decodeUvarintAt_of_split (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1]) (suff := #[0, 0, 1]) rfl rfl rfl
+  have hd4 : decodeZigzagAt bugNegBlockSizeSubsliceInput 12 = some ((0 : I64), 13) :=
+    decodeZigzagAt_of_split (pref := #[248, 255, 255, 255, 255, 255, 255, 255, 255, 1, 1, 2]) (suff := #[0, 1]) rfl rfl rfl
+  have href : decodeDeltaRef bugNegBlockSizeSubsliceInput 0 2 false = none := by
+    unfold decodeDeltaRef
+    rw [hd1]; dsimp only; rw [hd2]; dsimp only; rw [hd3]; dsimp only; rw [hd4]; dsimp only
+    have hbad : ((18446744073709551608 : U64) == 0 ||
+        decide ((18446744073709551608 : U64) > i64ToU64 (Int64.ofInt i64MaxInt)) ||
+        (1 : U64) == 0 || decide ((1 : U64) > 1024)) = true := by decide
+    rw [hbad]; rfl
+  exact hm href
 
-/-- Theorem 8 (BUG 2a — REAL `#no_bounds_check` OOB MEMORY READ in Unmodified `encodings.odin:40,75,85`):
-Even with strictly positive `block_size = 0x7bdef7bdef7bdef8` (`vals_per_mini = 8925843906633654008 > 0`,
-divisible by 8), `mini_count = 1`, `total = 3`, `bw = 62`, and only 2 payload bytes `[0, 0]`,
-signed 64-bit multiplication `(vals_per_mini * 62)` wraps mod `2^64` to `+16`, so `mini_bytes = 2`
-bypasses `pos^ + mini_bytes > len(data)`! Then at `k = 1`, `read_bits_u64(mini, 62, 62)` executes
-`mini[15]` on the 2-byte slice inside `#no_bounds_check`, triggering `.ub "slice index out of bounds"`! -/
-theorem decode_delta_bug_mul_overflow_oob_read
+/-- Theorem 7 (Stage 19 BUG 1b FIXED — `encodings.odin:52` eliminates negative `emitted` wraparound):
+On `bugNegBlockSizeWrapInput` (`block_size_u = 0xC000000000000000`), patched `decode_delta_binary_packed_raw`
+no longer returns `true` with uninitialized `out[1]` — it cleanly returns `.ok (false, h')` with zero UB! -/
+theorem decode_delta_fix_neg_block_size_wrap_bypass
+    (fuel : Nat) (h : SepHeap) (stackBase : AllocId) (pos : Ptr) (out : Ptr × I64)
+    (hinv : deltaHeapInv h stackBase pos out (0 : I64))
+    (hout2 : (2 : Int) ≤ out.2.toInt)
+    (hfuel : 2 < fuel) :
+    ∃ h',
+      decode_delta_binary_packed_raw fuel h stackBase bugNegBlockSizeWrapInput pos (2 : I64) false out =
+        .ok (false, h') ∧
+      h' stackBase = none ∧
+      (∀ k, k ≠ pos.alloc → k ≠ out.1.alloc → h' k = h k) := by
+  have hm := (decode_delta_eq_ref fuel h stackBase bugNegBlockSizeWrapInput pos (2 : I64) false out (0 : I64)
+    (by decide) hinv (by decide) (by decide) (by decide) hout2 hfuel).1
+  have hd1 : decodeUvarintAt bugNegBlockSizeWrapInput 0 = some ((13835058055282163712 : U64), 10) :=
+    decodeUvarintAt_of_split (pref := #[]) (suff := #[1, 2, 84, 0, 0, 0, 0, 0, 0]) rfl rfl rfl
+  have hd2 : decodeUvarintAt bugNegBlockSizeWrapInput 10 = some ((1 : U64), 11) :=
+    decodeUvarintAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1]) (suff := #[2, 84, 0, 0, 0, 0, 0, 0]) rfl rfl rfl
+  have hd3 : decodeUvarintAt bugNegBlockSizeWrapInput 11 = some ((2 : U64), 12) :=
+    decodeUvarintAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1]) (suff := #[84, 0, 0, 0, 0, 0, 0]) rfl rfl rfl
+  have hd4 : decodeZigzagAt bugNegBlockSizeWrapInput 12 = some ((42 : I64), 13) :=
+    decodeZigzagAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 192, 1, 1, 2]) (suff := #[0, 0, 0, 0, 0, 0]) rfl rfl rfl
+  have href : decodeDeltaRef bugNegBlockSizeWrapInput 0 2 false = none := by
+    unfold decodeDeltaRef
+    rw [hd1]; dsimp only; rw [hd2]; dsimp only; rw [hd3]; dsimp only; rw [hd4]; dsimp only
+    have hbad : ((13835058055282163712 : U64) == 0 ||
+        decide ((13835058055282163712 : U64) > i64ToU64 (Int64.ofInt i64MaxInt)) ||
+        (1 : U64) == 0 || decide ((1 : U64) > 1024)) = true := by decide
+    rw [hbad]; rfl
+  exact hm href
+
+/-- Theorem 8 (Stage 19 BUG 2a FIXED — `encodings.odin:75` eliminates `#no_bounds_check` OOB read):
+On `bugMulOverflowOobReadInput` (`block_size_u = 0x7bdef7bdef7bdef8`, `bw = 62`), patched
+`decode_delta_binary_packed_raw` checks `vals_per_mini / 8 > (len(data) - pos^) / w` overflow-free,
+eliminating the `#no_bounds_check` OOB read in `read_bits_u64` and cleanly returning `.ok (false, h')`! -/
+theorem decode_delta_fix_mul_overflow_oob_read
     (fuel : Nat) (h : SepHeap) (stackBase : AllocId) (pos : Ptr) (out : Ptr × I64)
     (hinv : deltaHeapInv h stackBase pos out (0 : I64))
     (hout3 : (3 : Int) ≤ out.2.toInt)
-    (hfuel : 1 ≤ fuel) :
-    decode_delta_binary_packed_raw fuel h stackBase bugMulOverflowOobReadInput pos (3 : I64) false out =
-      .ub "slice index out of bounds" := by
-  obtain ⟨hpos, hout, hnePosOut, hnePosStack, hneOutStack, hstkNone⟩ := hinv
-  have hnotBad : (((3 : I64) < (0 : I64)) || (out.2 < (3 : I64))) = false := by
-    have h1 : ¬ ((3 : I64) < (0 : I64)) := by decide
-    have h2 : ¬ (out.2 < (3 : I64)) := by rw [Int64.lt_iff_toInt_lt]; show ¬ (out.2.toInt < 3); omega
-    simp [h1, h2]
-  rw [decode_delta_raw_eq_factored]
-  simp only [hnotBad, Bool.false_eq_true, ↓reduceIte]
-  have hsz : (bugMulOverflowOobReadInput.size : Int) ≤ i64MaxInt := by decide
-  obtain ⟨h1, hru1, hpos1, hfr1⟩ := read_uvarint_at_of_split (v := (8925843906633654008 : U64))
-    (pref := #[]) (suff := #[1, 3, 0, 0, 62, 0, 0]) (nextPos := 9)
-    hsz hpos (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h2, hru2, hpos2, hfr2⟩ := read_uvarint_at_of_split (v := (1 : U64))
-    (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123]) (suff := #[3, 0, 0, 62, 0, 0]) (nextPos := 10)
-    hsz hpos1 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h3, hru3, hpos3, hfr3⟩ := read_uvarint_at_of_split (v := (3 : U64))
-    (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123, 1]) (suff := #[0, 0, 62, 0, 0]) (nextPos := 11)
-    hsz hpos2 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h4, hrz4, hpos4, hfr4⟩ := read_zigzag_at_of_split (n := (0 : I64))
-    (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123, 1, 3]) (suff := #[0, 62, 0, 0]) (nextPos := 12)
-    hsz hpos3 (by decide) (by decide) rfl rfl rfl
-  have hfr14 : ∀ k, k ≠ pos.alloc → h4 k = h k := fun k hk => by
-    rw [hfr4 k hk, hfr3 k hk, hfr2 k hk, hfr1 k hk]
-  have hout4 : outSliceReady h4 out := by
-    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout
-    exact ⟨a, b, c, blk, by rw [hfr14 out.1.alloc hnePosOut.symm]; exact hblk, hszb⟩
-  obtain ⟨h5, hwr0, hout5, _, hfr5, _⟩ :=
-    writeSliceI64LE_ok (idx := (0 : I64)) (v := (0 : I64)) hout4 (by decide) (by show (0 : Int) < out.2.toInt; omega)
-  have hstk5None : h5 (stackBase + 0) = none := by
-    rw [Nat.add_zero, hfr5 stackBase hneOutStack.symm, hfr14 stackBase hnePosStack.symm]; exact hstkNone
-  have halloc := allocBlock_ok_of_none (h := h5) (id := stackBase + 0) 1024 hstk5None
-  let h6 : SepHeap := fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k
-  have hpos6 : readI64LE h6 pos = .ok (12 : I64) := by
-    have heq : h6 pos.alloc = h4 pos.alloc := by
-      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-      simp only [h6, hne0, ↓reduceIte]; exact hfr5 pos.alloc hnePosOut
-    rw [readI64LE_congr heq]; exact hpos4
-  obtain ⟨h7, hrzMd, hpos7, hfr7⟩ := read_zigzag_at_of_split (n := (0 : I64))
-    (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123, 1, 3, 0]) (suff := #[62, 0, 0]) (nextPos := 13)
-    hsz hpos6 (by decide) (by decide) rfl rfl rfl
-  have hpos7' : readI64LE h7 pos = .ok (13 : I64) := hpos7
-  have hstk7 : h7 stackBase = some (Array.replicate 1024 (0 : U8)) := by
-    rw [hfr7 stackBase hnePosStack.symm]; simp [h6]
-  obtain ⟨h8, hbwLoop, hpos8, hrdBw, _, hfr8⟩ :=
-    bwReadLoop_single_ok stackBase bugMulOverflowOobReadInput pos (8925843906633654008 : I64)
-      (8925843906633654008 : U64) (0 : I64) (1 : I64) (0 : I64) (64 : I64) (0 : I64)
-      true true true true true (3 : U64) (8925843906633654008 : I64)
-      h7 (13 : I64) (62 : U8) (Array.replicate 1024 (0 : U8))
-      (by decide) (by decide) hpos7' hstk7 (by simp) hnePosStack
-  obtain ⟨h8p, hwrPos8p, hpos8p, hfr8p⟩ := writeI64LE_ok_of_read (v := (13 : I64) + (1 : I64)) hpos8
-  have hrdBw8p : readArrByte h8p { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) = .ok (62 : U8) := by
-    rw [readArrByte_congr (hfr8p (stackBase + 0) (by rw [Nat.add_zero]; exact hnePosStack.symm))]; exact hrdBw
-  obtain ⟨h9, hwrPos9, _, hfr9⟩ := writeI64LE_ok_of_read (v := ((13 : I64) + (1 : I64)) + (2 : I64)) hpos8p
-  have hout9 : outSliceReady h9 out := by
-    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout5
-    refine ⟨a, b, c, blk, ?_, hszb⟩
-    rw [hfr9 out.1.alloc hnePosOut.symm, hfr8p out.1.alloc hnePosOut.symm,
-        hfr8 out.1.alloc hneOutStack, hfr7 out.1.alloc hnePosOut.symm]
-    have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-    simp only [h6, hne0, ↓reduceIte]; exact hblk
-  obtain ⟨h10, hwr1, _, _, _, _⟩ :=
-    writeSliceI64LE_ok (idx := (1 : I64) + (0 : I64)) (v := u64ToI64 ((0 : U64) + ((0 : U64) + (0 : U64))))
-      hout9 (by decide) (by have : ((1 : I64) + (0 : I64)).toInt = 1 := rfl; omega)
-  cases fuel with
-  | zero => omega
-  | succ f' =>
-    have hhdrEval : (((((((!true) || (!true)) || (!true)) || (!true)) ||
-        ((8925843906633654008 : U64) == (0 : U64))) || ((1 : U64) == (0 : U64))) ||
-        decide ((1 : U64) > (1024 : U64))) = false := by decide
-    have hrem1 : i64Rem (u64ToI64 (8925843906633654008 : U64)) (u64ToI64 (1 : U64)) = .ok (0 : I64) := by decide
-    have hdiv1 : i64Div (u64ToI64 (8925843906633654008 : U64)) (u64ToI64 (1 : U64)) = .ok (8925843906633654008 : I64) := by decide
-    have hrem8 : i64Rem (8925843906633654008 : I64) (8 : I64) = .ok (0 : I64) := by decide
-    have hdivMini : i64Div ((8925843906633654008 : I64) * u8ToI64 (62 : U8)) (8 : I64) = .ok (2 : I64) := by decide
-    have hlen : sliceLen bugMulOverflowOobReadInput = .ok (16 : I64) := rfl
-    have hsubOk : sliceSub bugMulOverflowOobReadInput ((13 : I64) + (1 : I64)) (((13 : I64) + (1 : I64)) + (2 : I64)) =
-        .ok #[(0 : U8), (0 : U8)] := by decide
-    have hrb0 : read_bits_u64 #[(0 : U8), (0 : U8)] ((0 : I64) * u8ToI64 (62 : U8)) (u8ToI64 (62 : U8)) = .ok (0 : U64) := by decide
-    have hrb1Ub : read_bits_u64 #[(0 : U8), (0 : U8)] ((Int64.ofInt ((0 : I64).toInt + 1)) * u8ToI64 (62 : U8)) (u8ToI64 (62 : U8)) =
-        .ub "slice index out of bounds" := by decide
-    simp only [hru1, hru2, hru3, hrz4, LeadinTheory.result_bind_ok, hhdrEval, Bool.false_eq_true, ↓reduceIte,
-      hrem1, hdiv1, hrem8, show (u64ToI64 (3 : U64) != (3 : I64)) = false from rfl,
-      show ((8925843906633654008 : I64) == (0 : I64)) = false from rfl, show ((0 : I64) != (0 : I64)) = false from rfl,
-      show ((3 : I64) == (0 : I64)) = false from rfl, Bool.false_or,
-      LeadinTheory.result_pure_eq, hwr0, halloc]
-    rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl]
-    rw [show u64ToI64 (8925843906633654008 : U64) = (8925843906633654008 : I64) by decide]
-    rw [show u64ToI64 (1 : U64) = (1 : I64) by decide]
-    unfold whileLoop outerCond outerBody
-    simp only [show decide ((1 : I64) < (3 : I64)) = true from rfl, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, hrzMd, hpos7', hlen,
-      show decide ((13 : I64) + (1 : I64) > (16 : I64)) = false from rfl, hbwLoop, hpos8, hwrPos8p]
-    unfold rangeLoop
-    simp only [show (0 : I64).toInt < (1 : I64).toInt by decide, ↓reduceIte,
-      show ((1 : I64).toInt - (0 : I64).toInt).toNat = 1 from rfl]
-    unfold rangeLoopNat miniDecodeBody
-    have htake2 : odinMinI64 (8925843906633654008 : I64) ((3 : I64) - (1 : I64)) = (2 : I64) := by decide
-    simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl,
-      show ¬ ((1 : I64) ≥ (3 : I64)) by decide, Bool.false_eq_true, ↓reduceIte,
-      hrdBw8p, hdivMini, hpos8p, hlen,
-      show ¬ (((13 : I64) + (1 : I64)) + (2 : I64) > (16 : I64)) by decide,
-      hsubOk, hwrPos9, htake2, rangeLoop, show (0 : I64).toInt < (2 : I64).toInt by decide,
-      show ((2 : I64).toInt - (0 : I64).toInt).toNat = 2 from rfl,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-    unfold rangeLoopNat inner64Body
-    simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl,
-      hrb0, show i64ToU64 (0 : I64) = (0 : U64) from rfl, hwr1,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-    unfold rangeLoopNat
-    simp only [hrb1Ub, result_bind_ub]
+    (hfuel : 3 < fuel) :
+    ∃ h',
+      decode_delta_binary_packed_raw fuel h stackBase bugMulOverflowOobReadInput pos (3 : I64) false out =
+        .ok (false, h') ∧
+      h' stackBase = none ∧
+      (∀ k, k ≠ pos.alloc → k ≠ out.1.alloc → h' k = h k) := by
+  have hm := (decode_delta_eq_ref fuel h stackBase bugMulOverflowOobReadInput pos (3 : I64) false out (0 : I64)
+    (by decide) hinv (by decide) (by decide) (by decide) hout3 hfuel).1
+  have hd1 : decodeUvarintAt bugMulOverflowOobReadInput 0 = some ((8925843906633654008 : U64), 9) :=
+    decodeUvarintAt_of_split (pref := #[]) (suff := #[1, 3, 0, 0, 62, 0, 0]) rfl rfl rfl
+  have hd2 : decodeUvarintAt bugMulOverflowOobReadInput 9 = some ((1 : U64), 10) :=
+    decodeUvarintAt_of_split (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123]) (suff := #[3, 0, 0, 62, 0, 0]) rfl rfl rfl
+  have hd3 : decodeUvarintAt bugMulOverflowOobReadInput 10 = some ((3 : U64), 11) :=
+    decodeUvarintAt_of_split (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123, 1]) (suff := #[0, 0, 62, 0, 0]) rfl rfl rfl
+  have hd4 : decodeZigzagAt bugMulOverflowOobReadInput 11 = some ((0 : I64), 12) :=
+    decodeZigzagAt_of_split (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123, 1, 3]) (suff := #[0, 62, 0, 0]) rfl rfl rfl
+  have hdMd : decodeZigzagAt bugMulOverflowOobReadInput 12 = some ((0 : I64), 13) :=
+    decodeZigzagAt_of_split (pref := #[248, 189, 239, 251, 222, 247, 189, 239, 123, 1, 3, 0]) (suff := #[62, 0, 0]) rfl rfl rfl
+  have hrbw : readBitWidthsAux bugMulOverflowOobReadInput 13 1 64 0 #[] = some #[(62 : U8)] := by
+    rw [readBitWidthsAux.eq_def]
+    simp only [show (0 : Nat) < 1 by decide, ↓reduceIte, show 13 + 0 < bugMulOverflowOobReadInput.size by decide, ↓reduceDIte]
+    have hgt : ¬ ((bugMulOverflowOobReadInput[13]'(by decide)).toNat > 64) := by decide
+    simp only [hgt, ↓reduceIte]
+    rw [readBitWidthsAux.eq_def]
+    simp only [show ¬ ((0 + 1 : Nat) < 1) by decide, ↓reduceIte]; rfl
+  have href : decodeDeltaRef bugMulOverflowOobReadInput 0 3 false = none := by
+    unfold decodeDeltaRef
+    rw [hd1]; dsimp only; rw [hd2]; dsimp only; rw [hd3]; dsimp only; rw [hd4]; dsimp only
+    have hhdr : ((8925843906633654008 : U64) == 0 ||
+        decide ((8925843906633654008 : U64) > i64ToU64 (Int64.ofInt i64MaxInt)) ||
+        (1 : U64) == 0 || decide ((1 : U64) > 1024)) = false := by decide
+    simp only [hhdr, Bool.false_eq_true, ↓reduceIte]
+    rw [show (8925843906633654008 : U64).toNat = 8925843906633654008 from rfl,
+        show (1 : U64).toNat = 1 from rfl, show (3 : U64).toNat = 3 from rfl]
+    simp only [show (decide (8925843906633654008 % 1 ≠ 0) || decide (3 ≠ 3)) = false by
+        simp [Nat.mod_one],
+      show (8925843906633654008 / 1 == 0 || decide (8925843906633654008 / 1 % 8 ≠ 0)) = false by
+        rw [Nat.div_one]; decide,
+      show ((3 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    rw [decodeBlocksAux]; dsimp only
+    simp only [show ¬ (#[normalizeVal false (0 : I64)].size ≥ 3) by decide, ↓reduceIte]
+    rw [hdMd]; dsimp only
+    simp only [show ¬ (13 + 1 > bugMulOverflowOobReadInput.size) by decide, Bool.false_eq_true, ↓reduceIte]
+    rw [hrbw]; dsimp only
+    rw [decodeBlockMinis.eq_def]; dsimp only
+    have hgtSz : 13 + 1 + (8925843906633654008 / 1 * (62 : U8).toNat) / 8 > bugMulOverflowOobReadInput.size := by
+      have h1 : (62 : U8).toNat = 62 := rfl
+      have h2 : bugMulOverflowOobReadInput.size = 16 := rfl
+      rw [h1, h2]; omega
+    simp only [show (0 : Nat) < 1 by decide, ↓reduceIte,
+      show ¬ (#[normalizeVal false (0 : I64)].size ≥ 3) by decide,
+      show (0 : Nat) < #[(62 : U8)].size by decide, ↓reduceDIte,
+      show (#[(62 : U8)][0]'(by decide)) = (62 : U8) from rfl, hgtSz]
+  exact hm href
 
-/-- Theorem 9 (BUG 2b — SILENT DATA FABRICATION in Unmodified `encodings.odin:75-94`):
-On the 14-byte input `bugMulOverflowSilentCorruptInput` (positive `block_size = 2^61`,
-`mini_count = 1`, `total = 3`, `first_val = 42`, `min_delta = 10`, `bw = 64`, with ZERO
-payload bytes after `bw`), signed 64-bit multiplication `(2^61 * 64)` wraps mod `2^64`
-to `0`, so `mini_bytes = 0` bypasses `pos^ + mini_bytes > len(data)`! Unmodified
-`decode_delta_binary_packed_raw` returns `.ok (true, h')` (for any `fuel ≥ 2`) and
-silently fabricates `[42, 52, 62]` from an empty miniblock! -/
-theorem decode_delta_bug_mul_overflow_silent_corrupt
+/-- Theorem 9 (Stage 19 BUG 2b FIXED — `encodings.odin:75` eliminates silent zero-byte fabrication):
+On `bugMulOverflowSilentCorruptInput` (`block_size_u = 2^61`, `bw = 64`, 0 payload bytes), patched
+`decode_delta_binary_packed_raw` no longer wraps `mini_bytes` to 0 and fabricates `[42, 52, 62]` —
+it cleanly returns `.ok (false, h')` with zero UB! -/
+theorem decode_delta_fix_mul_overflow_silent_corrupt
     (fuel : Nat) (h : SepHeap) (stackBase : AllocId) (pos : Ptr) (out : Ptr × I64)
     (hinv : deltaHeapInv h stackBase pos out (0 : I64))
     (hout3 : (3 : Int) ≤ out.2.toInt)
-    (hfuel : 2 ≤ fuel) :
+    (hfuel : 3 < fuel) :
     ∃ h',
       decode_delta_binary_packed_raw fuel h stackBase bugMulOverflowSilentCorruptInput pos (3 : I64) false out =
-        .ok (true, h') ∧
-      readSliceI64LE h' out.1 out.2 (0 : I64) = .ok (42 : I64) ∧
-      readSliceI64LE h' out.1 out.2 (1 : I64) = .ok (52 : I64) ∧
-      readSliceI64LE h' out.1 out.2 (2 : I64) = .ok (62 : I64) ∧
-      readI64LE h' pos = .ok (14 : I64) ∧
-      h' stackBase = none := by
-  obtain ⟨hpos, hout, hnePosOut, hnePosStack, hneOutStack, hstkNone⟩ := hinv
-  have hnotBad : (((3 : I64) < (0 : I64)) || (out.2 < (3 : I64))) = false := by
-    have h1 : ¬ ((3 : I64) < (0 : I64)) := by decide
-    have h2 : ¬ (out.2 < (3 : I64)) := by rw [Int64.lt_iff_toInt_lt]; show ¬ (out.2.toInt < 3); omega
-    simp [h1, h2]
-  rw [decode_delta_raw_eq_factored]
-  simp only [hnotBad, Bool.false_eq_true, ↓reduceIte]
-  have hsz : (bugMulOverflowSilentCorruptInput.size : Int) ≤ i64MaxInt := by decide
-  obtain ⟨h1, hru1, hpos1, hfr1⟩ := read_uvarint_at_of_split (v := (2305843009213693952 : U64))
-    (pref := #[]) (suff := #[1, 3, 84, 20, 64]) (nextPos := 9)
-    hsz hpos (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h2, hru2, hpos2, hfr2⟩ := read_uvarint_at_of_split (v := (1 : U64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32]) (suff := #[3, 84, 20, 64]) (nextPos := 10)
-    hsz hpos1 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h3, hru3, hpos3, hfr3⟩ := read_uvarint_at_of_split (v := (3 : U64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32, 1]) (suff := #[84, 20, 64]) (nextPos := 11)
-    hsz hpos2 (by decide) (by decide) rfl rfl rfl
-  obtain ⟨h4, hrz4, hpos4, hfr4⟩ := read_zigzag_at_of_split (n := (42 : I64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32, 1, 3]) (suff := #[20, 64]) (nextPos := 12)
-    hsz hpos3 (by decide) (by decide) rfl rfl rfl
-  have hfr14 : ∀ k, k ≠ pos.alloc → h4 k = h k := fun k hk => by
-    rw [hfr4 k hk, hfr3 k hk, hfr2 k hk, hfr1 k hk]
-  have hout4 : outSliceReady h4 out := by
-    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout
-    exact ⟨a, b, c, blk, by rw [hfr14 out.1.alloc hnePosOut.symm]; exact hblk, hszb⟩
-  obtain ⟨h5, hwr0, hout5, hrd0, hfr5, _⟩ :=
-    writeSliceI64LE_ok (idx := (0 : I64)) (v := (42 : I64)) hout4 (by decide) (by show (0 : Int) < out.2.toInt; omega)
-  have hstk5None : h5 (stackBase + 0) = none := by
-    rw [Nat.add_zero, hfr5 stackBase hneOutStack.symm, hfr14 stackBase hnePosStack.symm]; exact hstkNone
-  have halloc := allocBlock_ok_of_none (h := h5) (id := stackBase + 0) 1024 hstk5None
-  let h6 : SepHeap := fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k
-  have hpos6 : readI64LE h6 pos = .ok (12 : I64) := by
-    have heq : h6 pos.alloc = h4 pos.alloc := by
-      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-      simp only [h6, hne0, ↓reduceIte]; exact hfr5 pos.alloc hnePosOut
-    rw [readI64LE_congr heq]; exact hpos4
-  obtain ⟨h7, hrzMd, hpos7, hfr7⟩ := read_zigzag_at_of_split (n := (10 : I64))
-    (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32, 1, 3, 84]) (suff := #[64]) (nextPos := 13)
-    hsz hpos6 (by decide) (by decide) rfl rfl rfl
-  have hpos7' : readI64LE h7 pos = .ok (13 : I64) := hpos7
-  have hstk7 : h7 stackBase = some (Array.replicate 1024 (0 : U8)) := by
-    rw [hfr7 stackBase hnePosStack.symm]; simp [h6]
-  obtain ⟨h8, hbwLoop, hpos8, hrdBw, ⟨blk8, hblk8, _⟩, hfr8⟩ :=
-    bwReadLoop_single_ok stackBase bugMulOverflowSilentCorruptInput pos (2305843009213693952 : I64)
-      (2305843009213693952 : U64) (42 : I64) (1 : I64) (42 : I64) (64 : I64) (10 : I64)
-      true true true true true (3 : U64) (2305843009213693952 : I64)
-      h7 (13 : I64) (64 : U8) (Array.replicate 1024 (0 : U8))
-      (by decide) (by decide) hpos7' hstk7 (by simp) hnePosStack
-  obtain ⟨h8p, hwrPos8p, hpos8p, hfr8p⟩ := writeI64LE_ok_of_read (v := (13 : I64) + (1 : I64)) hpos8
-  have hrdBw8p : readArrByte h8p { alloc := stackBase + 0, offset := (0 : I64) } 1024 (0 : I64) = .ok (64 : U8) := by
-    rw [readArrByte_congr (hfr8p (stackBase + 0) (by rw [Nat.add_zero]; exact hnePosStack.symm))]; exact hrdBw
-  obtain ⟨h9, hwrPos9, hpos9, hfr9⟩ := writeI64LE_ok_of_read (v := ((13 : I64) + (1 : I64)) + (0 : I64)) hpos8p
-  have hOut9Eq5 : h9 out.1.alloc = h5 out.1.alloc := by
-    rw [hfr9 out.1.alloc hnePosOut.symm, hfr8p out.1.alloc hnePosOut.symm,
-        hfr8 out.1.alloc hneOutStack, hfr7 out.1.alloc hnePosOut.symm]
-    have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-    simp only [h6, hne0, ↓reduceIte]
-  have hout9 : outSliceReady h9 out := by
-    obtain ⟨a, b, c, blk, hblk, hszb⟩ := hout5
-    exact ⟨a, b, c, blk, by rw [hOut9Eq5]; exact hblk, hszb⟩
-  obtain ⟨h10, hwr1, hout10, hrd1, hfr10, hother10⟩ :=
-    writeSliceI64LE_ok (idx := (1 : I64) + (0 : I64)) (v := (52 : I64))
-      hout9 (by decide) (by have : ((1 : I64) + (0 : I64)).toInt = 1 := rfl; omega)
-  obtain ⟨h11, hwr2, _, hrd2, hfr11, hother11⟩ :=
-    writeSliceI64LE_ok (idx := (1 : I64) + Int64.ofInt ((0 : I64).toInt + 1)) (v := (62 : I64))
-      hout10 (by decide) (by have : ((1 : I64) + Int64.ofInt ((0 : I64).toInt + 1)).toInt = 2 := rfl; omega)
-  have hblk11 : h11 (stackBase + 0) = some blk8 := by
-    rw [Nat.add_zero, hfr11 stackBase hneOutStack.symm, hfr10 stackBase hneOutStack.symm,
-        hfr9 stackBase hnePosStack.symm, hfr8p stackBase hnePosStack.symm]; exact hblk8
-  have hfree := freeBlock_ok_of_some (h := h11) (id := stackBase + 0) (blk := blk8) hblk11
-  let hFinal : SepHeap := fun k => if k = stackBase + 0 then none else h11 k
-  have hFinalOutEq : hFinal out.1.alloc = h11 out.1.alloc := by
-    have hne0 : out.1.alloc ≠ stackBase + 0 := by omega
-    simp only [hFinal, hne0, ↓reduceIte]
-  have hFinalPos : readI64LE hFinal pos = .ok (14 : I64) := by
-    have heq : hFinal pos.alloc = h9 pos.alloc := by
-      have hne0 : pos.alloc ≠ stackBase + 0 := by omega
-      simp only [hFinal, hne0, ↓reduceIte]
-      rw [hfr11 pos.alloc hnePosOut, hfr10 pos.alloc hnePosOut]
-    rw [readI64LE_congr heq]; simpa using hpos9
-  have hFinalOut0 : readSliceI64LE hFinal out.1 out.2 (0 : I64) = .ok (42 : I64) := by
-    rw [readSliceI64LE_congr hFinalOutEq,
-        hother11 (0 : I64) (by decide) (by show (0 : Int) < out.2.toInt; omega) (by decide),
-        hother10 (0 : I64) (by decide) (by show (0 : Int) < out.2.toInt; omega) (by decide),
-        readSliceI64LE_congr hOut9Eq5]
-    exact hrd0
-  have hFinalOut1 : readSliceI64LE hFinal out.1 out.2 (1 : I64) = .ok (52 : I64) := by
-    rw [readSliceI64LE_congr hFinalOutEq,
-        hother11 (1 : I64) (by decide) (by show (1 : Int) < out.2.toInt; omega) (by decide)]
-    simpa using hrd1
-  have hFinalOut2 : readSliceI64LE hFinal out.1 out.2 (2 : I64) = .ok (62 : I64) := by
-    rw [readSliceI64LE_congr hFinalOutEq]; simpa using hrd2
-  obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 2 := ⟨fuel - 2, by omega⟩
-  refine ⟨hFinal, ?_, hFinalOut0, hFinalOut1, hFinalOut2, hFinalPos, by simp [hFinal]⟩
-  have hhdrEval : (((((((!true) || (!true)) || (!true)) || (!true)) ||
-      ((2305843009213693952 : U64) == (0 : U64))) || ((1 : U64) == (0 : U64))) ||
-      decide ((1 : U64) > (1024 : U64))) = false := by decide
-  have hrem1 : i64Rem (u64ToI64 (2305843009213693952 : U64)) (u64ToI64 (1 : U64)) = .ok (0 : I64) := by decide
-  have hdiv1 : i64Div (u64ToI64 (2305843009213693952 : U64)) (u64ToI64 (1 : U64)) = .ok (2305843009213693952 : I64) := by decide
-  have hrem8 : i64Rem (2305843009213693952 : I64) (8 : I64) = .ok (0 : I64) := by decide
-  have hdivMini : i64Div ((2305843009213693952 : I64) * u8ToI64 (64 : U8)) (8 : I64) = .ok (0 : I64) := by decide
-  have hlen : sliceLen bugMulOverflowSilentCorruptInput = .ok (14 : I64) := rfl
-  have hsubOk : sliceSub bugMulOverflowSilentCorruptInput ((13 : I64) + (1 : I64)) (((13 : I64) + (1 : I64)) + (0 : I64)) =
-      .ok #[] := by decide
-  have hrb0 : read_bits_u64 #[] ((0 : I64) * u8ToI64 (64 : U8)) (u8ToI64 (64 : U8)) = .ok (0 : U64) := by decide
-  have hrb1 : read_bits_u64 #[] ((Int64.ofInt ((0 : I64).toInt + 1)) * u8ToI64 (64 : U8)) (u8ToI64 (64 : U8)) = .ok (0 : U64) := by decide
-  have h52 : u64ToI64 (i64ToU64 (42 : I64) + (i64ToU64 (10 : I64) + (0 : U64))) = (52 : I64) := by decide
-  have h62 : u64ToI64 (i64ToU64 (42 : I64) + (i64ToU64 (10 : I64) + (0 : U64)) + (i64ToU64 (10 : I64) + (0 : U64))) = (62 : I64) := by decide
-  simp only [hru1, hru2, hru3, hrz4, LeadinTheory.result_bind_ok, hhdrEval, Bool.false_eq_true, ↓reduceIte,
-    hrem1, hdiv1, hrem8, show (u64ToI64 (3 : U64) != (3 : I64)) = false from rfl,
-    show ((2305843009213693952 : I64) == (0 : I64)) = false from rfl, show ((0 : I64) != (0 : I64)) = false from rfl,
-    show ((3 : I64) == (0 : I64)) = false from rfl, Bool.false_or,
-    LeadinTheory.result_pure_eq, hwr0, halloc]
-  rw [show (fun k => if k = stackBase + 0 then some (Array.replicate 1024 (0 : U8)) else h5 k) = h6 from rfl]
-  rw [show u64ToI64 (2305843009213693952 : U64) = (2305843009213693952 : I64) by decide]
-  rw [show u64ToI64 (1 : U64) = (1 : I64) by decide]
-  unfold whileLoop outerCond outerBody
-  simp only [show decide ((1 : I64) < (3 : I64)) = true from rfl, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-    LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, hrzMd, hpos7', hlen,
-    show decide ((13 : I64) + (1 : I64) > (14 : I64)) = false from rfl, hbwLoop, hpos8, hwrPos8p]
-  unfold rangeLoop
-  simp only [show (0 : I64).toInt < (1 : I64).toInt by decide, ↓reduceIte,
-    show ((1 : I64).toInt - (0 : I64).toInt).toNat = 1 from rfl]
-  unfold rangeLoopNat miniDecodeBody
-  have htake2 : odinMinI64 (2305843009213693952 : I64) ((3 : I64) - (1 : I64)) = (2 : I64) := by decide
-  simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl,
-    show ¬ ((1 : I64) ≥ (3 : I64)) by decide, Bool.false_eq_true, ↓reduceIte,
-    hrdBw8p, hdivMini, hpos8p, hlen,
-    show ¬ (((13 : I64) + (1 : I64)) + (0 : I64) > (14 : I64)) by decide,
-    hsubOk, hwrPos9, htake2, rangeLoop, show (0 : I64).toInt < (2 : I64).toInt by decide,
-    show ((2 : I64).toInt - (0 : I64).toInt).toNat = 2 from rfl,
-    LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-  unfold rangeLoopNat inner64Body
-  simp only [show Int64.ofInt (0 : I64).toInt = (0 : I64) from rfl,
-    hrb0, h52, hwr1, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-  unfold rangeLoopNat
-  simp only [hrb1, h62, hwr2, LeadinTheory.result_bind_ok, rangeLoopNat]
-  unfold whileLoop
-  simp only [show decide ((1 : I64) + (2 : I64) < (3 : I64)) = false from rfl, Bool.not_false, ↓reduceIte,
-    LeadinTheory.result_bind_ok, hfree, hFinal]
+        .ok (false, h') ∧
+      h' stackBase = none ∧
+      (∀ k, k ≠ pos.alloc → k ≠ out.1.alloc → h' k = h k) := by
+  have hm := (decode_delta_eq_ref fuel h stackBase bugMulOverflowSilentCorruptInput pos (3 : I64) false out (0 : I64)
+    (by decide) hinv (by decide) (by decide) (by decide) hout3 hfuel).1
+  have hd1 : decodeUvarintAt bugMulOverflowSilentCorruptInput 0 = some ((2305843009213693952 : U64), 9) :=
+    decodeUvarintAt_of_split (pref := #[]) (suff := #[1, 3, 84, 20, 64]) rfl rfl rfl
+  have hd2 : decodeUvarintAt bugMulOverflowSilentCorruptInput 9 = some ((1 : U64), 10) :=
+    decodeUvarintAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32]) (suff := #[3, 84, 20, 64]) rfl rfl rfl
+  have hd3 : decodeUvarintAt bugMulOverflowSilentCorruptInput 10 = some ((3 : U64), 11) :=
+    decodeUvarintAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32, 1]) (suff := #[84, 20, 64]) rfl rfl rfl
+  have hd4 : decodeZigzagAt bugMulOverflowSilentCorruptInput 11 = some ((42 : I64), 12) :=
+    decodeZigzagAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32, 1, 3]) (suff := #[20, 64]) rfl rfl rfl
+  have hdMd : decodeZigzagAt bugMulOverflowSilentCorruptInput 12 = some ((10 : I64), 13) :=
+    decodeZigzagAt_of_split (pref := #[128, 128, 128, 128, 128, 128, 128, 128, 32, 1, 3, 84]) (suff := #[64]) rfl rfl rfl
+  have hrbw : readBitWidthsAux bugMulOverflowSilentCorruptInput 13 1 64 0 #[] = some #[(64 : U8)] := by
+    rw [readBitWidthsAux.eq_def]
+    simp only [show (0 : Nat) < 1 by decide, ↓reduceIte, show 13 + 0 < bugMulOverflowSilentCorruptInput.size by decide, ↓reduceDIte]
+    have hgt : ¬ ((bugMulOverflowSilentCorruptInput[13]'(by decide)).toNat > 64) := by decide
+    simp only [hgt, ↓reduceIte]
+    rw [readBitWidthsAux.eq_def]
+    simp only [show ¬ ((0 + 1 : Nat) < 1) by decide, ↓reduceIte]; rfl
+  have href : decodeDeltaRef bugMulOverflowSilentCorruptInput 0 3 false = none := by
+    unfold decodeDeltaRef
+    rw [hd1]; dsimp only; rw [hd2]; dsimp only; rw [hd3]; dsimp only; rw [hd4]; dsimp only
+    have hhdr : ((2305843009213693952 : U64) == 0 ||
+        decide ((2305843009213693952 : U64) > i64ToU64 (Int64.ofInt i64MaxInt)) ||
+        (1 : U64) == 0 || decide ((1 : U64) > 1024)) = false := by decide
+    simp only [hhdr, Bool.false_eq_true, ↓reduceIte]
+    rw [show (2305843009213693952 : U64).toNat = 2305843009213693952 from rfl,
+        show (1 : U64).toNat = 1 from rfl, show (3 : U64).toNat = 3 from rfl]
+    simp only [show (decide (2305843009213693952 % 1 ≠ 0) || decide (3 ≠ 3)) = false by
+        simp [Nat.mod_one],
+      show (2305843009213693952 / 1 == 0 || decide (2305843009213693952 / 1 % 8 ≠ 0)) = false by
+        rw [Nat.div_one]; decide,
+      show ((3 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    rw [decodeBlocksAux]; dsimp only
+    simp only [show ¬ (#[normalizeVal false (42 : I64)].size ≥ 3) by decide, ↓reduceIte]
+    rw [hdMd]; dsimp only
+    simp only [show ¬ (13 + 1 > bugMulOverflowSilentCorruptInput.size) by decide, Bool.false_eq_true, ↓reduceIte]
+    rw [hrbw]; dsimp only
+    rw [decodeBlockMinis.eq_def]; dsimp only
+    have hgtSz : 13 + 1 + (2305843009213693952 / 1 * (64 : U8).toNat) / 8 > bugMulOverflowSilentCorruptInput.size := by
+      have h1 : (64 : U8).toNat = 64 := rfl
+      have h2 : bugMulOverflowSilentCorruptInput.size = 14 := rfl
+      rw [h1, h2]; omega
+    simp only [show (0 : Nat) < 1 by decide, ↓reduceIte,
+      show ¬ (#[normalizeVal false (42 : I64)].size ≥ 3) by decide,
+      show (0 : Nat) < #[(64 : U8)].size by decide, ↓reduceDIte,
+      show (#[(64 : U8)][0]'(by decide)) = (64 : U8) from rfl, hgtSz]
+  exact hm href
 
 end TinyQueryVerified.Stage19DeltaProof

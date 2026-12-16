@@ -819,4 +819,123 @@ def i16ToU16 (x : Int16) : UInt16 := x.toUInt16
 def i16ToI64 (x : Int16) : Int64 := x.toInt64
 def i64ToI16 (x : Int64) : Int16 := x.toInt16
 
+def odinStringMatchAt (s sub : Array UInt8) (pos : Nat) : Nat → Bool
+  | 0 => true
+  | k + 1 =>
+    if h1 : pos + k < s.size then
+      if h2 : k < sub.size then
+        if s[pos + k] == sub[k] then odinStringMatchAt s sub pos k else false
+      else false
+    else false
+
+def odinStringLastIndexAux (s sub : Array UInt8) : Nat → Int64
+  | 0 => -1
+  | k + 1 =>
+    if odinStringMatchAt s sub k sub.size then Int64.ofNat k
+    else odinStringLastIndexAux s sub k
+
+def odinStringLastIndex (s sub : OdinString) : Result I64 :=
+  if (s.size : Int) > i64MaxInt then .ub "string length overflows i64"
+  else if sub.size == 0 then .ok (Int64.ofNat s.size)
+  else if sub.size > s.size then .ok (-1)
+  else .ok (odinStringLastIndexAux s sub (s.size - sub.size + 1))
+
+def odinStringIndexAux (s sub : Array UInt8) (i : Nat) : Nat → Int64
+  | 0 => -1
+  | rem + 1 =>
+    if i + sub.size ≤ s.size then
+      if odinStringMatchAt s sub i sub.size then Int64.ofNat i
+      else odinStringIndexAux s sub (i + 1) rem
+    else -1
+
+def odinStringIndex (s sub : OdinString) : Result I64 :=
+  if (s.size : Int) > i64MaxInt then .ub "string length overflows i64"
+  else if sub.size == 0 then .ok 0
+  else if sub.size > s.size then .ok (-1)
+  else .ok (odinStringIndexAux s sub 0 (s.size - sub.size + 1))
+
+def odinStringLastIndexByteAux (s : Array UInt8) (c : UInt8) : Nat → Int64
+  | 0 => -1
+  | n + 1 =>
+    if h : n < s.size then
+      if s[n]'h == c then Int64.ofNat n
+      else odinStringLastIndexByteAux s c n
+    else odinStringLastIndexByteAux s c n
+
+def odinStringLastIndexByte (s : OdinString) (c : U8) : Result I64 :=
+  if (s.size : Int) > i64MaxInt then .ub "string length overflows i64"
+  else .ok (odinStringLastIndexByteAux s c s.size)
+
+def u64ToI32 (x : UInt64) : Int32 := x.toUInt32.toInt32
+
+def odinStringHasPrefix (s p : OdinString) : Bool :=
+  s.size >= p.size && s.extract 0 p.size == p
+
+def odinStringContainsAny (s chars : OdinString) : Result Bool :=
+  if chars.any (fun b => b >= (128 : UInt8)) then
+    .ub "strings.contains_any: non-ASCII chars unsupported"
+  else
+    .ok (s.any (fun b => chars.contains b))
+
+def u64MaxNat : Nat := 18446744073709551615
+
+def odinParseU64Loop (s : Array UInt8) (base : Nat)
+    (idx : Nat) (val : Nat) (digits : Nat) : Nat → UInt64 × Bool
+  | 0 => (UInt64.ofNat val, idx == s.size && digits > 0)
+  | rem + 1 =>
+    if h : idx < s.size then
+      let b := s[idx]
+      if b == (95 : UInt8) then
+        odinParseU64Loop s base (idx + 1) val digits rem
+      else
+        let v := odinDigitVal b
+        if v >= base then
+          (UInt64.ofNat val, false)
+        else
+          let next := val * base + v
+          if next > u64MaxNat then
+            (UInt64.ofNat val, false)
+          else
+            odinParseU64Loop s base (idx + 1) next (digits + 1) rem
+    else
+      (UInt64.ofNat val, digits > 0)
+
+def odinStrconvParseU64 (s : OdinString) (base : Int64) : Result (UInt64 × Bool) :=
+  let b := base.toInt
+  if b < 1 || b > 16 then
+    .ub "strconv.parse_u64: base out of range"
+  else if s.size == 0 then
+    .ok ((0 : UInt64), false)
+  else
+    let start : Nat :=
+      if h : 1 < s.size then
+        if s[0] == (43 : UInt8) then 1 else 0
+      else 0
+    .ok (odinParseU64Loop s b.toNat start 0 0 (s.size - start))
+
+def odinUtf8EncodeRune (r : Int32) : Vector UInt8 4 × Int64 :=
+  let i0 : UInt32 := r.toUInt32
+  let i : UInt32 :=
+    if i0 > (0x10FFFF : UInt32) || ((0xD800 : UInt32) <= i0 && i0 <= (0xDFFF : UInt32)) then
+      (0xFFFD : UInt32)
+    else
+      i0
+  let mask : UInt8 := (0x3F : UInt8)
+  if i <= (0x7F : UInt32) then
+    (#v[i.toUInt8, (0 : UInt8), (0 : UInt8), (0 : UInt8)], (1 : Int64))
+  else if i <= (0x7FF : UInt32) then
+    (#v[(0xC0 : UInt8) ||| (i >>> (6 : UInt32)).toUInt8,
+        (0x80 : UInt8) ||| (i.toUInt8 &&& mask),
+        (0 : UInt8), (0 : UInt8)], (2 : Int64))
+  else if i <= (0xFFFF : UInt32) then
+    (#v[(0xE0 : UInt8) ||| (i >>> (12 : UInt32)).toUInt8,
+        (0x80 : UInt8) ||| ((i >>> (6 : UInt32)).toUInt8 &&& mask),
+        (0x80 : UInt8) ||| (i.toUInt8 &&& mask),
+        (0 : UInt8)], (3 : Int64))
+  else
+    (#v[(0xF0 : UInt8) ||| (i >>> (18 : UInt32)).toUInt8,
+        (0x80 : UInt8) ||| ((i >>> (12 : UInt32)).toUInt8 &&& mask),
+        (0x80 : UInt8) ||| ((i >>> (6 : UInt32)).toUInt8 &&& mask),
+        (0x80 : UInt8) ||| (i.toUInt8 &&& mask)], (4 : Int64))
+
 end LeadinTrusted

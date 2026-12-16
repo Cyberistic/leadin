@@ -195,17 +195,17 @@ private theorem gregorianDaysInMonth_le_31 (y m : Int) :
     · simp only [h30]
       by_cases h31 : (m == 1 || m == 3 || m == 5 || m == 7 || m == 8 || m == 10 || m == 12) = true <;> simp [h31]
 
-theorem schema_days_from_civil_eq_hinnant (y m d : Int)
+theorem schema_days_from_civil_checked_eq_hinnant (y m d : Int)
     (hy_lo : -25252734927764000 ≤ y) (hy_hi : y ≤ 25252734927766552)
     (hvalid : isValidGregorianDate y m d) :
-    schema_days_from_civil (Int64.ofInt y) (Int64.ofInt m) (Int64.ofInt d) =
-      .ok (Int64.ofInt (hinnantDaysFromCivil y m d)) := by
+    schema_days_from_civil_checked (Int64.ofInt y) (Int64.ofInt m) (Int64.ofInt d) =
+      .ok (Int64.ofInt (hinnantDaysFromCivil y m d), true) := by
   rcases hvalid with ⟨hm1, hm2, hd1, hd2⟩
   have hdim_le : gregorianDaysInMonth y m ≤ 31 := gregorianDaysInMonth_le_31 y m
   have hy_i : (Int64.ofInt y).toInt = y := int64_toInt_ofInt_bounds (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
   have hm_i : (Int64.ofInt m).toInt = m := int64_toInt_ofInt_bounds (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
   have hd_i : (Int64.ofInt d).toInt = d := int64_toInt_ofInt_bounds (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
-  unfold schema_days_from_civil odinDatetimeComponentsToOrdinal
+  unfold schema_days_from_civil_checked odinDatetimeComponentsToOrdinal
   rw [hy_i, hm_i, hd_i]
   have hy_ok : ¬(y < -25252734927766552 ∨ y > 25252734927766552) := by omega
   have hm_ok : ¬(m < 1 ∨ m > 12) := by omega
@@ -234,24 +234,27 @@ theorem schema_days_from_civil_eq_hinnant (y m d : Int)
     int64_sub_ofInt ⟨hord_bounds.1, hord_bounds.2.1⟩
       ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
       ⟨hord_bounds.2.2.1, hord_bounds.2.2.2⟩
-  change Result.ok (Int64.ofInt ord - (719163 : I64)) = _
-  rw [hsub]
+  have hne0 : ((0 : I64) != (0 : I64)) = false := by decide
+  change (if ((0 : I64) != (0 : I64)) = true then Result.ok ((0 : I64), false)
+          else Result.ok (Int64.ofInt ord - (719163 : I64), true)) = _
+  rw [hne0]
+  simp only [Bool.false_eq_true, ↓reduceIte, hsub]
   congr 2
-  exact reingold_eq_hinnant y m d hm1 hm2
+  exact congrArg Int64.ofInt (reingold_eq_hinnant y m d hm1 hm2)
 
-/-- Real TinyQuery bug helper: `schema.days_from_civil` discards the error return of
-`datetime.components_to_ordinal`, so ANY invalid calendar day silently returns `-719163`! -/
-theorem schema_days_from_civil_invalid_date_bug (y m d : Int)
+/-- Stage 19 BUG FIXED (`schema.odin:206`): `schema.days_from_civil_checked` checks the error
+return of `datetime.components_to_ordinal` and rejects ANY invalid Gregorian calendar day with `(0, false)`! -/
+theorem schema_days_from_civil_checked_rejects_invalid_date (y m d : Int)
     (hy_lo : -25252734927766552 ≤ y) (hy_hi : y ≤ 25252734927766552)
     (hm1 : 1 ≤ m) (hm2 : m ≤ 12)
     (hd_bad : d < 1 ∨ gregorianDaysInMonth y m < d)
     (hd_i64 : i64MinInt ≤ d ∧ d ≤ i64MaxInt) :
-    schema_days_from_civil (Int64.ofInt y) (Int64.ofInt m) (Int64.ofInt d) =
-      .ok (-719163 : I64) := by
+    schema_days_from_civil_checked (Int64.ofInt y) (Int64.ofInt m) (Int64.ofInt d) =
+      .ok ((0 : I64), false) := by
   have hy_i : (Int64.ofInt y).toInt = y := int64_toInt_ofInt_bounds (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
   have hm_i : (Int64.ofInt m).toInt = m := int64_toInt_ofInt_bounds (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
   have hd_i : (Int64.ofInt d).toInt = d := int64_toInt_ofInt_bounds hd_i64.1 hd_i64.2
-  unfold schema_days_from_civil odinDatetimeComponentsToOrdinal
+  unfold schema_days_from_civil_checked odinDatetimeComponentsToOrdinal
   rw [hy_i, hm_i, hd_i]
   have hy_ok : ¬(y < -25252734927766552 ∨ y > 25252734927766552) := by omega
   have hm_ok : ¬(m < 1 ∨ m > 12) := by omega
@@ -457,8 +460,9 @@ private theorem parse_amz_unix_after_format (s : OdinString) (h16 : s.size = 16)
       if m < 1 ∨ m > 12 ∨ d < 1 ∨ d > 31 ∨ hh > 23 ∨ mm > 59 ∨ ss > 60 then
         .ok ((0 : I64), false)
       else do
-        let days ← schema_days_from_civil (Int64.ofInt y) (Int64.ofInt m) (Int64.ofInt d)
-        return ((((days * (86400 : I64)) + (Int64.ofInt hh * (3600 : I64))) + (Int64.ofInt mm * (60 : I64))) + Int64.ofInt ss, true) := by
+        let __tup_12 ← schema_days_from_civil_checked (Int64.ofInt y) (Int64.ofInt m) (Int64.ofInt d)
+        if (!__tup_12.2) then return ((0 : I64), false)
+        return ((((__tup_12.1 * (86400 : I64)) + (Int64.ofInt hh * (3600 : I64))) + (Int64.ofInt mm * (60 : I64))) + Int64.ofInt ss, true) := by
   unfold parse_amz_unix
   have hmax : (s.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
   rw [sliceLen_of_size_le hmax, result_bind_ok]
@@ -684,8 +688,9 @@ theorem parse_amz_unix_valid_calendar_exact (s : OdinString) (h16 : s.size = 16)
       amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60) := by omega
   rw [if_neg hnotbad]
   have hyb := dec4_bounds s h16 hdigs'
-  rw [schema_days_from_civil_eq_hinnant _ _ _ (by omega) (by omega) ⟨hm1, hm2, hd1, hd2⟩,
-      result_bind_ok, result_pure_eq]
+  rw [schema_days_from_civil_checked_eq_hinnant _ _ _ (by omega) (by omega) ⟨hm1, hm2, hd1, hd2⟩,
+      result_bind_ok]
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure_eq]
   let days := hinnantDaysFromCivil (amzYear s h16) (amzMonth s h16) (amzDay s h16)
   have hdb := hinnant_4digit_bounds _ _ _ hyb.1 hyb.2 hm1 hm2 hd1 (by omega)
   have hhh0 : 0 ≤ amzHour s h16 := dec2_nonneg _ _
@@ -720,11 +725,10 @@ theorem parse_amz_unix_valid_calendar_exact (s : OdinString) (h16 : s.size = 16)
   rw [hm1', hm2', hm3', ha1', ha2', ha3']
   exact ⟨rfl, by omega, by omega⟩
 
-/-- Real TinyQuery bug theorem: `sigv4.parse_amz_unix` accepts ANY invalid calendar date
-with `1 <= m <= 12` and `gregorianDaysInMonth y m < d <= 31` (such as `19000229T000000Z`,
-`20230229T000000Z`, `20240431T000000Z`) and silently returns `ok = true` with a bogus
-year-0000 timestamp `-62135683200 + hh*3600 + mm*60 + ss`! -/
-theorem parse_amz_unix_invalid_calendar_bug (s : OdinString) (h16 : s.size = 16)
+/-- Stage 19 BUG FIXED (`sigv4.odin:206` + `schema.odin:206`): `sigv4.parse_amz_unix` now
+rejects ANY invalid Gregorian calendar date with `1 <= m <= 12` and `gregorianDaysInMonth y m < d <= 31`
+(such as `19000229T000000Z`, `20230229T000000Z`, `20240431T000000Z`) and cleanly returns `(0, false)`! -/
+theorem parse_amz_unix_rejects_invalid_calendar (s : OdinString) (h16 : s.size = 16)
     (hT : ∀ h8 : 8 < s.size, s[8]'h8 = (84 : U8))
     (hZ : ∀ h15 : 15 < s.size, s[15]'h15 = (90 : U8))
     (hdigs : ∀ i (hi : i < s.size), i ≠ 8 → i ≠ 15 → isAmzDigit (s[i]'hi) = true)
@@ -732,8 +736,7 @@ theorem parse_amz_unix_invalid_calendar_bug (s : OdinString) (h16 : s.size = 16)
     (hd_gt : gregorianDaysInMonth (amzYear s h16) (amzMonth s h16) < amzDay s h16)
     (hd31 : amzDay s h16 ≤ 31)
     (hhh : amzHour s h16 ≤ 23) (hmm : amzMin s h16 ≤ 59) (hss : amzSec s h16 ≤ 60) :
-    parse_amz_unix s =
-      .ok (Int64.ofInt (-62135683200 + amzHour s h16 * 3600 + amzMin s h16 * 60 + amzSec s h16), true) := by
+    parse_amz_unix s = .ok ((0 : I64), false) := by
   have hT' : s[8]'(by omega) = (84 : U8) := hT (by omega)
   have hZ' : s[15]'(by omega) = (90 : U8) := hZ (by omega)
   have hdigs' : ∀ i (hi : i < 16), i ≠ 8 → i ≠ 15 → isAmzDigit (s[i]'(by omega)) = true :=
@@ -750,57 +753,36 @@ theorem parse_amz_unix_invalid_calendar_bug (s : OdinString) (h16 : s.size = 16)
       amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60) := by omega
   rw [if_neg hnotbad]
   have hyb := dec4_bounds s h16 hdigs'
-  rw [schema_days_from_civil_invalid_date_bug _ _ _ (by omega) (by omega) hm1 hm2 (Or.inr hd_gt)
+  rw [schema_days_from_civil_checked_rejects_invalid_date _ _ _ (by omega) (by omega) hm1 hm2 (Or.inr hd_gt)
         ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩,
-      result_bind_ok, result_pure_eq]
-  have hhh0 : 0 ≤ amzHour s h16 := dec2_nonneg _ _
-  have hmm0 : 0 ≤ amzMin s h16 := dec2_nonneg _ _
-  have hss0 : 0 ≤ amzSec s h16 := dec2_nonneg _ _
-  have hm1' := int64_mul_ofInt (a := -719163) (b := 86400)
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-  have hm2' := int64_mul_ofInt (a := amzHour s h16) (b := 3600)
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-  have hm3' := int64_mul_ofInt (a := amzMin s h16) (b := 60)
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-  have ha1' := int64_add_ofInt (a := -62135683200) (b := amzHour s h16 * 3600)
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-  have ha2' := int64_add_ofInt (a := -62135683200 + amzHour s h16 * 3600) (b := amzMin s h16 * 60)
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-  have ha3' := int64_add_ofInt (a := -62135683200 + amzHour s h16 * 3600 + amzMin s h16 * 60) (b := amzSec s h16)
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-    ⟨by unfold i64MinInt; omega, by unfold i64MaxInt; omega⟩
-  change Result.ok (((Int64.ofInt (-719163) * Int64.ofInt 86400 + Int64.ofInt (amzHour s h16) * Int64.ofInt 3600) +
-      Int64.ofInt (amzMin s h16) * Int64.ofInt 60) + Int64.ofInt (amzSec s h16), true) = _
-  rw [hm1', hm2', hm3']
-  change Result.ok (((Int64.ofInt (-62135683200) + Int64.ofInt (amzHour s h16 * 3600)) +
-      Int64.ofInt (amzMin s h16 * 60)) + Int64.ofInt (amzSec s h16), true) = _
-  rw [ha1', ha2', ha3']
+      result_bind_ok]
+  rfl
+
+/-- Universal rejection theorem: `parse_amz_unix` rejects EVERY string that is not a valid
+    Gregorian AWS SigV4 timestamp (`¬ isAmzValidCalendar s`) with `.ok (0, false)`. -/
+theorem parse_amz_unix_rejects_non_calendar (s : OdinString)
+    (hmax : (s.size : Int) ≤ i64MaxInt) (hnot : ¬ isAmzValidCalendar s) :
+    parse_amz_unix s = .ok ((0 : I64), false) := by
+  by_cases hsyn : isAmzSyntacticRange s
+  · rcases hsyn with ⟨h16, hT, hZ, hdigs, hm1, hm2, hd1, hd31, hhh, hmm, hss⟩
+    have hd_gt : gregorianDaysInMonth (amzYear s h16) (amzMonth s h16) < amzDay s h16 := by
+      apply Classical.byContradiction
+      intro hle
+      exact hnot ⟨h16, hT, hZ, hdigs, ⟨hm1, hm2, hd1, by omega⟩, hhh, hmm, hss⟩
+    exact parse_amz_unix_rejects_invalid_calendar s h16 (fun _ => hT) (fun _ => hZ)
+      (fun i hi h8 h15 => hdigs i (by omega) h8 h15) hm1 hm2 hd_gt hd31 hhh hmm hss
+  · exact parse_amz_unix_rejects_malformed s hmax hsyn
 
 theorem parse_amz_unix_no_ub (s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt) :
     ∃ (v : I64) (ok : OdinBool), parse_amz_unix s = .ok (v, ok) := by
-  by_cases hsyn : isAmzSyntacticRange s
-  · rcases hsyn with ⟨h16, hT, hZ, hdigs, hm1, hm2, hd1, hd31, hhh, hmm, hss⟩
-    by_cases hcal : amzDay s h16 ≤ gregorianDaysInMonth (amzYear s h16) (amzMonth s h16)
-    · have ⟨heq, _, _⟩ := parse_amz_unix_valid_calendar_exact s h16 (fun _ => hT) (fun _ => hZ)
-        (fun i hi h8 h15 => hdigs i (by omega) h8 h15) ⟨hm1, hm2, hd1, hcal⟩ hhh hmm hss
-      exact ⟨_, true, heq⟩
-    · have hbug := parse_amz_unix_invalid_calendar_bug s h16 (fun _ => hT) (fun _ => hZ)
-        (fun i hi h8 h15 => hdigs i (by omega) h8 h15) hm1 hm2 (by omega) hd31 hhh hmm hss
-      exact ⟨_, true, hbug⟩
-  · exact ⟨(0 : I64), false, parse_amz_unix_rejects_malformed s hmax hsyn⟩
+  by_cases hcal : isAmzValidCalendar s
+  · rcases hcal with ⟨h16, hT, hZ, hdigs, hgreg, hhh, hmm, hss⟩
+    have ⟨heq, _, _⟩ := parse_amz_unix_valid_calendar_exact s h16 (fun _ => hT) (fun _ => hZ)
+      (fun i hi h8 h15 => hdigs i (by omega) h8 h15) hgreg hhh hmm hss
+    exact ⟨_, true, heq⟩
+  · exact ⟨(0 : I64), false, parse_amz_unix_rejects_non_calendar s hmax hcal⟩
 
-/-- Concrete golden test vectors + machine-checked bug counterexamples (kernel-checked!). -/
+/-- Concrete golden test vectors + machine-checked Stage 19 fix verifications (kernel-checked!). -/
 theorem parse_amz_unix_vectors :
     parse_amz_unix vecEpoch = .ok ((0 : I64), true) ∧
     parse_amz_unix vec2000Leap = .ok ((951827696 : I64), true) ∧
@@ -809,9 +791,9 @@ theorem parse_amz_unix_vectors :
     parse_amz_unix vecYear9999 = .ok ((253402300799 : I64), true) ∧
     parse_amz_unix vecLeapSec = .ok ((86400 : I64), true) ∧
     parse_amz_unix vecDay2 = .ok ((86400 : I64), true) ∧
-    parse_amz_unix vec1900Feb29 = .ok ((-62135683200 : I64), true) ∧
-    parse_amz_unix vec2023Feb29 = .ok ((-62135683200 : I64), true) ∧
-    parse_amz_unix vec2024Apr31 = .ok ((-62135683200 : I64), true) ∧
+    parse_amz_unix vec1900Feb29 = .ok ((0 : I64), false) ∧
+    parse_amz_unix vec2023Feb29 = .ok ((0 : I64), false) ∧
+    parse_amz_unix vec2024Apr31 = .ok ((0 : I64), false) ∧
     parse_amz_unix vecBadHour = .ok ((0 : I64), false) ∧
     parse_amz_unix vecBadMonth = .ok ((0 : I64), false) ∧
     parse_amz_unix vecBadSep = .ok ((0 : I64), false) ∧

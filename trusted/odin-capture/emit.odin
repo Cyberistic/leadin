@@ -66,6 +66,7 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 			parts[i] = lean_type_name(e)
 		}
 		return fmt.tprintf("(%s)", strings.join(parts, " × "))
+	case .OPAQUE:  return "Unit"
 	}
 	return "Unit"
 }
@@ -117,6 +118,7 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 			parts[i] = zero_value_lean(e)
 		}
 		return fmt.tprintf("(%s)", strings.join(parts, ", "))
+	case .OPAQUE:  return "()"
 	}
 	return "()"
 }
@@ -163,7 +165,7 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 				fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
 			}
 		}
-		if sinfo.has_f64 {
+		if sinfo.has_f64 || sinfo.has_opaque {
 			strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
 		} else {
 			strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")

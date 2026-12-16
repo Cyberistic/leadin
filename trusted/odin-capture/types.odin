@@ -64,6 +64,7 @@ Type_Kind :: enum {
 	HEAP_I64_SLICE,
 	SEP_HEAP,
 	TUPLE,
+	OPAQUE,
 }
 
 Odin_Type :: struct {
@@ -94,6 +95,7 @@ Struct_Info :: struct {
 	lean_name:      string,
 	fields:         []Struct_Field,
 	has_f64:        bool,
+	has_opaque:     bool,
 	is_heap_struct: bool,
 	ast_type:       ^ast.Struct_Type,
 	resolved:       bool,
@@ -153,9 +155,11 @@ Proc_Info :: struct {
 	odin_name:          string,
 	lean_name:          string,
 	file_path:          string,
-	params:             []Proc_Param,
-	mono_param_indices: []int,
-	mono_param_names:   []string,
+	params:                     []Proc_Param,
+	mono_param_indices:         []int,
+	mono_param_names:           []string,
+	erased_alloc_param_indices: []int,
+	erased_alloc_param_names:   []string,
 	ret_type:           Odin_Type,
 	orig_ret_type:      Odin_Type,
 	is_void:            bool,
@@ -183,6 +187,7 @@ Proc_Info :: struct {
 	local_procs:           map[string]^ast.Proc_Lit,
 	inlining_procs:        map[string]bool,
 	local_inline_ret_expr: string,
+	cur_loop_post:         ^ast.Stmt,
 }
 
 Parsed_Source :: struct {

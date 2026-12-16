@@ -14,6 +14,18 @@ def expectedDecimalRescaleNonneg (u : Int) (k : Nat) : I128 × Bool :=
   let scaled := u * (10 : Int) ^ k
   if scaled ≤ decimalLimitInt then (I128.ofInt scaled, true) else (0, false)
 
+/-- Reference exact signed decimal rescaling over ALL `u : I128`, `from_, to : I64`:
+    - `from_ > to`: rejected `(0, false)`
+    - `from_ = to`: identity `(I128.ofInt u, true)`
+    - `from_ < to`: exact `u * 10^(to - from_)` iff `-2^100 ≤ u * 10^(to - from_) ≤ 2^100`, else `(0, false)`. -/
+def expectedDecimalRescale (u from_ to : Int) : I128 × Bool :=
+  if from_ > to then ((0 : I128), false)
+  else if from_ == to then (I128.ofInt u, true)
+  else
+    let scaled := u * (10 : Int) ^ (to - from_).toNat
+    if -decimalLimitInt ≤ scaled ∧ scaled ≤ decimalLimitInt then (I128.ofInt scaled, true)
+    else ((0 : I128), false)
+
 /-- Reference first byte index of `c` in `s` starting at `i` for `rem` steps, or `none`. -/
 def findByteAux (s : Array U8) (c : U8) (i : Nat) : Nat → Option Nat
   | 0 => none
@@ -48,12 +60,14 @@ def expectedLessSide (d : Expr_Kind) : Bool :=
   | .LE => true
   | _ => false
 
-/-- Concrete counterexample input for `canonical.odin:51` signed `i128` overflow:
-    `-340282366920938463463374607431` has `|u| < 2^100`, yet `decimal_rescale(u, 0, 9)` wraps to `+768211456` with `ok = true`. -/
+/-- Concrete Stage 19 bug input for `canonical.odin`:
+    `-340282366920938463463374607431` has `|u| < 2^100`; previously `decimal_rescale(u, 0, 9)`
+    overflowed `i128` to `(+768211456, true)`, now safely rejected as `(0, false)`. -/
 def rescaleBugInput : I128 :=
   I128.ofInt (-340282366920938463463374607431)
 
-/-- Concrete counterexample input `-2^100` bypassing the `|out| ≤ 2^100` guard at `from=0, to=1`. -/
+/-- Concrete Stage 19 bug input `-2^100` at `from=0, to=1`; previously bypassed the upper-only
+    `2^100` guard, now safely rejected as `(0, false)`. -/
 def rescaleNegBoundInput : I128 :=
   I128.ofInt (-(2 ^ 100))
 

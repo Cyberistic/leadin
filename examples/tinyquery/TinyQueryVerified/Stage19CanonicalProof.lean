@@ -34,14 +34,20 @@ private theorem i128_gt_iff (a b : I128) : (a > b) ↔ (b.toInt < a.toInt) := by
   rw [BitVec.slt_eq_decide]
   exact decide_eq_true_iff
 
+private theorem i128_lt_iff (a b : I128) : (a < b) ↔ (a.toInt < b.toInt) := by
+  change (a.toBitVec.slt b.toBitVec = true) ↔ a.toBitVec.toInt < b.toBitVec.toInt
+  rw [BitVec.slt_eq_decide]
+  exact decide_eq_true_iff
+
+private def decimalMaxPreInt : Int := 126765060022822940149670320537
+
 private theorem i128_shl_1_100 :
     i128Shl (1 : I128) (100 : I128) = .ok (I128.ofInt decimalLimitInt) := by
-  unfold i128Shl decimalLimitInt
-  have h100 : (100 : I128).toInt = 100 := by decide
-  rw [h100]
-  have hc : ((100 : Int) < 0 || (100 : Int) >= 128) = false := by decide
-  simp only [hc, Bool.false_eq_true, ↓reduceIte]
-  decide
+  unfold i128Shl decimalLimitInt; decide
+
+private theorem i128_div_lim_10 :
+    i128Div (I128.ofInt decimalLimitInt) (10 : I128) = .ok (I128.ofInt decimalMaxPreInt) := by
+  unfold i128Div decimalLimitInt decimalMaxPreInt; decide
 
 private theorem i64_sub_toInt (a b : I64)
     (hlo : i64MinInt ≤ a.toInt - b.toInt) (hhi : a.toInt - b.toInt ≤ i64MaxInt) :
@@ -51,89 +57,164 @@ private theorem i64_sub_toInt (a b : I64)
   unfold i64MaxInt at hhi
   exact Int.bmod_eq_of_le (by omega) (by omega)
 
--- ---- Core `rangeLoopNat` invariant for non-negative `decimal_rescale` ----
+private theorem u64_sub_i64_toNat (a b : I64) (hle : b.toInt ≤ a.toInt) :
+    ((i64ToU64 a) - (i64ToU64 b)).toNat = (a.toInt - b.toInt).toNat := by
+  have ha_lo : -(2 ^ 63 : Int) ≤ a.toInt := by
+    have := a.toBitVec.le_toInt; simpa using this
+  have ha_hi : a.toInt < 2 ^ 63 := by
+    have := a.toBitVec.toInt_lt; simpa using this
+  have hb_lo : -(2 ^ 63 : Int) ≤ b.toInt := by
+    have := b.toBitVec.le_toInt; simpa using this
+  have hb_hi : b.toInt < 2 ^ 63 := by
+    have := b.toBitVec.toInt_lt; simpa using this
+  have ha_mod : ((i64ToU64 a).toNat : Int) % (2 ^ 64 : Int) = a.toInt % (2 ^ 64 : Int) := by
+    change (a.toBitVec.toNat : Int) % (2 ^ 64 : Int) = a.toBitVec.toInt % (2 ^ 64 : Int)
+    rw [BitVec.toInt_eq_toNat_bmod]; exact Int.bmod_emod.symm
+  have hb_mod : ((i64ToU64 b).toNat : Int) % (2 ^ 64 : Int) = b.toInt % (2 ^ 64 : Int) := by
+    change (b.toBitVec.toNat : Int) % (2 ^ 64 : Int) = b.toBitVec.toInt % (2 ^ 64 : Int)
+    rw [BitVec.toInt_eq_toNat_bmod]; exact Int.bmod_emod.symm
+  have hsub_nat : (((i64ToU64 a) - (i64ToU64 b)).toNat : Int) =
+      (((i64ToU64 a).toNat : Int) - ((i64ToU64 b).toNat : Int)) % (2 ^ 64 : Int) := by
+    have hlt_a : (i64ToU64 a).toNat < 2 ^ 64 := (i64ToU64 a).toBitVec.isLt
+    have hlt_b : (i64ToU64 b).toNat < 2 ^ 64 := (i64ToU64 b).toBitVec.isLt
+    have hsub : ((i64ToU64 a) - (i64ToU64 b)).toNat = ((i64ToU64 a).toNat + (2 ^ 64 - (i64ToU64 b).toNat)) % 2 ^ 64 := by
+      have := UInt64.toNat_sub (i64ToU64 a) (i64ToU64 b)
+      omega
+    rw [hsub]
+    omega
+  have hdiff_mod : (((i64ToU64 a).toNat : Int) - ((i64ToU64 b).toNat : Int)) % (2 ^ 64 : Int) =
+      (a.toInt - b.toInt) % (2 ^ 64 : Int) := by
+    rw [Int.sub_emod, ha_mod, hb_mod, ← Int.sub_emod]
+  have hdiff_lt : a.toInt - b.toInt < 2 ^ 64 := by omega
+  have hdiff_nonneg : 0 ≤ a.toInt - b.toInt := by omega
+  have hmod_eq : (a.toInt - b.toInt) % (2 ^ 64 : Int) = a.toInt - b.toInt :=
+    Int.emod_eq_of_lt hdiff_nonneg hdiff_lt
+  omega
 
-private theorem decimal_rescale_loop_nonneg :
-    ∀ (rem : Nat) (curIdx : Int) (u : Int),
-      0 ≤ u →
-      u ≤ decimalLimitInt →
-      rangeLoopNat (ρ := I128 × OdinBool) curIdx rem (I128.ofInt u)
-        (fun (_ : I64) (__bst_3 : I128) => do
-          let mut out : I128 := __bst_3
-          let __asgn_4 : I128 := (10 : I128)
-          let __upd_5 : I128 := out * __asgn_4
-          out := __upd_5
-          if out > (← i128Shl (1 : I128) (100 : I128)) then do
-            return LoopStep.ret ((0 : I128), false)
-          return LoopStep.cont out)
-      = if u * (10 : Int) ^ rem ≤ decimalLimitInt then
-          .ok (.done (I128.ofInt (u * (10 : Int) ^ rem)))
+-- ---- Core `rangeLoopNat` invariant for signed `decimal_rescale` (all `u : I128`) ----
+
+private theorem decimal_rescale_loop_exact (diff : U64) :
+    ∀ (rem : Nat) (curIdx : Int) (u : I128),
+      (rem = 0 → -decimalLimitInt ≤ u.toInt ∧ u.toInt ≤ decimalLimitInt) →
+      rangeLoopNat (ρ := I128 × OdinBool) curIdx rem (diff, I128.ofInt decimalMaxPreInt, u)
+        (fun (_ : I64) (__bst_5 : (U64 × I128 × I128)) => do
+          let (__bst_5_diff, __bst_5_max_pre, __bst_5_out) := __bst_5
+          let mut diff : U64 := __bst_5_diff
+          let mut max_pre : I128 := __bst_5_max_pre
+          let mut out : I128 := __bst_5_out
+          if ((out > max_pre) || (out < (-(max_pre)))) then do
+            return LoopStep.ret (((0 : I128), false))
+          let __asgn_6 : I128 := (10 : I128)
+          let __upd_7 : I128 := (out * __asgn_6)
+          out := __upd_7
+          return LoopStep.cont (diff, max_pre, out))
+      = if -decimalLimitInt ≤ u.toInt * (10 : Int) ^ rem ∧ u.toInt * (10 : Int) ^ rem ≤ decimalLimitInt then
+          .ok (.done (diff, I128.ofInt decimalMaxPreInt, I128.ofInt (u.toInt * (10 : Int) ^ rem)))
         else
           .ok (.ret ((0 : I128), false)) := by
   intro rem
   induction rem with
   | zero =>
-    intro curIdx u _ hle
+    intro curIdx u h0
+    obtain ⟨hlo, hhi⟩ := h0 rfl
     unfold rangeLoopNat
-    have hmul : u * (10 : Int) ^ 0 = u := by simp
-    rw [hmul]
-    simp [hle]
+    have hu_eq : I128.ofInt u.toInt = u := by
+      apply i128_eq_of_toInt
+      exact i128_ofInt_toInt (by unfold decimalLimitInt at hlo; omega)
+        (by unfold decimalLimitInt at hhi; omega)
+    simp [hlo, hhi, hu_eq]
   | succ k ih =>
-    intro curIdx u hnonneg hle
-    have hmul10 : I128.ofInt u * (10 : I128) = I128.ofInt (u * 10) := by
-      have h10 : (10 : I128) = I128.ofInt 10 := rfl
-      rw [h10, i128_ofInt_mul]
-    have h10_range : -(2 ^ 127 : Int) ≤ u * 10 ∧ u * 10 < 2 ^ 127 := by
-      unfold decimalLimitInt at hle
-      omega
-    have htoInt10 : (I128.ofInt (u * 10)).toInt = u * 10 :=
-      i128_ofInt_toInt h10_range.1 h10_range.2
-    have hlim_toInt : (I128.ofInt decimalLimitInt).toInt = decimalLimitInt := by
-      apply i128_ofInt_toInt <;> (unfold decimalLimitInt; omega)
-    have hgt_iff : (I128.ofInt (u * 10) > I128.ofInt decimalLimitInt) ↔ (decimalLimitInt < u * 10) := by
-      rw [i128_gt_iff, htoInt10, hlim_toInt]
-    have hpow_assoc : u * (10 : Int) ^ (k + 1) = (u * 10) * (10 : Int) ^ k := by
+    intro curIdx u _
+    have hmp_toInt : (I128.ofInt decimalMaxPreInt).toInt = decimalMaxPreInt := by
+      apply i128_ofInt_toInt <;> (unfold decimalMaxPreInt; omega)
+    have hneg_mp_eq : -(I128.ofInt decimalMaxPreInt) = I128.ofInt (-decimalMaxPreInt) := by
+      unfold decimalMaxPreInt; decide
+    have hneg_mp_toInt : (-(I128.ofInt decimalMaxPreInt)).toInt = -decimalMaxPreInt := by
+      rw [hneg_mp_eq]; apply i128_ofInt_toInt <;> (unfold decimalMaxPreInt; omega)
+    have hgt_iff : (u > I128.ofInt decimalMaxPreInt) ↔ (decimalMaxPreInt < u.toInt) := by
+      rw [i128_gt_iff, hmp_toInt]
+    have hlt_iff : (u < -(I128.ofInt decimalMaxPreInt)) ↔ (u.toInt < -decimalMaxPreInt) := by
+      rw [i128_lt_iff, hneg_mp_toInt]
+    have hpow_assoc : u.toInt * (10 : Int) ^ (k + 1) = (u.toInt * 10) * (10 : Int) ^ k := by
       rw [Int.pow_succ, Int.mul_comm ((10 : Int) ^ k) 10, Int.mul_assoc]
-    by_cases hgt : decimalLimitInt < u * 10
-    · have hgt_dec : I128.ofInt (u * 10) > I128.ofInt decimalLimitInt := hgt_iff.mpr hgt
-      have hgt_pow : ¬ (u * (10 : Int) ^ (k + 1) ≤ decimalLimitInt) := by
+    have h10k_ge1 : (1 : Int) ≤ (10 : Int) ^ k := by
+      have : 1 ≤ 10 ^ k := Nat.one_le_pow k 10 (by omega)
+      exact_mod_cast this
+    by_cases hbad : decimalMaxPreInt < u.toInt ∨ u.toInt < -decimalMaxPreInt
+    · have hcond : (decide (u > I128.ofInt decimalMaxPreInt) || decide (u < -(I128.ofInt decimalMaxPreInt))) = true := by
+        rcases hbad with h1 | h2
+        · have : decide (u > I128.ofInt decimalMaxPreInt) = true := decide_eq_true (hgt_iff.mpr h1)
+          simp [this]
+        · have : decide (u < -(I128.ofInt decimalMaxPreInt)) = true := decide_eq_true (hlt_iff.mpr h2)
+          simp [this]
+      have hout : ¬ (-decimalLimitInt ≤ u.toInt * (10 : Int) ^ (k + 1) ∧
+                     u.toInt * (10 : Int) ^ (k + 1) ≤ decimalLimitInt) := by
         rw [hpow_assoc]
-        have hpos : (1 : Int) ≤ (10 : Int) ^ k := by
-          have : 1 ≤ 10 ^ k := Nat.one_le_pow k 10 (by omega)
-          exact_mod_cast this
-        have hu10_pos : 0 < u * 10 := by unfold decimalLimitInt at hgt; omega
-        have hmul_le : u * 10 ≤ (u * 10) * (10 : Int) ^ k := by
-          have := Int.mul_le_mul_of_nonneg_left hpos (by omega : 0 ≤ u * 10)
-          simpa using this
-        omega
-      simp only [hgt_pow, ↓reduceIte]
+        rcases hbad with h1 | h2
+        · have hu10 : decimalLimitInt < u.toInt * 10 := by
+            unfold decimalLimitInt decimalMaxPreInt at *; omega
+          have hmul_le : u.toInt * 10 ≤ (u.toInt * 10) * (10 : Int) ^ k := by
+            have := Int.mul_le_mul_of_nonneg_left h10k_ge1 (by unfold decimalLimitInt at hu10; omega : 0 ≤ u.toInt * 10)
+            simpa using this
+          omega
+        · have hu10 : u.toInt * 10 < -decimalLimitInt := by
+            unfold decimalLimitInt decimalMaxPreInt at *; omega
+          have hmul_le : (u.toInt * 10) * (10 : Int) ^ k ≤ u.toInt * 10 := by
+            have hneg : 0 ≤ -(u.toInt * 10) := by unfold decimalLimitInt at hu10; omega
+            have := Int.mul_le_mul_of_nonneg_left h10k_ge1 hneg
+            simp only [Int.mul_one, Int.neg_mul] at this
+            omega
+          omega
+      simp only [hout, ↓reduceIte]
       conv => lhs; unfold rangeLoopNat
-      simp only [hmul10, i128_shl_1_100, hgt_dec, Bind.bind, Pure.pure, ↓reduceIte]
-    · have hle10 : u * 10 ≤ decimalLimitInt := by omega
-      have hnot_gt : ¬ (I128.ofInt (u * 10) > I128.ofInt decimalLimitInt) := by
-        rw [hgt_iff]; omega
+      simp only [hcond, Bind.bind, Pure.pure, ↓reduceIte]
+    · have hbounds : -decimalMaxPreInt ≤ u.toInt ∧ u.toInt ≤ decimalMaxPreInt := by omega
+      have hcond_f : ((u > I128.ofInt decimalMaxPreInt) || (u < -(I128.ofInt decimalMaxPreInt))) = false := by
+        have h1 : ¬ (u > I128.ofInt decimalMaxPreInt) := by rw [hgt_iff]; omega
+        have h2 : ¬ (u < -(I128.ofInt decimalMaxPreInt)) := by rw [hlt_iff]; omega
+        simp [h1, h2]
+      have hu_eq : u = I128.ofInt u.toInt := by
+        apply i128_eq_of_toInt
+        exact (i128_ofInt_toInt (by unfold decimalMaxPreInt at hbounds; omega)
+          (by unfold decimalMaxPreInt at hbounds; omega)).symm
+      have hmul10 : u * (10 : I128) = I128.ofInt (u.toInt * 10) := by
+        have h10 : (10 : I128) = I128.ofInt 10 := rfl
+        conv => lhs; rw [hu_eq, h10]
+        exact i128_ofInt_mul u.toInt 10
+      have hu10_lim : -decimalLimitInt ≤ u.toInt * 10 ∧ u.toInt * 10 ≤ decimalLimitInt := by
+        unfold decimalLimitInt decimalMaxPreInt at *; omega
+      have hu10_toInt : (I128.ofInt (u.toInt * 10)).toInt = u.toInt * 10 :=
+        i128_ofInt_toInt (by unfold decimalLimitInt at hu10_lim; omega)
+          (by unfold decimalLimitInt at hu10_lim; omega)
       have hstep :
-          rangeLoopNat (ρ := I128 × OdinBool) curIdx (k + 1) (I128.ofInt u)
-            (fun (_ : I64) (__bst_3 : I128) => do
-              let mut out : I128 := __bst_3
-              let __asgn_4 : I128 := (10 : I128)
-              let __upd_5 : I128 := out * __asgn_4
-              out := __upd_5
-              if out > (← i128Shl (1 : I128) (100 : I128)) then do
-                return LoopStep.ret ((0 : I128), false)
-              return LoopStep.cont out)
-          = rangeLoopNat (ρ := I128 × OdinBool) (curIdx + 1) k (I128.ofInt (u * 10))
-            (fun (_ : I64) (__bst_3 : I128) => do
-              let mut out : I128 := __bst_3
-              let __asgn_4 : I128 := (10 : I128)
-              let __upd_5 : I128 := out * __asgn_4
-              out := __upd_5
-              if out > (← i128Shl (1 : I128) (100 : I128)) then do
-                return LoopStep.ret ((0 : I128), false)
-              return LoopStep.cont out) := by
+          rangeLoopNat (ρ := I128 × OdinBool) curIdx (k + 1) (diff, I128.ofInt decimalMaxPreInt, u)
+            (fun (_ : I64) (__bst_5 : (U64 × I128 × I128)) => do
+              let (__bst_5_diff, __bst_5_max_pre, __bst_5_out) := __bst_5
+              let mut diff : U64 := __bst_5_diff
+              let mut max_pre : I128 := __bst_5_max_pre
+              let mut out : I128 := __bst_5_out
+              if ((out > max_pre) || (out < (-(max_pre)))) then do
+                return LoopStep.ret (((0 : I128), false))
+              let __asgn_6 : I128 := (10 : I128)
+              let __upd_7 : I128 := (out * __asgn_6)
+              out := __upd_7
+              return LoopStep.cont (diff, max_pre, out))
+          = rangeLoopNat (ρ := I128 × OdinBool) (curIdx + 1) k (diff, I128.ofInt decimalMaxPreInt, I128.ofInt (u.toInt * 10))
+            (fun (_ : I64) (__bst_5 : (U64 × I128 × I128)) => do
+              let (__bst_5_diff, __bst_5_max_pre, __bst_5_out) := __bst_5
+              let mut diff : U64 := __bst_5_diff
+              let mut max_pre : I128 := __bst_5_max_pre
+              let mut out : I128 := __bst_5_out
+              if ((out > max_pre) || (out < (-(max_pre)))) then do
+                return LoopStep.ret (((0 : I128), false))
+              let __asgn_6 : I128 := (10 : I128)
+              let __upd_7 : I128 := (out * __asgn_6)
+              out := __upd_7
+              return LoopStep.cont (diff, max_pre, out)) := by
         conv => lhs; unfold rangeLoopNat
-        simp only [hmul10, i128_shl_1_100, hnot_gt, Bind.bind, Pure.pure, ↓reduceIte]
-      rw [hstep, ih (curIdx + 1) (u * 10) (by omega) hle10, hpow_assoc]
+        simp only [hcond_f, Bool.false_eq_true, ↓reduceIte, hmul10, Bind.bind, Pure.pure]
+      rw [hstep, ih (curIdx + 1) (I128.ofInt (u.toInt * 10)) (fun _ => by rw [hu10_toInt]; exact hu10_lim),
+          hu10_toInt, hpow_assoc]
 
 -- ---- `trim_decimal` helpers ----
 
@@ -437,79 +518,170 @@ theorem decimal_rescale_same_scale (u : I128) (s : I64) :
   unfold decimal_rescale
   have hnot : ¬ (s > s) := by
     change ¬ (s < s); rw [Int64.lt_iff_toInt_lt]; omega
-  have hsub : s - s = (0 : I64) := by
-    apply Int64.toInt_inj.mp
-    rw [Int64.toInt_sub]; simp
-  simp [hnot, hsub, rangeLoop, Bind.bind, Pure.pure]
+  simp [hnot, Pure.pure]
+
+/-- Universal exactness of patched `decimal_rescale` over ALL `u : I128`, `from_ : I64`, `to : I64`
+    (ZERO preconditions: exact signed scaling up to `±2^100`, zero `i128` overflow, zero `i64` scale-diff overflow). -/
+theorem decimal_rescale_exact (u : I128) (from_ to : I64) :
+    decimal_rescale u from_ to =
+      .ok (expectedDecimalRescale u.toInt from_.toInt to.toInt) := by
+  unfold decimal_rescale expectedDecimalRescale
+  by_cases hgt : from_.toInt > to.toInt
+  · have hc : from_ > to := Int64.lt_iff_toInt_lt.mpr hgt
+    simp [hc, hgt, Pure.pure]
+  · have hnotgt : ¬ (from_ > to) := by
+      change ¬ (to < from_); rw [Int64.lt_iff_toInt_lt]; omega
+    simp only [hnotgt, hgt, ↓reduceIte]
+    by_cases heq : from_.toInt = to.toInt
+    · have hfeq : (from_ == to) = true := beq_iff_eq.mpr (Int64.toInt_inj.mp heq)
+      have hu_eq : I128.ofInt u.toInt = u := by
+        apply i128_eq_of_toInt
+        have hlo : -(2 ^ 127 : Int) ≤ u.toInt := by
+          change -(2 ^ 127 : Int) ≤ u.toBitVec.toInt
+          have := u.toBitVec.le_toInt; simpa using this
+        have hhi : u.toInt < 2 ^ 127 := by
+          change u.toBitVec.toInt < 2 ^ 127
+          have := u.toBitVec.toInt_lt; simpa using this
+        exact i128_ofInt_toInt hlo hhi
+      simp [hfeq, heq, hu_eq, Pure.pure]
+    · have hfne : (from_ == to) = false := beq_false_of_ne (fun h => heq (congrArg Int64.toInt h))
+      have hfeq_int : (from_.toInt == to.toInt) = false := beq_false_of_ne heq
+      simp only [hfne, hfeq_int, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+      by_cases hu0 : u = (0 : I128)
+      · subst hu0
+        have hz : (0 : I128).toInt = 0 := rfl
+        have h0_eq : I128.ofInt 0 = (0 : I128) := rfl
+        have hlim : -decimalLimitInt ≤ (0 : Int) ∧ (0 : Int) ≤ decimalLimitInt := by
+          unfold decimalLimitInt; omega
+        simp [hz, h0_eq, hlim, Pure.pure]
+      · have hune : (u == (0 : I128)) = false := beq_false_of_ne hu0
+        have hu_int_ne : u.toInt ≠ 0 := fun h => hu0 (i128_eq_of_toInt h)
+        simp only [hune, Bool.false_eq_true, ↓reduceIte]
+        have hdiff_nat : ((i64ToU64 to) - (i64ToU64 from_)).toNat = (to.toInt - from_.toInt).toNat :=
+          u64_sub_i64_toNat to from_ (by omega)
+        let diff : U64 := (i64ToU64 to) - (i64ToU64 from_)
+        have hdiff_eq : diff = (i64ToU64 to) - (i64ToU64 from_) := rfl
+        change (if diff > (30 : U64) then pure ((0 : I128), false)
+          else do
+            let __do_lift ← i128Shl (1 : I128) (100 : I128)
+            let __do_lift ← i128Div __do_lift (10 : I128)
+            let __do_lift ← rangeLoop (0 : I64) (u64ToI64 diff) (diff, __do_lift, u) _
+            match __do_lift with
+            | LoopOut.ret __lret_8 => pure __lret_8
+            | LoopOut.done __ldone_9 => pure (__ldone_9.2.2, true)) = _
+        by_cases h30 : (to.toInt - from_.toInt).toNat > 30
+        · have hdiff_gt : diff > (30 : U64) := by
+            change (30 : U64) < diff
+            rw [UInt64.lt_iff_toNat_lt]
+            change 30 < diff.toNat
+            rw [hdiff_eq, hdiff_nat]; omega
+          have hpow31 : (10 : Int) ^ 31 ≤ (10 : Int) ^ (to.toInt - from_.toInt).toNat := by
+            have : 10 ^ 31 ≤ 10 ^ (to.toInt - from_.toInt).toNat :=
+              Nat.pow_le_pow_right (by omega) (by omega)
+            exact_mod_cast this
+          have hout : ¬ (-decimalLimitInt ≤ u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat ∧
+                         u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat ≤ decimalLimitInt) := by
+            have h31_gt : decimalLimitInt < (10 : Int) ^ 31 := by unfold decimalLimitInt; decide
+            by_cases hpos : 0 < u.toInt
+            · have : (10 : Int) ^ 31 ≤ u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat := by
+                have h1 := Int.mul_le_mul_of_nonneg_right (by omega : (1 : Int) ≤ u.toInt)
+                  (by omega : (0 : Int) ≤ (10 : Int) ^ (to.toInt - from_.toInt).toNat)
+                simp only [Int.one_mul] at h1
+                exact Int.le_trans hpow31 h1
+              omega
+            · have : u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat ≤ -((10 : Int) ^ 31) := by
+                have := Int.mul_le_mul_of_nonneg_right (by omega : u.toInt ≤ (-1 : Int))
+                  (by omega : (0 : Int) ≤ (10 : Int) ^ (to.toInt - from_.toInt).toNat)
+                simp only [Int.neg_mul, Int.one_mul] at this
+                omega
+              omega
+          simp only [hdiff_gt, hout, ↓reduceIte, Pure.pure]
+        · have hdiff_le : ¬ (diff > (30 : U64)) := by
+            change ¬ ((30 : U64) < diff)
+            rw [UInt64.lt_iff_toNat_lt]
+            change ¬ (30 < diff.toNat)
+            rw [hdiff_eq, hdiff_nat]; omega
+          simp only [hdiff_le, ↓reduceIte]
+          have hdiff_toNat : diff.toNat = (to.toInt - from_.toInt).toNat := by
+            rw [hdiff_eq]; exact hdiff_nat
+          have hu64_toInt : (u64ToI64 diff).toInt = (diff.toNat : Int) := by
+            have hbv : (u64ToI64 diff).toBitVec = diff.toBitVec := rfl
+            rw [Int64.toInt, hbv, BitVec.toInt]
+            have hlt : 2 * diff.toBitVec.toNat < 2 ^ 64 := by
+              change 2 * diff.toNat < 2 ^ 64; omega
+            rw [ite_eq_left hlt]; rfl
+          have hpos_diff : (0 : I64).toInt < (u64ToI64 diff).toInt := by
+            have h0 : (0 : I64).toInt = 0 := rfl
+            rw [h0, hu64_toInt]; omega
+          have hrem_eq : ((u64ToI64 diff).toInt - (0 : I64).toInt).toNat = (to.toInt - from_.toInt).toNat := by
+            have h0 : (0 : I64).toInt = 0 := rfl
+            rw [h0, hu64_toInt]; omega
+          have hloop := decimal_rescale_loop_exact diff (to.toInt - from_.toInt).toNat (0 : I64).toInt u
+            (fun h => absurd h (by omega))
+          rw [i128_shl_1_100]
+          simp only [Bind.bind]
+          rw [i128_div_lim_10]
+          simp only [rangeLoop, hpos_diff, ↓reduceIte, hrem_eq]
+          rw [hloop]
+          by_cases hlim : -decimalLimitInt ≤ u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat ∧
+                          u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat ≤ decimalLimitInt
+          · simp only [hlim.1, hlim.2, and_self, ↓reduceIte, Pure.pure]
+          · simp only [hlim, ↓reduceIte, Pure.pure]
 
 /-- Exact specification for `decimal_rescale` on all non-negative inputs `0 ≤ u ≤ 2^100`
-    (with non-wrapping scale difference `0 ≤ to - from ≤ i64MaxInt`): zero `i128` overflow
-    and exact power-of-10 scaling up to `2^100`. -/
+    (now a direct corollary of the universal signed theorem `decimal_rescale_exact`, with NO scale-diff bound!). -/
 theorem decimal_rescale_nonneg_exact (u : I128) (from_ to : I64)
     (hu0 : 0 ≤ u.toInt) (huLim : u.toInt ≤ decimalLimitInt)
-    (hle : from_.toInt ≤ to.toInt) (hdiff : to.toInt - from_.toInt ≤ i64MaxInt) :
+    (hle : from_.toInt ≤ to.toInt) :
     decimal_rescale u from_ to =
       .ok (expectedDecimalRescaleNonneg u.toInt (to.toInt - from_.toInt).toNat) := by
-  unfold decimal_rescale expectedDecimalRescaleNonneg
-  have hnotgt : ¬ (from_ > to) := by
-    change ¬ (to < from_); rw [Int64.lt_iff_toInt_lt]; omega
-  have hsub : (to - from_).toInt = to.toInt - from_.toInt :=
-    i64_sub_toInt to from_ (by unfold i64MinInt; omega) hdiff
-  have hu_eq : u = I128.ofInt u.toInt := by
-    apply i128_eq_of_toInt
-    exact (i128_ofInt_toInt (by unfold decimalLimitInt at huLim; omega)
-      (by unfold decimalLimitInt at huLim; omega)).symm
+  rw [decimal_rescale_exact]
+  unfold expectedDecimalRescale expectedDecimalRescaleNonneg
+  have hnotgt : ¬ (from_.toInt > to.toInt) := by omega
   simp only [hnotgt, ↓reduceIte]
-  unfold rangeLoop
-  have h0 : (0 : I64).toInt = 0 := rfl
-  rw [h0, hsub]
-  by_cases hpos : 0 < to.toInt - from_.toInt
-  · simp only [hpos, ↓reduceIte, Int.sub_zero]
-    conv => lhs; arg 1; arg 3; rw [hu_eq]
-    rw [decimal_rescale_loop_nonneg (to.toInt - from_.toInt).toNat 0 u.toInt hu0 huLim]
-    split <;> simp [Bind.bind, Pure.pure]
-  · have hzero : to.toInt - from_.toInt = 0 := by omega
-    have htoNat0 : (to.toInt - from_.toInt).toNat = 0 := by omega
-    simp only [hpos, ↓reduceIte, htoNat0, Int.pow_zero, Int.mul_one, huLim, Bind.bind, Pure.pure]
-    rw [← hu_eq]
+  by_cases heq : from_.toInt = to.toInt
+  · simp [heq, huLim]
+  · have hne : (from_.toInt == to.toInt) = false := beq_false_of_ne heq
+    have hpow_nonneg : 0 ≤ u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat :=
+      Int.mul_nonneg hu0 (Int.pow_nonneg (by omega))
+    have hlo : -decimalLimitInt ≤ u.toInt * (10 : Int) ^ (to.toInt - from_.toInt).toNat := by
+      unfold decimalLimitInt; omega
+    simp [hne, hlo]
 
-/-- REAL TINYQUERY BUG #1 (`canonical.odin:51`): `out > (i128(1) << 100)` only checks the
-    positive upper bound, so `decimal_rescale(-2^100, 0, 1)` returns `(-10 * 2^100, true)`
-    even though `|out| = 10 * 2^100 > 2^100` violates the decimal magnitude invariant. -/
-theorem decimal_rescale_negative_bound_bypass_bug :
-    decimal_rescale rescaleNegBoundInput 0 1 =
-      .ok (I128.ofInt (-(10 * decimalLimitInt)), true) ∧
-    (I128.ofInt (-(10 * decimalLimitInt))).toInt < -decimalLimitInt := by
-  refine ⟨?_, ?_⟩
-  · unfold decimal_rescale rescaleNegBoundInput decimalLimitInt
-    decide
-  · unfold decimalLimitInt
-    decide
+/-- Stage 19 BUG #1 FIXED (`canonical.odin:51`): `decimal_rescale(-2^100, 0, 1)` now enforces
+    the symmetric `±2^100` bound and cleanly returns `(0, false)` instead of `(-10 * 2^100, true)`. -/
+theorem decimal_rescale_negative_bound_bypass_fixed :
+    decimal_rescale rescaleNegBoundInput 0 1 = .ok ((0 : I128), false) := by
+  unfold decimal_rescale rescaleNegBoundInput
+  decide
 
-/-- REAL TINYQUERY BUG #2 (`canonical.odin:51`): on a negative significand within `decimal_of`'s
-    bound (`|u| < 2^100`) and valid scale delta `to - from = 9 ≤ 12`, missing the negative check
-    lets `out *= 10` wrap signed `i128`, flipping sign from negative to positive and silently
-    returning `(+768211456, true)` instead of `(0, false)`! -/
-theorem decimal_rescale_negative_signed_overflow_bug :
+/-- Stage 19 BUG #2 FIXED (`canonical.odin:51`): `decimal_rescale(-340282366920938463463374607431, 0, 9)`
+    now checks `±(2^100 / 10)` BEFORE multiplying by 10, eliminating `i128` wraparound and cleanly
+    returning `(0, false)` instead of `(+768211456, true)`. -/
+theorem decimal_rescale_negative_signed_overflow_fixed :
     -decimalLimitInt < rescaleBugInput.toInt ∧
     rescaleBugInput.toInt < 0 ∧
-    decimal_rescale rescaleBugInput 0 9 = .ok (I128.ofInt 768211456, true) ∧
-    (I128.ofInt 768211456).toInt = 768211456 := by
+    decimal_rescale rescaleBugInput 0 9 = .ok ((0 : I128), false) := by
   refine ⟨by unfold decimalLimitInt rescaleBugInput; decide,
           by unfold rescaleBugInput; decide,
-          ?_, by decide⟩
+          ?_⟩
   unfold decimal_rescale rescaleBugInput
   decide
 
-/-- REAL TINYQUERY BUG #3 (`canonical.odin:49`): when `from < 0 < to` and `to - from > i64MaxInt`,
-    `to - from` wraps negative in `i64`, so `for _ in 0 ..< (to - from)` executes 0 iterations
-    and silently returns `(u, true)` unscaled! -/
-theorem decimal_rescale_scale_diff_overflow_bug (u : I128) :
-    decimal_rescale u (Int64.ofInt (-(2 ^ 62))) (Int64.ofInt (2 ^ 62)) = .ok (u, true) := by
+/-- Stage 19 BUG #3 FIXED (`canonical.odin:49`): when `from = -2^62 < 0 < 2^62 = to`,
+    unsigned `u64(to) - u64(from) = 2^63 > 30` eliminates signed `i64` wraparound, so ANY
+    non-zero `u : I128` is now cleanly rejected with `(0, false)` (and `u = 0` returns `(0, true)`). -/
+theorem decimal_rescale_scale_diff_overflow_fixed (u : I128) :
+    decimal_rescale u (Int64.ofInt (-(2 ^ 62))) (Int64.ofInt (2 ^ 62)) =
+      if u = (0 : I128) then .ok ((0 : I128), true) else .ok ((0 : I128), false) := by
   unfold decimal_rescale
   have hnotgt : ¬ (Int64.ofInt (-(2 ^ 62)) > Int64.ofInt (2 ^ 62)) := by decide
-  have hlt0 : ¬ ((0 : I64).toInt < (Int64.ofInt (2 ^ 62) - Int64.ofInt (-(2 ^ 62))).toInt) := by decide
-  simp only [hnotgt, rangeLoop, hlt0, ↓reduceIte, Bind.bind, Pure.pure]
+  have hfne : (Int64.ofInt (-(2 ^ 62)) == Int64.ofInt (2 ^ 62)) = false := by decide
+  have hdiff30 : (i64ToU64 (Int64.ofInt (2 ^ 62)) - i64ToU64 (Int64.ofInt (-(2 ^ 62)))) > (30 : U64) := by decide
+  by_cases hu0 : u = (0 : I128)
+  · subst hu0; simp only [hnotgt, ↓reduceIte, beq_self_eq_true, Bool.true_or, Pure.pure]
+  · have hune : (u == (0 : I128)) = false := beq_false_of_ne hu0
+    simp only [hu0, hnotgt, hfne, hune, hdiff30, Bool.or_false, Bool.false_eq_true, ↓reduceIte, Pure.pure]
 
 /-- Exact specification for `canonical.odin:trim_decimal` (zero UB whenever `s.size < fuel` and `s.size ≤ i64MaxInt`). -/
 theorem trim_decimal_exact (fuel : Nat) (s : OdinString)
