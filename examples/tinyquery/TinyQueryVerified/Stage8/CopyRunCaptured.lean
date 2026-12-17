@@ -127,68 +127,68 @@ def copy_run (h : SepHeap) (dp : Ptr) (out : I64) (off : I64) (n : I64) (limit :
     let __init_36 : U64 := (packU64LE (← fixedGetI64 (seed) ((0 : I64))) (← fixedGetI64 (seed) ((1 : I64))) (← fixedGetI64 (seed) ((2 : I64))) (← fixedGetI64 (seed) ((3 : I64))) (← fixedGetI64 (seed) ((4 : I64))) (← fixedGetI64 (seed) ((5 : I64))) (← fixedGetI64 (seed) ((6 : I64))) (← fixedGetI64 (seed) ((7 : I64))))
     let mut w : U64 := __init_36
     let __init_37 : I64 := (0 : I64)
-    let mut k : I64 := __init_37
-    match ← stepLoopWindow (k) (n) (8 : I64) (8 : I64) (h, k, seed, src, w)
-      (fun (_step_idx : I64) (__bst_39 : (SepHeap × I64 × (Vector U8 8) × I64 × U64)) => do
-        let (__bst_39_h, __bst_39_k, __bst_39_seed, __bst_39_src, __bst_39_w) := __bst_39
-        let mut h : SepHeap := __bst_39_h
-        let mut k : I64 := __bst_39_k
-        let mut seed : (Vector U8 8) := __bst_39_seed
-        let mut src : I64 := __bst_39_src
-        let mut w : U64 := __bst_39_w
-        let __hupd_40 : SepHeap := (← store64 h ((← ptr_at (dp) ((out + k)))) (w))
-        h := __hupd_40
-        let __asgn_41 : I64 := (8 : I64)
-        let __upd_42 : I64 := (k + __asgn_41)
-        k := __upd_42
-        return LoopStep.cont (h, k, seed, src, w)
+    let mut __k_38 : I64 := __init_37
+    match ← stepLoopWindow (__k_38) (n) (8 : I64) (8 : I64) (h, __k_38, seed, src, w)
+      (fun (_step_idx : I64) (__bst_40 : (SepHeap × I64 × (Vector U8 8) × I64 × U64)) => do
+        let (__bst_40_h, __bst_40___k_38, __bst_40_seed, __bst_40_src, __bst_40_w) := __bst_40
+        let mut h : SepHeap := __bst_40_h
+        let mut __k_38 : I64 := __bst_40___k_38
+        let mut seed : (Vector U8 8) := __bst_40_seed
+        let mut src : I64 := __bst_40_src
+        let mut w : U64 := __bst_40_w
+        let __hupd_41 : SepHeap := (← store64 h ((← ptr_at (dp) ((out + __k_38)))) (w))
+        h := __hupd_41
+        let __asgn_42 : I64 := (8 : I64)
+        let __upd_43 : I64 := (__k_38 + __asgn_42)
+        __k_38 := __upd_43
+        return LoopStep.cont (h, __k_38, seed, src, w)
       ) with
-    | .ret __lret_43 => return __lret_43
-    | .done __ldone_44 => do
-      let (__ldone_44_h, __ldone_44_k, __ldone_44_seed, __ldone_44_src, __ldone_44_w) := __ldone_44
-      h := __ldone_44_h
-      k := __ldone_44_k
-      seed := __ldone_44_seed
-      src := __ldone_44_src
-      w := __ldone_44_w
-    match ← stepLoopLt (k) (n) ((1 : I64)) (h, k, seed, src, w)
-      (fun (_step_idx : I64) (__bst_46 : (SepHeap × I64 × (Vector U8 8) × I64 × U64)) => do
-        let (__bst_46_h, __bst_46_k, __bst_46_seed, __bst_46_src, __bst_46_w) := __bst_46
-        let mut h : SepHeap := __bst_46_h
-        let mut k : I64 := __bst_46_k
-        let mut seed : (Vector U8 8) := __bst_46_seed
-        let mut src : I64 := __bst_46_src
-        let mut w : U64 := __bst_46_w
-        let __hst_47 : SepHeap := (← writeByte h ((← ptr_at (dp) ((out + k)))) ((← fixedGetI64 (seed) ((← i64Rem (k) ((8 : I64)))))))
-        h := __hst_47
-        let __asgn_48 : I64 := (1 : I64)
-        let __upd_49 : I64 := (k + __asgn_48)
-        k := __upd_49
-        return LoopStep.cont (h, k, seed, src, w)
+    | .ret __lret_44 => return __lret_44
+    | .done __ldone_45 => do
+      let (__ldone_45_h, __ldone_45___k_38, __ldone_45_seed, __ldone_45_src, __ldone_45_w) := __ldone_45
+      h := __ldone_45_h
+      __k_38 := __ldone_45___k_38
+      seed := __ldone_45_seed
+      src := __ldone_45_src
+      w := __ldone_45_w
+    match ← stepLoopLt (__k_38) (n) ((1 : I64)) (h, __k_38, seed, src, w)
+      (fun (_step_idx : I64) (__bst_47 : (SepHeap × I64 × (Vector U8 8) × I64 × U64)) => do
+        let (__bst_47_h, __bst_47___k_38, __bst_47_seed, __bst_47_src, __bst_47_w) := __bst_47
+        let mut h : SepHeap := __bst_47_h
+        let mut __k_38 : I64 := __bst_47___k_38
+        let mut seed : (Vector U8 8) := __bst_47_seed
+        let mut src : I64 := __bst_47_src
+        let mut w : U64 := __bst_47_w
+        let __hst_48 : SepHeap := (← writeByte h ((← ptr_at (dp) ((out + __k_38)))) ((← fixedGetI64 (seed) ((← i64Rem (__k_38) ((8 : I64)))))))
+        h := __hst_48
+        let __asgn_49 : I64 := (1 : I64)
+        let __upd_50 : I64 := (__k_38 + __asgn_49)
+        __k_38 := __upd_50
+        return LoopStep.cont (h, __k_38, seed, src, w)
       ) with
-    | .ret __lret_50 => return __lret_50
-    | .done __ldone_51 => do
-      let (__ldone_51_h, __ldone_51_k, __ldone_51_seed, __ldone_51_src, __ldone_51_w) := __ldone_51
-      h := __ldone_51_h
-      k := __ldone_51_k
-      seed := __ldone_51_seed
-      src := __ldone_51_src
-      w := __ldone_51_w
+    | .ret __lret_51 => return __lret_51
+    | .done __ldone_52 => do
+      let (__ldone_52_h, __ldone_52___k_38, __ldone_52_seed, __ldone_52_src, __ldone_52_w) := __ldone_52
+      h := __ldone_52_h
+      __k_38 := __ldone_52___k_38
+      seed := __ldone_52_seed
+      src := __ldone_52_src
+      w := __ldone_52_w
     return h
   match ← rangeLoop ((0 : I64)) (n) (h, src)
-    (fun (k : I64) (__bst_53 : (SepHeap × I64)) => do
-      let (__bst_53_h, __bst_53_src) := __bst_53
-      let mut h : SepHeap := __bst_53_h
-      let mut src : I64 := __bst_53_src
-      let __hst_54 : SepHeap := (← writeByte h ((← ptr_at (dp) ((out + k)))) ((← readByte h ((← ptr_at (dp) ((src + k)))))))
-      h := __hst_54
+    (fun (k : I64) (__bst_54 : (SepHeap × I64)) => do
+      let (__bst_54_h, __bst_54_src) := __bst_54
+      let mut h : SepHeap := __bst_54_h
+      let mut src : I64 := __bst_54_src
+      let __hst_55 : SepHeap := (← writeByte h ((← ptr_at (dp) ((out + k)))) ((← readByte h ((← ptr_at (dp) ((src + k)))))))
+      h := __hst_55
       return LoopStep.cont (h, src)
     ) with
-  | .ret __lret_55 => return __lret_55
-  | .done __ldone_56 => do
-    let (__ldone_56_h, __ldone_56_src) := __ldone_56
-    h := __ldone_56_h
-    src := __ldone_56_src
+  | .ret __lret_56 => return __lret_56
+  | .done __ldone_57 => do
+    let (__ldone_57_h, __ldone_57_src) := __ldone_57
+    h := __ldone_57_h
+    src := __ldone_57_src
   return h
 
 end TinyQueryVerified.Stage8.CopyRunCaptured

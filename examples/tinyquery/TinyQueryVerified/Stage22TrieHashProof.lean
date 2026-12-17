@@ -380,23 +380,25 @@ theorem yk_hashn_last_elem_injective (ks : OdinSlice I64) (k1 k2 : I64)
   have h4 := congrArg u64ToI64 h3
   simpa [u64ToI64_i64ToU64] using h4
 
-/-! ### Part 5: `yk_key_eq_n` (`#no_bounds_check` safety + exactness + OOB witness) -/
+/-! ### Part 5: `yk_key_eq_n` (`#no_bounds_check` universal safety + exactness, patched in Stage 23) -/
 
-private theorem yk_key_eq_n_loop (ht_keys : OdinSlice I64) (baseI : I64) (tup : OdinSlice I64)
+private theorem yk_key_eq_n_loop (ht_keys : OdinSlice I64) (baseI sI : I64) (tup : OdinSlice I64)
     (cur : Nat) (rem : Nat)
     (hbase0 : 0 ≤ baseI.toInt)
     (hht_max : (ht_keys.size : Int) ≤ i64MaxInt)
     (htup_max : (tup.size : Int) ≤ i64MaxInt)
     (hht_bound : baseI.toInt.toNat + cur + rem ≤ ht_keys.size)
     (htup_bound : cur + rem ≤ tup.size) :
-    ∃ out : LoopOut I64 OdinBool,
-      rangeLoopNat (cur : Int) rem baseI
-        (fun (t : I64) (__bst_19 : I64) => do
-          let mut base : I64 := __bst_19
+    ∃ out : LoopOut (I64 × I64) OdinBool,
+      rangeLoopNat (cur : Int) rem (baseI, sI)
+        (fun (t : I64) (__bst_20 : I64 × I64) => do
+          let (__bst_20_base, __bst_20_s) := __bst_20
+          let mut base : I64 := __bst_20_base
+          let mut s : I64 := __bst_20_s
           if ((← sliceGet ht_keys (base + t)) != (← sliceGet tup t)) then do
             return LoopStep.ret false
-          return LoopStep.cont base) = .ok out ∧
-      ((out = .done baseI ∧
+          return LoopStep.cont (base, s)) = .ok out ∧
+      ((out = .done (baseI, sI) ∧
         ∀ i : Nat, cur ≤ i → i < cur + rem →
           ∀ (h1 : baseI.toInt.toNat + i < ht_keys.size) (h2 : i < tup.size),
             ht_keys[baseI.toInt.toNat + i]'h1 = tup[i]'h2) ∨
@@ -406,7 +408,7 @@ private theorem yk_key_eq_n_loop (ht_keys : OdinSlice I64) (baseI : I64) (tup : 
             ht_keys[baseI.toInt.toNat + i]'h1 = tup[i]'h2)) := by
   induction rem generalizing cur with
   | zero =>
-    refine ⟨.done baseI, rfl, Or.inl ⟨rfl, fun i h1 h2 => by omega⟩⟩
+    refine ⟨.done (baseI, sI), rfl, Or.inl ⟨rfl, fun i h1 h2 => by omega⟩⟩
   | succ k ih =>
     unfold rangeLoopNat
     have hcur_toInt : (Int64.ofInt (cur : Int)).toInt = (cur : Int) :=
@@ -458,77 +460,187 @@ private theorem yk_key_eq_n_loop (ht_keys : OdinSlice I64) (baseI : I64) (tup : 
       refine ⟨.ret false, rfl, Or.inr ⟨rfl, fun hAll =>
         heq (hAll cur (Nat.le_refl _) (by omega) (by omega) (by omega))⟩⟩
 
+private theorem sliceLen_ok_trie {α : Type} (a : Array α) (hmax : (a.size : Int) ≤ i64MaxInt) :
+    sliceLen a = .ok (Int64.ofInt (a.size : Int)) := by
+  unfold sliceLen
+  have hgt : ¬ ((a.size : Int) > i64MaxInt) := by omega
+  simp only [hgt, ↓reduceIte]
+
+private theorem i64Div_pos_ok (a b : I64) (_ha : 0 ≤ a.toInt) (hb : 0 < b.toInt) :
+    i64Div a b = .ok (Int64.ofInt (a.toInt.tdiv b.toInt)) := by
+  unfold i64Div
+  have hb0 : (b == (0 : I64)) = false := by
+    apply beq_false_of_ne
+    intro h; subst h; exact absurd hb (by decide)
+  have hbm1 : (b.toInt == -1) = false := by
+    apply beq_false_of_ne; omega
+  simp only [hb0, hbm1, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+
+private theorem i64_sub_nat_toInt (a b : I64) (ha0 : 0 ≤ a.toInt) (hb0 : 0 ≤ b.toInt)
+    (hle : b.toInt ≤ a.toInt) :
+    (a - b).toInt = a.toInt - b.toInt := by
+  rw [Int64.toInt_sub]
+  have ha_hi := (i64_toInt_bounds a).2
+  unfold i64MaxInt at ha_hi
+  rw [Int.bmod_eq_of_le (by omega) (by omega)]
+
+/-- Universal UB-freedom and exact specification of patched `#no_bounds_check` `yk_key_eq_n`:
+    for EVERY `ht_keys`, `slot : U64`, `nk : I64`, `tup`, `yk_key_eq_n` NEVER hits OOB or
+    signed overflow; returns `false` on invalid `nk ≤ 0`, negative `int(slot)`, or OOB bounds,
+    and matches `ykKeyEqProp` exactly whenever in-bounds. -/
 theorem yk_key_eq_n_safe_and_exact (ht_keys : OdinSlice I64) (slot : U64) (nk : I64)
     (tup : OdinSlice I64)
-    (hnk0 : 0 ≤ nk.toInt)
-    (hslot : (slot.toNat : Int) ≤ i64MaxInt)
     (hht_max : (ht_keys.size : Int) ≤ i64MaxInt)
-    (htup_max : (tup.size : Int) ≤ i64MaxInt)
-    (hht_bound : slot.toNat * nk.toInt.toNat + nk.toInt.toNat ≤ ht_keys.size)
-    (htup_bound : nk.toInt.toNat ≤ tup.size) :
+    (htup_max : (tup.size : Int) ≤ i64MaxInt) :
     ∃ res : OdinBool,
       yk_key_eq_n ht_keys slot nk tup = .ok res ∧
-      (res = true ↔ ykKeyEqProp ht_keys (slot.toNat * nk.toInt.toNat) nk.toInt.toNat tup) := by
+      (res = true ↔
+        0 < nk.toInt ∧
+        0 ≤ (u64ToI64 slot).toInt ∧
+        (u64ToI64 slot).toInt.toNat * nk.toInt.toNat + nk.toInt.toNat ≤ ht_keys.size ∧
+        nk.toInt.toNat ≤ tup.size ∧
+        ykKeyEqProp ht_keys ((u64ToI64 slot).toInt.toNat * nk.toInt.toNat) nk.toInt.toNat tup) := by
   unfold yk_key_eq_n
-  have hslot_i64 : (u64ToI64 slot).toInt = (slot.toNat : Int) := by
-    have hlt : slot.toNat < 2 ^ 63 := by unfold i64MaxInt at hslot; omega
-    change slot.toBitVec.toInt = (slot.toBitVec.toNat : Int)
-    rw [BitVec.toInt_eq_toNat_cond]
-    have hlt' : 2 * slot.toBitVec.toNat < 2 ^ 64 := by
-      change 2 * slot.toNat < 2 ^ 64; omega
-    have hge : ¬ (2 ^ 64 ≤ 2 * slot.toBitVec.toNat) := by omega
-    simp only [hlt', ↓reduceIte]
-  have hprod_nat_int : (slot.toNat : Int) * nk.toInt = ((slot.toNat * nk.toInt.toNat : Nat) : Int) := by
-    have hnk_eq : nk.toInt = (nk.toInt.toNat : Int) := by omega
-    rw [hnk_eq]
-    rfl
-  have hprod_bound : (slot.toNat : Int) * nk.toInt ≤ i64MaxInt := by
-    rw [hprod_nat_int]; omega
-  have hbase_toInt : ((u64ToI64 slot) * nk).toInt = ((slot.toNat * nk.toInt.toNat : Nat) : Int) := by
-    rw [Int64.toInt_mul, hslot_i64, hprod_nat_int]
-    unfold i64MaxInt at hprod_bound
-    rw [Int.bmod_eq_of_le] <;> omega
-  have hbase_toNat : ((u64ToI64 slot) * nk).toInt.toNat = slot.toNat * nk.toInt.toNat := by
-    rw [hbase_toInt]; omega
-  unfold rangeLoop
-  by_cases hpos : (0 : I64).toInt < nk.toInt
-  · simp only [hpos, ↓reduceIte]
-    have hrem : (nk.toInt - (0 : I64).toInt).toNat = nk.toInt.toNat := by simp
-    have hzero : (0 : I64).toInt = ((0 : Nat) : Int) := rfl
-    rcases yk_key_eq_n_loop ht_keys ((u64ToI64 slot) * nk) tup 0 nk.toInt.toNat
-      (by rw [hbase_toInt]; omega) hht_max htup_max
-      (by rw [hbase_toNat]; omega) (by omega) with ⟨out, hout, hspec⟩
-    change ∃ res, (do
-      let __do_lift ← rangeLoopNat ((0 : I64).toInt) (nk.toInt - (0 : I64).toInt).toNat
-        ((u64ToI64 slot) * nk) _
-      match __do_lift with
-      | .ret r => pure r
-      | .done _ => pure true) = Result.ok res ∧ _
-    rw [hrem, hzero, hout]
-    simp only [bind, pure]
-    rcases hspec with ⟨rfl, hall⟩ | ⟨rfl, hnot⟩
-    · refine ⟨true, rfl, ⟨fun _ => ?_, fun _ => rfl⟩⟩
-      intro i hi h1 h2
-      have htmp := hall i (Nat.zero_le _) (by omega) (by rw [hbase_toNat]; exact h1) h2
-      simp only [hbase_toNat] at htmp
-      exact htmp
-    · refine ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun hprop => False.elim (hnot ?_)⟩⟩
-      intro i _ hi h1 h2
-      have htmp := hprop i (by omega) (by rw [← hbase_toNat]; exact h1) h2
-      simp only [← hbase_toNat] at htmp
-      exact htmp
-  · simp only [hpos, ↓reduceIte]
-    have hnkz : nk.toInt.toNat = 0 := by
-      have : (0 : I64).toInt = 0 := rfl
+  have h0i : (0 : I64).toInt = 0 := rfl
+  by_cases hnk_le : nk ≤ (0 : I64)
+  · have hnk_le_int : nk.toInt ≤ 0 := by
+      have := Int64.le_iff_toInt_le.mp hnk_le; omega
+    simp only [hnk_le, ↓reduceIte, bind, pure]
+    exact ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun h => by omega⟩⟩
+  · have hnk_pos : 0 < nk.toInt := by
+      have : ¬ (nk.toInt ≤ 0) := fun h => hnk_le (Int64.le_iff_toInt_le.mpr h)
       omega
-    refine ⟨true, rfl, ⟨fun _ i hi => by omega, fun _ => rfl⟩⟩
+    simp only [hnk_le, ↓reduceIte, sliceLen_ok_trie tup htup_max, sliceLen_ok_trie ht_keys hht_max,
+      bind, pure]
+    have htup_len_i : (Int64.ofInt (tup.size : Int)).toInt = (tup.size : Int) :=
+      i64_toInt_ofInt_eq (by unfold i64MinInt; omega) htup_max
+    have hht_len_i : (Int64.ofInt (ht_keys.size : Int)).toInt = (ht_keys.size : Int) :=
+      i64_toInt_ofInt_eq (by unfold i64MinInt; omega) hht_max
+    by_cases hgt_tup : nk > Int64.ofInt (tup.size : Int)
+    · have hgt_tup_int : (tup.size : Int) < nk.toInt := by
+        have := Int64.lt_iff_toInt_lt.mp hgt_tup; omega
+      simp only [hgt_tup, ↓reduceIte]
+      exact ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun h => by omega⟩⟩
+    · have hle_tup : nk.toInt ≤ (tup.size : Int) := by
+        have : ¬ ((tup.size : Int) < nk.toInt) := fun h =>
+          hgt_tup (Int64.lt_iff_toInt_lt.mpr (by rw [htup_len_i]; exact h))
+        omega
+      simp only [hgt_tup, ↓reduceIte]
+      by_cases hlt_ht : Int64.ofInt (ht_keys.size : Int) < nk
+      · have hlt_ht_int : (ht_keys.size : Int) < nk.toInt := by
+          have := Int64.lt_iff_toInt_lt.mp hlt_ht; omega
+        simp only [hlt_ht, ↓reduceIte]
+        exact ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun h => by omega⟩⟩
+      · have hge_ht : nk.toInt ≤ (ht_keys.size : Int) := by
+          have : ¬ ((ht_keys.size : Int) < nk.toInt) := fun h =>
+            hlt_ht (Int64.lt_iff_toInt_lt.mpr (by rw [hht_len_i]; exact h))
+          omega
+        simp only [hlt_ht, ↓reduceIte, decide_false, Bool.false_eq_true]
+        generalize u64ToI64 slot = sI
+        by_cases hs_neg : sI < (0 : I64)
+        · have hs_neg_int : sI.toInt < 0 := by
+            have := Int64.lt_iff_toInt_lt.mp hs_neg; omega
+          simp only [hs_neg, ↓reduceIte]
+          exact ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun h => by omega⟩⟩
+        · have hs_nn : 0 ≤ sI.toInt := by
+            have : ¬ (sI.toInt < 0) := fun h => hs_neg (Int64.lt_iff_toInt_lt.mpr h)
+            omega
+          simp only [hs_neg, ↓reduceIte]
+          have hsub_toInt : (Int64.ofInt (ht_keys.size : Int) - nk).toInt = (ht_keys.size : Int) - nk.toInt := by
+            rw [i64_sub_nat_toInt _ _ (by rw [hht_len_i]; omega) (by omega) (by rw [hht_len_i]; omega), hht_len_i]
+          have hdiv := i64Div_pos_ok (Int64.ofInt (ht_keys.size : Int) - nk) nk
+            (by rw [hsub_toInt]; omega) hnk_pos
+          rw [hdiv]
+          simp only [bind, pure]
+          have hq_nat : ((Int64.ofInt (ht_keys.size : Int) - nk).toInt.tdiv nk.toInt) =
+              (((ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat : Nat) : Int) := by
+            rw [hsub_toInt]
+            have h1 : (ht_keys.size : Int) - nk.toInt = ((ht_keys.size - nk.toInt.toNat : Nat) : Int) := by omega
+            have h2 : nk.toInt = (nk.toInt.toNat : Int) := by omega
+            rw [h1, h2, Int.tdiv_eq_ediv_of_nonneg (Int.natCast_nonneg _)]
+            exact (Int.natCast_ediv _ _).symm
+          have hq_le : ((ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat : Nat) ≤ ht_keys.size :=
+            Nat.le_trans (Nat.div_le_self _ _) (Nat.sub_le _ _)
+          have hq_toInt : (Int64.ofInt ((Int64.ofInt (ht_keys.size : Int) - nk).toInt.tdiv nk.toInt)).toInt =
+              (((ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat : Nat) : Int) := by
+            rw [hq_nat]
+            exact i64_toInt_ofInt_eq
+              (by unfold i64MinInt; exact Int.le_trans (by decide) (Int.natCast_nonneg _))
+              (by have : (((ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat : Nat) : Int) ≤ (ht_keys.size : Int) := Int.ofNat_le.mpr hq_le; omega)
+          by_cases hs_gt : sI > Int64.ofInt ((Int64.ofInt (ht_keys.size : Int) - nk).toInt.tdiv nk.toInt)
+          · have hs_gt_nat : (ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat < sI.toInt.toNat := by
+              have hlt := Int64.lt_iff_toInt_lt.mp hs_gt
+              rw [hq_toInt] at hlt
+              omega
+            simp only [hs_gt, ↓reduceIte]
+            refine ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun h => ?_⟩⟩
+            have hmul_le : sI.toInt.toNat * nk.toInt.toNat ≤ ht_keys.size - nk.toInt.toNat := by omega
+            have hdiv_le : sI.toInt.toNat ≤ (ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat :=
+              (Nat.le_div_iff_mul_le (by omega)).mpr hmul_le
+            omega
+          · have hs_le_nat : sI.toInt.toNat ≤ (ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat := by
+              have : ¬ ((((ht_keys.size - nk.toInt.toNat) / nk.toInt.toNat : Nat) : Int) < sI.toInt) := fun h =>
+                hs_gt (Int64.lt_iff_toInt_lt.mpr (by rw [hq_toInt]; exact h))
+              omega
+            have hmul_le : sI.toInt.toNat * nk.toInt.toNat ≤ ht_keys.size - nk.toInt.toNat :=
+              (Nat.le_div_iff_mul_le (by omega)).mp hs_le_nat
+            have hht_bound : sI.toInt.toNat * nk.toInt.toNat + nk.toInt.toNat ≤ ht_keys.size :=
+              Nat.add_le_of_le_sub (by omega) hmul_le
+            have hbase_toInt : (sI * nk).toInt = ((sI.toInt.toNat * nk.toInt.toNat : Nat) : Int) := by
+              rw [Int64.toInt_mul]
+              have hs_eq : sI.toInt = (sI.toInt.toNat : Int) := by omega
+              have hnk_eq : nk.toInt = (nk.toInt.toNat : Int) := by omega
+              rw [hs_eq, hnk_eq]
+              have hmul_cast : (sI.toInt.toNat : Int) * (nk.toInt.toNat : Int) = ((sI.toInt.toNat * nk.toInt.toNat : Nat) : Int) := rfl
+              rw [hmul_cast]
+              have hprod_le : ((sI.toInt.toNat * nk.toInt.toNat : Nat) : Int) ≤ i64MaxInt := by omega
+              unfold i64MaxInt at hprod_le
+              rw [Int.bmod_eq_of_le (by omega) (by omega)]
+              simp only [Int.toNat_natCast]
+            have hbase_toNat : (sI * nk).toInt.toNat = sI.toInt.toNat * nk.toInt.toNat := by
+              rw [hbase_toInt]; omega
+            simp only [hs_gt, decide_false, Bool.false_eq_true, ↓reduceIte, bind, pure]
+            unfold rangeLoop
+            have hpos : (0 : I64).toInt < nk.toInt := by omega
+            simp only [hpos, ↓reduceIte]
+            have hrem : (nk.toInt - (0 : I64).toInt).toNat = nk.toInt.toNat := by simp
+            have hzero : (0 : I64).toInt = ((0 : Nat) : Int) := rfl
+            rcases yk_key_eq_n_loop ht_keys (sI * nk) sI tup 0 nk.toInt.toNat
+              (by rw [hbase_toInt]; omega) hht_max htup_max
+              (by rw [hbase_toNat]; omega) (by omega) with ⟨out, hout, hspec⟩
+            simp only [bind, pure] at hout
+            rw [hrem, hzero, hout]
+            simp only [bind, pure]
+            rcases hspec with ⟨rfl, hall⟩ | ⟨rfl, hnot⟩
+            · refine ⟨true, rfl, ⟨fun _ => ⟨hnk_pos, hs_nn, hht_bound, by omega, ?_⟩, fun _ => rfl⟩⟩
+              intro i hi h1 h2
+              have htmp := hall i (Nat.zero_le _) (by omega) (by rw [hbase_toNat]; exact h1) h2
+              simp only [hbase_toNat] at htmp
+              exact htmp
+            · refine ⟨false, rfl, ⟨fun h => Bool.noConfusion h, fun hprop => False.elim (hnot ?_)⟩⟩
+              intro i _ hi h1 h2
+              have htmp := hprop.2.2.2.2 i (by omega) (by rw [← hbase_toNat]; exact h1) h2
+              simp only [← hbase_toNat] at htmp
+              exact htmp
 
-/-- Machine-checked OOB bug witness for `#no_bounds_check` `yk_key_eq_n`:
-    if `slot` is out of range (or wraps negative via `int(slot)`), `ht_keys[base + t]` hits UB. -/
-theorem yk_key_eq_n_oob_negative_slot_bug :
-    yk_key_eq_n #[10, 20] (0xffffffffffffffff : U64) 1 #[10] =
-      .ub "slice index negative" := by
-  decide
+/-- Machine-checked Stage 23 fix theorem for `#no_bounds_check` `yk_key_eq_n`:
+    the former negative-slot OOB witness (`slot = 0xffffffffffffffff`), as well as every
+    negative `int(slot)` or non-positive `nk`, now returns `.ok false` cleanly with zero UB. -/
+theorem yk_key_eq_n_negative_slot_fixed :
+    yk_key_eq_n #[10, 20] (0xffffffffffffffff : U64) 1 #[10] = .ok false ∧
+    (∀ (ht_keys tup : OdinSlice I64) (slot : U64) (nk : I64),
+      (ht_keys.size : Int) ≤ i64MaxInt →
+      (tup.size : Int) ≤ i64MaxInt →
+      ((u64ToI64 slot).toInt < 0 ∨ nk.toInt ≤ 0) →
+      yk_key_eq_n ht_keys slot nk tup = .ok false) := by
+  refine ⟨by decide, ?_⟩
+  intro ht_keys tup slot nk hht htup hbad
+  rcases yk_key_eq_n_safe_and_exact ht_keys slot nk tup hht htup with ⟨res, hok, hiff⟩
+  cases res with
+  | false => exact hok
+  | true =>
+    have h := hiff.mp rfl
+    rcases hbad with hs | hnk <;> omega
 
 /-! ### Part 6: `pow2_cap` power-of-two exactness, bounds, monotonicity, and 3 real bugs -/
 
@@ -716,119 +828,144 @@ private theorem pow2CapNatAux_mono (rem k t1 t2 : Nat) (h12 : t1 ≤ t2) :
         omega
       · simp [h2]
 
-theorem pow2_cap_exact_safe (fuel : Nat) (n : I64)
-    (hsafe : Pow2CapSafe n) (hfuel : fuel ≥ 60) :
+private theorem i64_shl_1_61 : i64Shl (1 : I64) (61 : I64) = .ok (Int64.ofInt (2 ^ 61 : Int)) := by
+  decide
+
+private theorem i64_shl_1_62 : i64Shl (1 : I64) (62 : I64) = .ok (Int64.ofInt (2 ^ 62 : Int)) := by
+  decide
+
+/-- Universal exactness of patched `pow2_cap` across the ENTIRE signed `I64` domain (no overflow precondition). -/
+theorem pow2_cap_exact_all (fuel : Nat) (n : I64) (hfuel : fuel ≥ 60) :
     pow2_cap fuel n = .ok (Int64.ofInt (pow2CapSpec n.toInt)) := by
   unfold pow2_cap
-  rcases hsafe with ⟨hlo, hhi⟩
-  have h2n_toInt : (n * (2 : I64)).toInt = 2 * n.toInt := by
-    rw [Int64.toInt_mul]
-    have h2 : (2 : I64).toInt = 2 := rfl
-    rw [h2, Int.bmod_eq_of_le] <;> omega
-  by_cases hle4 : n.toInt ≤ 4
-  · cases fuel with
-    | zero => omega
-    | succ fuel' =>
-      unfold whileLoop
-      have hlt : ¬ ((8 : I64) < n * (2 : I64)) := by
-        intro h
-        have h' := Int64.lt_iff_toInt_lt.mp h
-        have h8i : (8 : I64).toInt = 8 := rfl
+  have h4i : (4 : I64).toInt = 4 := rfl
+  by_cases hle4 : n ≤ (4 : I64)
+  · have hle4_int : n.toInt ≤ 4 := by have := Int64.le_iff_toInt_le.mp hle4; omega
+    simp only [hle4, ↓reduceIte, pow2CapSpec, hle4_int]
+    rfl
+  · have hgt4 : 4 < n.toInt := by
+      have : ¬ (n.toInt ≤ 4) := fun h => hle4 (Int64.le_iff_toInt_le.mpr h)
+      omega
+    have hnot_le4 : ¬ (n.toInt ≤ 4) := by omega
+    simp only [hle4, ↓reduceIte, i64_shl_1_61, bind, pure]
+    have h61i : (Int64.ofInt (2 ^ 61 : Int)).toInt = (2 ^ 61 : Int) :=
+      i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
+    by_cases hge61 : n ≥ Int64.ofInt (2 ^ 61 : Int)
+    · have hge61_int : (2 ^ 61 : Int) ≤ n.toInt := by
+        have := Int64.le_iff_toInt_le.mp hge61; rw [h61i] at this; exact this
+      simp only [hge61, ↓reduceIte, i64_shl_1_62, pow2CapSpec, hnot_le4, hge61_int]
+      rfl
+    · have hlt61 : n.toInt < (2 ^ 61 : Int) := by
+        have : ¬ ((2 ^ 61 : Int) ≤ n.toInt) := fun h =>
+          hge61 (Int64.le_iff_toInt_le.mpr (by rw [h61i]; exact h))
         omega
-      simp [hlt, pow2CapSpec, hle4, bind, pure]
-  · have hloop := pow2_cap_loop_safe fuel 3 (n * (2 : I64)) (by omega) (by omega)
-      (by rw [h2n_toInt]; omega) (by omega)
-    change (do
-      let __do_lift ← whileLoop (ρ := I64) fuel _ _ (Int64.ofInt ((2 ^ 3 : Nat) : Int))
-      match __do_lift with
-      | .ret v => pure v
-      | .done v => pure v) = _
-    rw [hloop]
-    simp only [bind, pure]
-    congr 2
-    unfold pow2CapSpec
-    simp only [hle4, ↓reduceIte]
-    have htn : (n * (2 : I64)).toInt.toNat = 2 * n.toInt.toNat := by
-      rw [h2n_toInt]; omega
-    rw [htn]
-    have h60 : pow2CapNatAux 60 8 (2 * n.toInt.toNat) =
-        pow2CapNatAux 59 8 (2 * n.toInt.toNat) :=
-      pow2CapNatAux_step_eq 59 3 (2 * n.toInt.toNat) (by omega)
-    rw [h60]
+      have hnot_ge61 : ¬ ((2 ^ 61 : Int) ≤ n.toInt) := by omega
+      simp only [hge61, ↓reduceIte]
+      have h2n_toInt : (n * (2 : I64)).toInt = 2 * n.toInt := by
+        rw [Int64.toInt_mul]
+        have h2 : (2 : I64).toInt = 2 := rfl
+        rw [h2, Int.bmod_eq_of_le] <;> omega
+      have hloop := pow2_cap_loop_safe fuel 3 (n * (2 : I64)) (by omega) (by omega)
+        (by rw [h2n_toInt]; omega) (by omega)
+      simp only [bind, pure] at hloop
+      change (do
+        let __do_lift ← whileLoop (ρ := I64) fuel _ _ (Int64.ofInt ((2 ^ 3 : Nat) : Int))
+        match __do_lift with
+        | .ret v => pure v
+        | .done v => pure v) = _
+      rw [hloop]
+      simp only [bind, pure]
+      congr 2
+      unfold pow2CapSpec
+      simp only [hnot_le4, hnot_ge61, ↓reduceIte]
+      have htn : (n * (2 : I64)).toInt.toNat = 2 * n.toInt.toNat := by
+        rw [h2n_toInt]; omega
+      rw [htn]
+      have h60 : pow2CapNatAux 60 8 (2 * n.toInt.toNat) =
+          pow2CapNatAux 59 8 (2 * n.toInt.toNat) :=
+        pow2CapNatAux_step_eq 59 3 (2 * n.toInt.toNat) (by omega)
+      rw [h60]
 
-private theorem pow2CapSpec_le_pow62 {n : I64} (hsafe : Pow2CapSafe n) :
+private theorem pow2CapSpec_le_pow62 (n : I64) :
     pow2CapSpec n.toInt ≤ 2 ^ 62 := by
-  rcases hsafe with ⟨_, hhi⟩
   unfold pow2CapSpec
   split
   · omega
-  · rw [pow2CapNatAux_step_eq 59 3 (2 * n.toInt.toNat) (by omega)]
-    exact (pow2CapNatAux_props 59 3 (2 * n.toInt.toNat) (Nat.le_refl 3) (by omega)).2.2.1
+  · split
+    · exact Nat.le_refl _
+    · rw [pow2CapNatAux_step_eq 59 3 (2 * n.toInt.toNat) (by omega)]
+      exact (pow2CapNatAux_props 59 3 (2 * n.toInt.toNat) (Nat.le_refl 3) (by omega)).2.2.1
 
-theorem pow2_cap_properties_safe (fuel : Nat) (n : I64)
-    (hsafe : Pow2CapSafe n) (hfuel : fuel ≥ 60) :
+/-- Universal structural invariants of patched `pow2_cap` for ALL `n : I64`:
+    always terminates cleanly with an exact power of two `cap ∈ [8, 2^62]`, satisfies
+    `2 * n ≤ cap` whenever `n ≤ 2^61` (and saturates to `2^62` for `n ≥ 2^61`), and is minimal. -/
+theorem pow2_cap_properties_all (fuel : Nat) (n : I64) (hfuel : fuel ≥ 60) :
     ∃ cap : I64,
       pow2_cap fuel n = .ok cap ∧
       IsPow2AtLeast8 cap.toInt.toNat ∧
       8 ≤ cap.toInt ∧
       cap.toInt ≤ 2 ^ 62 ∧
-      2 * n.toInt ≤ cap.toInt ∧
-      (8 < cap.toInt → cap.toInt / 2 < 2 * n.toInt) := by
-  refine ⟨Int64.ofInt (pow2CapSpec n.toInt), pow2_cap_exact_safe fuel n hsafe hfuel, ?_⟩
-  rcases hsafe with ⟨hlo, hhi⟩
+      (n.toInt ≤ 2 ^ 61 → 2 * n.toInt ≤ cap.toInt) ∧
+      (2 ^ 61 ≤ n.toInt → cap.toInt = 2 ^ 62) ∧
+      (8 < cap.toInt → n.toInt ≤ 2 ^ 61 → cap.toInt / 2 < 2 * n.toInt) := by
+  refine ⟨Int64.ofInt (pow2CapSpec n.toInt), pow2_cap_exact_all fuel n hfuel, ?_⟩
   unfold pow2CapSpec
   by_cases hle4 : n.toInt ≤ 4
   · simp only [hle4, ↓reduceIte]
     have h8 : (Int64.ofInt (8 : Nat)).toInt = 8 := rfl
     rw [h8]
-    refine ⟨⟨3, Nat.le_refl 3, rfl⟩, by omega, by omega, by omega, fun h => by omega⟩
+    refine ⟨⟨3, Nat.le_refl 3, rfl⟩, by omega, by omega, fun _ => by omega,
+      fun h => by omega, fun h => by omega⟩
   · simp only [hle4, ↓reduceIte]
-    rw [pow2CapNatAux_step_eq 59 3 (2 * n.toInt.toNat) (by omega)]
-    have hprops := pow2CapNatAux_props 59 3 (2 * n.toInt.toNat) (Nat.le_refl 3) (by omega)
-    rcases hprops with ⟨hpow, hge8, hle62, hge2n, hmin⟩
-    change IsPow2AtLeast8 (pow2CapNatAux 59 8 (2 * n.toInt.toNat)) at hpow
-    change 8 ≤ pow2CapNatAux 59 8 (2 * n.toInt.toNat) at hge8
-    change pow2CapNatAux 59 8 (2 * n.toInt.toNat) ≤ 2 ^ 62 at hle62
-    change 2 * n.toInt.toNat ≤ pow2CapNatAux 59 8 (2 * n.toInt.toNat) at hge2n
-    change 8 < pow2CapNatAux 59 8 (2 * n.toInt.toNat) →
-      pow2CapNatAux 59 8 (2 * n.toInt.toNat) / 2 < 2 * n.toInt.toNat at hmin
-    have hm_toInt : (Int64.ofInt (pow2CapNatAux 59 8 (2 * n.toInt.toNat) : Nat)).toInt =
-        (pow2CapNatAux 59 8 (2 * n.toInt.toNat) : Int) :=
-      i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
-    rw [hm_toInt]
-    refine ⟨by simpa using hpow, by omega, by omega, by omega, fun h8 => ?_⟩
-    have hmin' := hmin (by omega)
-    omega
-
-theorem pow2_cap_small_returns_eight (fuel : Nat) (n : I64)
-    (hlo : -(2 ^ 62 : Int) ≤ n.toInt) (hhi : n.toInt ≤ 4) (hfuel : fuel ≥ 1) :
-    pow2_cap fuel n = .ok 8 := by
-  cases fuel with
-  | zero => omega
-  | succ fuel' =>
-    unfold pow2_cap whileLoop
-    have h2n : (n * (2 : I64)).toInt = 2 * n.toInt := by
-      rw [Int64.toInt_mul]
-      have h2 : (2 : I64).toInt = 2 := rfl
-      rw [h2, Int.bmod_eq_of_le] <;> omega
-    have hlt : ¬ ((8 : I64) < n * (2 : I64)) := by
-      intro h
-      have h' := Int64.lt_iff_toInt_lt.mp h
-      have h8i : (8 : I64).toInt = 8 := rfl
+    by_cases hge61 : (2 ^ 61 : Int) ≤ n.toInt
+    · simp only [hge61, ↓reduceIte]
+      have h62 : (Int64.ofInt ((2 ^ 62 : Nat) : Int)).toInt = (2 ^ 62 : Int) :=
+        i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
+      rw [h62]
+      refine ⟨⟨62, by omega, by simp⟩, by omega, by omega, fun h => by omega,
+        fun _ => rfl, fun _ h => by omega⟩
+    · simp only [hge61, ↓reduceIte]
+      rw [pow2CapNatAux_step_eq 59 3 (2 * n.toInt.toNat) (by omega)]
+      have hprops := pow2CapNatAux_props 59 3 (2 * n.toInt.toNat) (Nat.le_refl 3) (by omega)
+      rcases hprops with ⟨hpow, hge8, hle62, hge2n, hmin⟩
+      change IsPow2AtLeast8 (pow2CapNatAux 59 8 (2 * n.toInt.toNat)) at hpow
+      change 8 ≤ pow2CapNatAux 59 8 (2 * n.toInt.toNat) at hge8
+      change pow2CapNatAux 59 8 (2 * n.toInt.toNat) ≤ 2 ^ 62 at hle62
+      change 2 * n.toInt.toNat ≤ pow2CapNatAux 59 8 (2 * n.toInt.toNat) at hge2n
+      change 8 < pow2CapNatAux 59 8 (2 * n.toInt.toNat) →
+        pow2CapNatAux 59 8 (2 * n.toInt.toNat) / 2 < 2 * n.toInt.toNat at hmin
+      have hm_toInt : (Int64.ofInt (pow2CapNatAux 59 8 (2 * n.toInt.toNat) : Nat)).toInt =
+          (pow2CapNatAux 59 8 (2 * n.toInt.toNat) : Int) :=
+        i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
+      rw [hm_toInt]
+      refine ⟨by simpa using hpow, by omega, by omega, fun _ => by omega,
+        fun h => False.elim h, fun h8 _ => ?_⟩
+      have hmin' := hmin (by omega)
+      have hdiv_eq : (pow2CapNatAux 59 8 (2 * n.toInt.toNat) : Int) / 2 =
+          ((pow2CapNatAux 59 8 (2 * n.toInt.toNat) / 2 : Nat) : Int) := by omega
+      rw [hdiv_eq]
       omega
-    simp [hlt, bind, pure]
 
-theorem pow2_cap_monotone (fuel : Nat) (n1 n2 : I64)
-    (hs1 : Pow2CapSafe n1) (hs2 : Pow2CapSafe n2)
+/-- Universal small-input fast path: for EVERY `n ≤ 4` (including `min(i64)` and `-2^62 - 1`),
+    `pow2_cap` returns `.ok 8` immediately for ANY `fuel : Nat` (no multiplication wraparound!). -/
+theorem pow2_cap_small_returns_eight (fuel : Nat) (n : I64) (hhi : n.toInt ≤ 4) :
+    pow2_cap fuel n = .ok 8 := by
+  unfold pow2_cap
+  have hle : n ≤ (4 : I64) := Int64.le_iff_toInt_le.mpr hhi
+  simp only [hle, ↓reduceIte]
+  rfl
+
+/-- Global monotonicity of patched `pow2_cap` across ALL pairs `n1 ≤ n2 : I64`. -/
+theorem pow2_cap_monotone_all (fuel : Nat) (n1 n2 : I64)
     (h12 : n1.toInt ≤ n2.toInt) (hfuel : fuel ≥ 60) :
     ∃ c1 c2 : I64,
       pow2_cap fuel n1 = .ok c1 ∧
       pow2_cap fuel n2 = .ok c2 ∧
       c1.toInt ≤ c2.toInt := by
   refine ⟨Int64.ofInt (pow2CapSpec n1.toInt), Int64.ofInt (pow2CapSpec n2.toInt),
-    pow2_cap_exact_safe fuel n1 hs1 hfuel, pow2_cap_exact_safe fuel n2 hs2 hfuel, ?_⟩
-  have h1_le := pow2CapSpec_le_pow62 hs1
-  have h2_le := pow2CapSpec_le_pow62 hs2
+    pow2_cap_exact_all fuel n1 hfuel, pow2_cap_exact_all fuel n2 hfuel, ?_⟩
+  have h1_le := pow2CapSpec_le_pow62 n1
+  have h2_le := pow2CapSpec_le_pow62 n2
   have h1_eq : (Int64.ofInt (pow2CapSpec n1.toInt)).toInt = (pow2CapSpec n1.toInt : Int) :=
     i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
   have h2_eq : (Int64.ofInt (pow2CapSpec n2.toInt)).toInt = (pow2CapSpec n2.toInt : Int) :=
@@ -841,166 +978,47 @@ theorem pow2_cap_monotone (fuel : Nat) (n1 n2 : I64)
       by_cases h2 : n2.toInt ≤ 4
       · simp [h2]
       · simp only [h2, ↓reduceIte]
-        exact pow2CapNatAux_le_self 60 8 (2 * n2.toInt.toNat)
+        by_cases h2hi : (2 ^ 61 : Int) ≤ n2.toInt
+        · simp only [h2hi, ↓reduceIte]; omega
+        · simp only [h2hi, ↓reduceIte]
+          exact pow2CapNatAux_le_self 60 8 (2 * n2.toInt.toNat)
     · have h2 : ¬ (n2.toInt ≤ 4) := by omega
       simp only [h1, h2, ↓reduceIte]
-      exact pow2CapNatAux_mono 60 3 (2 * n1.toInt.toNat) (2 * n2.toInt.toNat) (by omega)
+      by_cases h1hi : (2 ^ 61 : Int) ≤ n1.toInt
+      · have h2hi : (2 ^ 61 : Int) ≤ n2.toInt := by omega
+        simp only [h1hi, h2hi, ↓reduceIte]
+        exact Nat.le_refl _
+      · simp only [h1hi, ↓reduceIte]
+        by_cases h2hi : (2 ^ 61 : Int) ≤ n2.toInt
+        · simp only [h2hi, ↓reduceIte]
+          rw [pow2CapNatAux_step_eq 59 3 (2 * n1.toInt.toNat) (by omega)]
+          exact (pow2CapNatAux_props 59 3 (2 * n1.toInt.toNat) (Nat.le_refl 3) (by omega)).2.2.1
+        · simp only [h2hi, ↓reduceIte]
+          exact pow2CapNatAux_mono 60 3 (2 * n1.toInt.toNat) (2 * n2.toInt.toNat) (by omega)
   omega
 
-/-! ### Part 7: Machine-checked real bugs in `pow2_cap` -/
+/-! ### Part 7: Machine-checked Stage 23 fix theorems eliminating all 3 `pow2_cap` bugs -/
 
-private theorem whileLoop_zero_loops_forever (fuel : Nat) (target : I64) (ht : 0 < target.toInt) :
-    whileLoop (ρ := I64) fuel
-      (fun (__cst_4 : I64) => do
-        let cap : I64 := __cst_4
-        pure (cap < target))
-      (fun (__bst_5 : I64) => do
-        let mut cap : I64 := __bst_5
-        let __asgn_6 : I64 := (1 : I64)
-        let __upd_7 : I64 := (← i64Shl cap __asgn_6)
-        cap := __upd_7
-        return LoopStep.cont cap)
-      (0 : I64) = .ub "loop fuel exhausted" := by
-  induction fuel with
-  | zero => rfl
-  | succ f ih =>
-    unfold whileLoop
-    have hlt : (0 : I64) < target := Int64.lt_iff_toInt_lt.mpr ht
-    have hshl : i64Shl (0 : I64) (1 : I64) = .ok (0 : I64) := rfl
-    simp only [hlt, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hshl, bind, pure]
-    exact ih
-
-private theorem whileLoop_reaches_zero_loops_forever (fuel : Nat) (k : Nat) (target : I64)
-    (hk : k ≤ 62) (ht : (2 ^ 62 : Int) < target.toInt) :
-    whileLoop (ρ := I64) fuel
-      (fun (__cst_4 : I64) => do
-        let cap : I64 := __cst_4
-        pure (cap < target))
-      (fun (__bst_5 : I64) => do
-        let mut cap : I64 := __bst_5
-        let __asgn_6 : I64 := (1 : I64)
-        let __upd_7 : I64 := (← i64Shl cap __asgn_6)
-        cap := __upd_7
-        return LoopStep.cont cap)
-      (Int64.ofInt ((2 ^ k : Nat) : Int)) = .ub "loop fuel exhausted" := by
-  induction hrem : (62 - k) generalizing fuel k with
-  | zero =>
-    have hk62 : k = 62 := by omega
-    subst hk62
-    cases fuel with
-    | zero => rfl
-    | succ fuel1 =>
-      unfold whileLoop
-      have hc62 : (Int64.ofInt ((2 ^ 62 : Nat) : Int)).toInt = (2 ^ 62 : Int) :=
-        i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
-      have hlt1 : Int64.ofInt ((2 ^ 62 : Nat) : Int) < target :=
-        Int64.lt_iff_toInt_lt.mpr (by rw [hc62]; omega)
-      have hshl1 : i64Shl (Int64.ofInt ((2 ^ 62 : Nat) : Int)) (1 : I64) =
-          .ok (Int64.ofInt i64MinInt) := rfl
-      simp only [hlt1, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hshl1, bind, pure]
-      cases fuel1 with
-      | zero => rfl
-      | succ fuel2 =>
-        unfold whileLoop
-        have hcmin : (Int64.ofInt i64MinInt).toInt = i64MinInt := rfl
-        have hlt2 : Int64.ofInt i64MinInt < target :=
-          Int64.lt_iff_toInt_lt.mpr (by rw [hcmin]; unfold i64MinInt; omega)
-        have hshl2 : i64Shl (Int64.ofInt i64MinInt) (1 : I64) = .ok (0 : I64) := rfl
-        simp only [hlt2, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hshl2, bind]
-        exact whileLoop_zero_loops_forever fuel2 target (by omega)
-  | succ r ih =>
-    cases fuel with
-    | zero => rfl
-    | succ fuel' =>
-      unfold whileLoop
-      have hpow_nn : (0 : Int) ≤ ((2 ^ k : Nat) : Int) := Int.natCast_nonneg _
-      have hpow_le : ((2 ^ k : Nat) : Int) ≤ 2 ^ 61 := by
-        have : 2 ^ k ≤ 2 ^ 61 := Nat.pow_le_pow_right (by omega) (by omega)
-        omega
-      have hck : (Int64.ofInt ((2 ^ k : Nat) : Int)).toInt = ((2 ^ k : Nat) : Int) :=
-        i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
-      have hlt : Int64.ofInt ((2 ^ k : Nat) : Int) < target :=
-        Int64.lt_iff_toInt_lt.mpr (by rw [hck]; omega)
-      have hshl : i64Shl (Int64.ofInt ((2 ^ k : Nat) : Int)) (1 : I64) =
-          .ok (Int64.ofInt ((2 ^ (k + 1) : Nat) : Int)) := by
-        rw [i64_shl_one_safe (by rw [hck]; omega) (by rw [hck]; omega)]
-        rw [hck]; congr 2; rw [Nat.pow_succ]; omega
-      simp only [hlt, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hshl, bind, pure]
-      exact ih fuel' (k + 1) (by omega) (by omega)
-
-/-- REAL BUG 1 in unmodified `wcoj.odin:105` (`pow2_cap`):
-    For EVERY `n` with `2^61 < n < 2^62`, `n * 2 ∈ (2^62, 2^63 - 1]` is positive and
-    strictly larger than `2^62`. When `cap` reaches `2^62`, `cap <<= 1` overflows signed
-    `i64` to `-2^63`, then `0`, then stays at `0 < n * 2` forever — a true infinite loop
-    (diverging for EVERY `fuel : Nat`)! -/
-theorem pow2_cap_overflow_infinite_loop_bug (fuel : Nat) (n : I64)
-    (hlo : (2 ^ 61 : Int) < n.toInt) (hhi : n.toInt < (2 ^ 62 : Int)) :
-    pow2_cap fuel n = .ub "loop fuel exhausted" := by
+/-- All 3 Stage 22 `pow2_cap` bugs are eliminated:
+    1. Every `n ≥ 2^61` (previously infinite-looping on `(2^61, 2^62)` and undersizing to `8` on `[2^62, i64Max]`)
+       now terminates immediately for ANY `fuel : Nat` returning `2^62`.
+    2. `n = -2^62 - 1` (previously infinite-looping via negative `n * 2` wraparound) now
+       returns `8` immediately for ANY `fuel : Nat`. -/
+theorem pow2_cap_overflow_and_negative_fixed (fuel : Nat) :
+    (∀ n : I64, (2 ^ 61 : Int) ≤ n.toInt → pow2_cap fuel n = .ok (Int64.ofInt (2 ^ 62 : Int))) ∧
+    pow2_cap fuel (Int64.ofInt (-(2 ^ 62 : Int) - 1)) = .ok 8 := by
+  refine ⟨?_, pow2_cap_small_returns_eight fuel _ (by decide)⟩
+  intro n hge
   unfold pow2_cap
-  have h2n : (n * (2 : I64)).toInt = 2 * n.toInt := by
-    rw [Int64.toInt_mul]
-    have h2 : (2 : I64).toInt = 2 := rfl
-    rw [h2, Int.bmod_eq_of_le] <;> omega
-  have hdiv := whileLoop_reaches_zero_loops_forever fuel 3 (n * (2 : I64)) (by omega)
-    (by rw [h2n]; omega)
-  change (do
-    let __do_lift ← whileLoop (ρ := I64) fuel _ _ (Int64.ofInt ((2 ^ 3 : Nat) : Int))
-    match __do_lift with
-    | .ret v => pure v
-    | .done v => pure v) = _
-  rw [hdiv]
-  rfl
-
-/-- REAL BUG 2 in unmodified `wcoj.odin:105` (`pow2_cap`):
-    For EVERY `n ≥ 2^62` (all the way to `i64Max`), `n * 2` overflows signed `i64`
-    into a negative value `[-2^63, -2]`, so `8 < n * 2` is immediately false and
-    `pow2_cap` silently returns `8` (drastically undersizing the hash table instead of `≥ 2*n`). -/
-theorem pow2_cap_signed_mul_wrap_undersize_bug (fuel : Nat) (n : I64)
-    (hlo : (2 ^ 62 : Int) ≤ n.toInt) (hfuel : fuel ≥ 1) :
-    pow2_cap fuel n = .ok 8 := by
-  cases fuel with
-  | zero => omega
-  | succ fuel' =>
-    unfold pow2_cap whileLoop
-    have hhi : n.toInt ≤ 2 ^ 63 - 1 := by
-      have := (i64_toInt_bounds n).2
-      unfold i64MaxInt at this
-      exact this
-    have h2n_neg : (n * (2 : I64)).toInt < 0 := by
-      rw [Int64.toInt_mul]
-      have h2 : (2 : I64).toInt = 2 := rfl
-      rw [h2]
-      have hsub : (n.toInt * 2).bmod (2 ^ 64) = n.toInt * 2 - 2 ^ 64 := by
-        have h1 : (n.toInt * 2 - 2 ^ 64).bmod (2 ^ 64) = n.toInt * 2 - 2 ^ 64 := by
-          rw [Int.bmod_eq_of_le] <;> omega
-        have h2' : (n.toInt * 2).bmod (2 ^ 64) = (n.toInt * 2 - 2 ^ 64).bmod (2 ^ 64) := by
-          simp [Int.bmod]
-        rw [h2', h1]
-      rw [hsub]
-      omega
-    have hlt : ¬ ((8 : I64) < n * (2 : I64)) := by
-      intro h
-      have h' := Int64.lt_iff_toInt_lt.mp h
-      have h8i : (8 : I64).toInt = 8 := rfl
-      omega
-    simp [hlt, bind, pure]
-
-/-- REAL BUG 3 in unmodified `wcoj.odin:105` (`pow2_cap`):
-    On negative input `n = -2^62 - 1`, signed multiplication `n * 2` wraps positive
-    to `2^63 - 2 > 2^62`, causing `pow2_cap` to enter the same infinite loop for EVERY `fuel`. -/
-theorem pow2_cap_negative_mul_wrap_infinite_loop_bug (fuel : Nat) :
-    pow2_cap fuel (Int64.ofInt (-(2 ^ 62 : Int) - 1)) = .ub "loop fuel exhausted" := by
-  unfold pow2_cap
-  have h2n : (Int64.ofInt (-(2 ^ 62 : Int) - 1) * (2 : I64)).toInt = (2 ^ 63 - 2 : Int) := by
-    decide
-  have hdiv := whileLoop_reaches_zero_loops_forever fuel 3
-    (Int64.ofInt (-(2 ^ 62 : Int) - 1) * (2 : I64)) (by omega) (by rw [h2n]; omega)
-  change (do
-    let __do_lift ← whileLoop (ρ := I64) fuel _ _ (Int64.ofInt ((2 ^ 3 : Nat) : Int))
-    match __do_lift with
-    | .ret v => pure v
-    | .done v => pure v) = _
-  rw [hdiv]
-  rfl
+  have hnot4 : ¬ (n ≤ (4 : I64)) := by
+    intro h
+    have := Int64.le_iff_toInt_le.mp h
+    have h4i : (4 : I64).toInt = 4 := rfl
+    omega
+  have h61i : (Int64.ofInt (2 ^ 61 : Int)).toInt = (2 ^ 61 : Int) :=
+    i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
+  have hge61 : n ≥ Int64.ofInt (2 ^ 61 : Int) :=
+    Int64.le_iff_toInt_le.mpr (by rw [h61i]; exact hge)
+  simp only [hnot4, ↓reduceIte, i64_shl_1_61, bind, pure, hge61, i64_shl_1_62]
 
 end TinyQueryVerified.Stage22TrieHashProof

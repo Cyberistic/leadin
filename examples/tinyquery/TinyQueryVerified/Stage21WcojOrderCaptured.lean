@@ -31,32 +31,32 @@ def uop_sat_add (a : I64) (b : I64) : Result I64 := do
   return (← i64SaturatingAdd (a) (b))
 
 def shard_mask_rank (mask : (Vector U64 4)) (b : I64) : Result I64 := do
-  let __init_10 : U64 := (← u64Shr ((i64ToU64 (b))) ((6 : U64)))
-  let mut w : U64 := __init_10
-  let __init_11 : U64 := ((i64ToU64 (b)) &&& (63 : U64))
-  let mut bit : U64 := __init_11
-  let __init_12 : I64 := (0 : I64)
-  let mut r : I64 := __init_12
+  let __init_1 : U64 := (← u64Shr ((i64ToU64 (b))) ((6 : U64)))
+  let mut w : U64 := __init_1
+  let __init_2 : U64 := ((i64ToU64 (b)) &&& (63 : U64))
+  let mut bit : U64 := __init_2
+  let __init_3 : I64 := (0 : I64)
+  let mut r : I64 := __init_3
   match ← rangeLoopU64 ((0 : U64)) (w) (bit, r, w)
-    (fun (k : U64) (__bst_14 : (U64 × I64 × U64)) => do
-      let (__bst_14_bit, __bst_14_r, __bst_14_w) := __bst_14
-      let mut bit : U64 := __bst_14_bit
-      let mut r : I64 := __bst_14_r
-      let mut w : U64 := __bst_14_w
-      let __asgn_15 : I64 := (u64ToI64 ((u64CountOnes ((← fixedGet (mask) (k))))))
-      let __upd_16 : I64 := (r + __asgn_15)
-      r := __upd_16
+    (fun (k : U64) (__bst_5 : (U64 × I64 × U64)) => do
+      let (__bst_5_bit, __bst_5_r, __bst_5_w) := __bst_5
+      let mut bit : U64 := __bst_5_bit
+      let mut r : I64 := __bst_5_r
+      let mut w : U64 := __bst_5_w
+      let __asgn_6 : I64 := (u64ToI64 ((u64CountOnes ((← fixedGet (mask) (k))))))
+      let __upd_7 : I64 := (r + __asgn_6)
+      r := __upd_7
       return LoopStep.cont (bit, r, w)
     ) with
-  | .ret __lret_17 => return __lret_17
-  | .done __ldone_18 => do
-    let (__ldone_18_bit, __ldone_18_r, __ldone_18_w) := __ldone_18
-    bit := __ldone_18_bit
-    r := __ldone_18_r
-    w := __ldone_18_w
-  let __asgn_19 : I64 := (u64ToI64 ((u64CountOnes (((← fixedGet (mask) (w)) &&& ((((← u64Shl ((1 : U64)) (bit))) - (1 : U64))))))))
-  let __upd_20 : I64 := (r + __asgn_19)
-  r := __upd_20
+  | .ret __lret_8 => return __lret_8
+  | .done __ldone_9 => do
+    let (__ldone_9_bit, __ldone_9_r, __ldone_9_w) := __ldone_9
+    bit := __ldone_9_bit
+    r := __ldone_9_r
+    w := __ldone_9_w
+  let __asgn_10 : I64 := (u64ToI64 ((u64CountOnes (((← fixedGet (mask) (w)) &&& ((((← u64Shl ((1 : U64)) (bit))) - (1 : U64))))))))
+  let __upd_11 : I64 := (r + __asgn_10)
+  r := __upd_11
   return r
 
 def shard_cell_at (sp : (Option Shard_Profile)) (b : I64) : Result (Shard_Cell × (Option Shard_Profile)) := do
@@ -67,39 +67,39 @@ def shard_masked_l1 (fuel : Nat) (sp : (Option Shard_Profile)) (mask : (Vector U
   let mut sp : (Option Shard_Profile) := sp
   if (← (if (sp).isNone then pure true else (do pure (((← sliceLen (((← derefMut (sp))).cells)) == (0 : I64)))))) then do
     return (fallback, sp)
-  let __init_1 : (Vector U64 4) := #v[((← fixedGetI64 (((← derefMut (sp))).mask) ((0 : I64))) &&& (← fixedGetI64 (mask) ((0 : I64)))), ((← fixedGetI64 (((← derefMut (sp))).mask) ((1 : I64))) &&& (← fixedGetI64 (mask) ((1 : I64)))), ((← fixedGetI64 (((← derefMut (sp))).mask) ((2 : I64))) &&& (← fixedGetI64 (mask) ((2 : I64)))), ((← fixedGetI64 (((← derefMut (sp))).mask) ((3 : I64))) &&& (← fixedGetI64 (mask) ((3 : I64))))]
-  let mut live : (Vector U64 4) := __init_1
+  let __init_12 : (Vector U64 4) := #v[((← fixedGetI64 (((← derefMut (sp))).mask) ((0 : I64))) &&& (← fixedGetI64 (mask) ((0 : I64)))), ((← fixedGetI64 (((← derefMut (sp))).mask) ((1 : I64))) &&& (← fixedGetI64 (mask) ((1 : I64)))), ((← fixedGetI64 (((← derefMut (sp))).mask) ((2 : I64))) &&& (← fixedGetI64 (mask) ((2 : I64)))), ((← fixedGetI64 (((← derefMut (sp))).mask) ((3 : I64))) &&& (← fixedGetI64 (mask) ((3 : I64))))]
+  let mut live : (Vector U64 4) := __init_12
   if (← (if (← (if (← (if ((← fixedGetI64 (live) ((0 : I64))) == (0 : U64)) then (do pure (((← fixedGetI64 (live) ((1 : I64))) == (0 : U64)))) else pure false)) then (do pure (((← fixedGetI64 (live) ((2 : I64))) == (0 : U64)))) else pure false)) then (do pure (((← fixedGetI64 (live) ((3 : I64))) == (0 : U64)))) else pure false)) then do
     return ((0 : I64), sp)
-  let __init_2 : I64 := (0 : I64)
-  let mut sum : I64 := __init_2
+  let __init_13 : I64 := (0 : I64)
+  let mut sum : I64 := __init_13
   match ← rangeLoop ((0 : I64)) ((4 : I64)) (live, sp, sum)
-    (fun (w : I64) (__bst_4 : ((Vector U64 4) × (Option Shard_Profile) × I64)) => do
-      let (__bst_4_live, __bst_4_sp, __bst_4_sum) := __bst_4
-      let mut live : (Vector U64 4) := __bst_4_live
-      let mut sp : (Option Shard_Profile) := __bst_4_sp
-      let mut sum : I64 := __bst_4_sum
-      let __init_5 : U64 := (← fixedGetI64 (live) (w))
-      let mut m : U64 := __init_5
+    (fun (w : I64) (__bst_15 : ((Vector U64 4) × (Option Shard_Profile) × I64)) => do
+      let (__bst_15_live, __bst_15_sp, __bst_15_sum) := __bst_15
+      let mut live : (Vector U64 4) := __bst_15_live
+      let mut sp : (Option Shard_Profile) := __bst_15_sp
+      let mut sum : I64 := __bst_15_sum
+      let __init_16 : U64 := (← fixedGetI64 (live) (w))
+      let mut m : U64 := __init_16
       match ← whileLoop fuel
-        (fun (__cst_6 : ((Vector U64 4) × U64 × (Option Shard_Profile) × I64)) => do
-          let (__cst_6_live, __cst_6_m, __cst_6_sp, __cst_6_sum) := __cst_6
-          let live : (Vector U64 4) := __cst_6_live
-          let m : U64 := __cst_6_m
-          let sp : (Option Shard_Profile) := __cst_6_sp
-          let sum : I64 := __cst_6_sum
+        (fun (__cst_17 : ((Vector U64 4) × U64 × (Option Shard_Profile) × I64)) => do
+          let (__cst_17_live, __cst_17_m, __cst_17_sp, __cst_17_sum) := __cst_17
+          let live : (Vector U64 4) := __cst_17_live
+          let m : U64 := __cst_17_m
+          let sp : (Option Shard_Profile) := __cst_17_sp
+          let sum : I64 := __cst_17_sum
           pure ((m != (0 : U64)))
         )
-        (fun (__bst_7 : ((Vector U64 4) × U64 × (Option Shard_Profile) × I64)) => do
-          let (__bst_7_live, __bst_7_m, __bst_7_sp, __bst_7_sum) := __bst_7
-          let mut live : (Vector U64 4) := __bst_7_live
-          let mut m : U64 := __bst_7_m
-          let mut sp : (Option Shard_Profile) := __bst_7_sp
-          let mut sum : I64 := __bst_7_sum
-          let __init_8 : I64 := (u64ToI64 ((u64CountTrailingZeros (m))))
-          let mut bit : I64 := __init_8
-          let __init_9 : I64 := ((w * (64 : I64)) + bit)
-          let mut b : I64 := __init_9
+        (fun (__bst_18 : ((Vector U64 4) × U64 × (Option Shard_Profile) × I64)) => do
+          let (__bst_18_live, __bst_18_m, __bst_18_sp, __bst_18_sum) := __bst_18
+          let mut live : (Vector U64 4) := __bst_18_live
+          let mut m : U64 := __bst_18_m
+          let mut sp : (Option Shard_Profile) := __bst_18_sp
+          let mut sum : I64 := __bst_18_sum
+          let __init_19 : I64 := (u64ToI64 ((u64CountTrailingZeros (m))))
+          let mut bit : I64 := __init_19
+          let __init_20 : I64 := ((w * (64 : I64)) + bit)
+          let mut b : I64 := __init_20
           let __marg_21 : I64 := sum
           let __mcall_22 := (← shard_cell_at (sp) (b))
           sp := __mcall_22.2

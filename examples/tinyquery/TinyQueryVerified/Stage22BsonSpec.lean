@@ -7,16 +7,15 @@ open TinyQueryVerified.Stage22BsonCaptured
 namespace TinyQueryVerified.Stage22BsonSpec
 
 /-!
-# Stage 22 — Unmodified TinyQuery MongoDB BSON Binary Wire Decoder Spec
+# Stage 22 — Patched TinyQuery MongoDB BSON Binary Wire Decoder Spec
 
-Pure mathematical specifications, wire-format encoders, and concrete bug witnesses
-for unmodified `/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/mongo/bson.odin`
+Pure mathematical specifications, wire-format encoders, and fix-verification witnesses
+for patched `/Users/cyberistic/Documents/tinyquery/tinyquery/runtime/mongo/bson.odin`
 (`read_i32`, `read_i64`, `read_f64`, `bson_elem`, `bson_find`, `bson_int`, `bson_text`).
 -/
 
-/-- Maximum `doc.size` guaranteeing `i + n` never overflows signed `i64` for any
-    `i ≤ doc.size` and any `n ≤ max(i32) + 5 = 2147483652`. -/
-def bsonMaxSafeDocSize : Int := i64MaxInt - 2147483652
+/-- Maximum BSON document size representable in the signed 32-bit BSON length header. -/
+def bsonMaxDocSize : Int := 2147483647
 
 def decodeU32LE (b0 b1 b2 b3 : U8) : U32 :=
   UInt32.ofNat (b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216)
@@ -83,8 +82,11 @@ def isLenPrefixedKind (k : Kind) : Bool :=
 def isZeroLenKind (k : Kind) : Bool :=
   k.raw == (10 : U8) || k.raw == (6 : U8) || k.raw == (255 : U8) || k.raw == (127 : U8)
 
+def isStringLikeKind (k : Kind) : Bool :=
+  (k == Kind.String || k == Kind.JS) || k == Kind.Symbol
+
 def isSupportedBsonKind (k : Kind) : Bool :=
-  isFixed8Kind k || isLenPrefixedKind k ||
+  isFixed8Kind k || isLenPrefixedKind k || k.raw == (11 : U8) ||
   k.raw == (7 : U8) || k.raw == (8 : U8) || k.raw == (16 : U8) || k.raw == (19 : U8) ||
   isZeroLenKind k
 
@@ -118,9 +120,9 @@ def findNulAux (doc : Array U8) (i : Nat) : Nat → Nat
 def findNul (doc : Array U8) (i : Nat) : Nat :=
   findNulAux doc i (doc.size - i)
 
-/-- Exact pure specification of `bson_elem` on non-overflowing positions. -/
+/-- Exact pure specification of `bson_elem` across ALL positions `pos : I64` (overflow-free). -/
 def bsonElemSpec (doc : OdinSlice U8) (pos : I64) : Elem × I64 × OdinBool :=
-  if pos.toInt < 0 || pos.toInt + 2 > (doc.size : Int) then
+  if pos.toInt < 0 || pos.toInt > (doc.size : Int) - 2 then
     ({}, (0 : I64), false)
   else
     let p := pos.toInt.toNat
@@ -135,6 +137,13 @@ def bsonElemSpec (doc : OdinSlice U8) (pos : I64) : Elem × I64 × OdinBool :=
         let valStart := nulIdx + 1
         let nOpt : Option Int :=
           if isFixed8Kind kind then some 8
+          else if kind.raw == (11 : U8) then
+            let j1 := findNul doc valStart
+            if j1 >= doc.size then none
+            else
+              let j2 := findNul doc (j1 + 1)
+              if j2 >= doc.size then none
+              else some (((j2 + 1) - valStart : Nat) : Int)
           else if isLenPrefixedKind kind then
             if h4 : valStart + 4 ≤ doc.size then
               let rawLen := decodeI32LE
@@ -153,21 +162,24 @@ def bsonElemSpec (doc : OdinSlice U8) (pos : I64) : Elem × I64 × OdinBool :=
         match nOpt with
         | none => ({}, (0 : I64), false)
         | some n =>
-          if n < 0 || (valStart : Int) + n > (doc.size : Int) then
+          if n < 0 || n > (doc.size : Int) - (valStart : Int) then
             ({}, (0 : I64), false)
           else
             let valEnd := valStart + n.toNat
-            let value : OdinSlice U8 := doc.extract valStart valEnd
-            ({ kind := kind, name := name, value := value }, Int64.ofInt valEnd, true)
+            if isStringLikeKind kind && doc[valEnd - 1]? != some (0 : U8) then
+              ({}, (0 : I64), false)
+            else
+              let value : OdinSlice U8 := doc.extract valStart valEnd
+              ({ kind := kind, name := name, value := value }, Int64.ofInt valEnd, true)
     else
       ({}, (0 : I64), false)
 
-/-- Pure cursor-advancing specification of `bson_find`'s loop starting at `pos`. -/
-def bsonFindSpecAux (doc : OdinSlice U8) (name : OdinString) (pos : Nat) : Nat → Elem × OdinBool
+/-- Pure cursor-advancing specification of `bson_find`'s loop on the validated document body `doc[:docLen-1]`. -/
+def bsonFindSpecAux (body : OdinSlice U8) (name : OdinString) (pos : Nat) : Nat → Elem × OdinBool
   | 0 => ({}, false)
   | rem + 1 =>
-    if pos + 1 < doc.size then
-      let res := bsonElemSpec doc (Int64.ofInt pos)
+    if pos < body.size then
+      let res := bsonElemSpec body (Int64.ofInt pos)
       let e := res.1
       let next := res.2.1
       let ok := res.2.2
@@ -175,14 +187,28 @@ def bsonFindSpecAux (doc : OdinSlice U8) (name : OdinString) (pos : Nat) : Nat �
       else if e.name == name then (e, true)
       else
         if pos < next.toInt.toNat then
-          bsonFindSpecAux doc name next.toInt.toNat rem
+          bsonFindSpecAux body name next.toInt.toNat rem
         else
           ({}, false)
     else
       ({}, false)
 
+/-- Exact pure specification of `bson_find`, validating document length header `[5, len(doc)]`
+    and mandatory `0x00` EOO terminator at `doc[docLen - 1]`. -/
 def bsonFindSpec (doc : OdinSlice U8) (name : OdinString) : Elem × OdinBool :=
-  bsonFindSpecAux doc name 4 doc.size
+  if h5 : 5 ≤ doc.size then
+    let docLen := (decodeI32LESlice doc (by omega)).toInt
+    if docLen < 5 || docLen > (doc.size : Int) then
+      ({}, false)
+    else
+      let d := docLen.toNat
+      if doc[d - 1]? != some (0 : U8) then
+        ({}, false)
+      else
+        let body := doc.extract 0 (d - 1)
+        bsonFindSpecAux body name 4 body.size
+  else
+    ({}, false)
 
 /-- Exact pure specification of `bson_int` on non-overflowing documents. -/
 def bsonIntSpec (doc : OdinSlice U8) (name : OdinString) : I64 × OdinBool :=
@@ -261,6 +287,10 @@ def wfBsonPayload (k : Kind) (payload : Array U8) : Prop :=
   else if k.raw == (3 : U8) || k.raw == (4 : U8) then
     5 ≤ payload.size ∧ (payload.size : Int) ≤ 2147483647 ∧
     ∃ (body : Array U8), payload = encodeI32LE (Int32.ofInt payload.size) ++ body
+  else if k.raw == (11 : U8) then
+    ∃ (pat opts : Array U8),
+      noNulBytes pat ∧ noNulBytes opts ∧
+      payload = pat ++ #[(0 : U8)] ++ opts ++ #[(0 : U8)]
   else False
 
 def wfBsonField (f : BsonField) : Prop :=
@@ -362,12 +392,11 @@ def docBogusHeaderAndEoo : OdinSlice U8 :=
    , 0x07, 0x00, 0x00, 0x00
    , 0xff ]
 
-/-- Spec-valid 18-byte BSON document containing a `Kind.Regex` (`0x0b`) field `"r"`
+/-- Spec-valid 19-byte BSON document containing a `Kind.Regex` (`0x0b`) field `"r"`
     (pattern `"a"`, options `"i"`) followed by `Kind.Int32` field `"x" = 42`.
-    Because `bson_elem` omits `.Regex` from its switch, `bson_find` aborts and
-    fails to find `"x"`. -/
+    Patched `bson_elem` parses `.Regex` cleanly and `bson_find`/`bson_int` locate `"x" = 42`. -/
 def docRegexBeforeInt32 : OdinSlice U8 :=
-  #[ (18 : U8), 0, 0, 0
+  #[ (19 : U8), 0, 0, 0
    , 0x0b, 0x72, 0x00, 0x61, 0x00, 0x69, 0x00
    , 0x10, 0x78, 0x00, 0x2a, 0x00, 0x00, 0x00
    , 0x00 ]

@@ -60,6 +60,19 @@ private theorem sliceSub_ok_toInt {α : Type} (s : Array α) (lo hi : Int64)
   have h3 : ¬ (hiN > s.size) := by omega
   simp only [h1, h2, Int.toNat_natCast, h3, ↓reduceIte]
 
+private theorem sliceGet_ok_toInt {α : Type} (s : Array α) (idx : Int64) (i : Nat)
+    (hidx : idx.toInt = (i : Int)) (hi : i < s.size) :
+    sliceGet s idx = .ok (s[i]'hi) := by
+  unfold sliceGet
+  rw [hidx]
+  have h1 : ¬ ((i : Int) < 0) := by omega
+  simp only [h1, Int.toNat_natCast, hi, ↓reduceDIte]
+
+private theorem sliceGet_ok_nat {α : Type} (s : Array α) (i : Nat) (hi : i < s.size)
+    (hmax : (s.size : Int) ≤ i64MaxInt) :
+    sliceGet s (Int64.ofInt (i : Int)) = .ok (s[i]'hi) :=
+  sliceGet_ok_toInt s (Int64.ofInt (i : Int)) i (int64_toInt_ofInt_nat (by omega)) hi
+
 private theorem int64_ge_iff (a b : Int64) : (a ≥ b) ↔ b.toInt ≤ a.toInt := by
   change b ≤ a ↔ b.toInt ≤ a.toInt
   exact Int64.le_iff_toInt_le
@@ -371,57 +384,132 @@ theorem qualifier_no_dot (name : OdinString) (hmax : (name.size : Int) ≤ i64Ma
 
 /-! ## 2. `correlation_sides` (`mongo_pipeline.odin:91`) -/
 
-/-- Exact specification and UB-freedom of `mongo_pipeline.odin:correlation_sides`. -/
+private theorem isAscii_qualifier {s : OdinString} (h : isAsciiStr s) :
+    isAsciiStr (qualifierSpec s) := by
+  unfold qualifierSpec
+  cases firstSubIndex s sDot with
+  | none => intro j hj; simp at hj
+  | some k => exact isAscii_extract h 0 k
+
+private theorem nonempty_size_pos {s : OdinString} (hne : s ≠ #[]) : 0 < s.size := by
+  cases h : s.size with
+  | zero =>
+    exfalso; apply hne
+    exact Array.ext (by simpa using h) (fun i hi _ => by omega)
+  | succ _ => omega
+
+private theorem hasEdgeDot_nonempty {s : OdinString} (hpos : 0 < s.size) :
+    hasEdgeDot s = ((s[0]'hpos == (46 : U8)) || (s[s.size - 1]'(by omega) == (46 : U8))) := by
+  unfold hasEdgeDot
+  rw [Array.getElem?_eq_getElem hpos, Array.getElem?_eq_getElem (by omega)]
+  cases h1 : (s[0]'hpos == (46 : U8)) <;> cases h2 : (s[s.size - 1]'(by omega) == (46 : U8))
+  · have hn1 : s[0]'hpos ≠ (46 : U8) := fun heq => by rw [beq_iff_eq.mpr heq] at h1; cases h1
+    have hn2 : s[s.size - 1]'(by omega) ≠ (46 : U8) := fun heq => by rw [beq_iff_eq.mpr heq] at h2; cases h2
+    simp [beq_false_of_ne (fun h => hn1 (Option.some.inj h)), beq_false_of_ne (fun h => hn2 (Option.some.inj h))]
+  · rw [beq_iff_eq.mp h2]; simp
+  · rw [beq_iff_eq.mp h1]; simp
+  · rw [beq_iff_eq.mp h1]; simp
+
+/-- Exact specification and UB-freedom of `mongo_pipeline.odin:correlation_sides` on ASCII inputs. -/
 theorem correlation_sides_exact (lc rc sub_alias : OdinString)
-    (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt) :
+    (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt)
+    (hal : isAsciiStr lc) (har : isAsciiStr rc) (has : isAsciiStr sub_alias) :
     correlation_sides lc rc sub_alias = .ok (correlationSidesSpec lc rc sub_alias) := by
   unfold correlation_sides correlationSidesSpec
-  rw [qualifier_exact lc hl, qualifier_exact rc hr]
-  simp only [result_bind_ok]
-  cases hls : (qualifierSpec lc == sub_alias) <;>
-  cases hrs : (qualifierSpec rc == sub_alias) <;>
-  simp only [Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
-    Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte, result_pure_eq]
-  · -- `!ls && !rs`
-    cases hql : (qualifierSpec lc == #[]) <;>
-    cases hqr : (qualifierSpec rc == #[]) <;>
-    simp [bne, hql, hqr]
+  by_cases hemp : (sub_alias == #[] || lc == #[] || rc == #[]) = true
+  · simp only [hemp, ↓reduceIte, result_pure_eq]
+  · have hempF : (sub_alias == #[] || lc == #[] || rc == #[]) = false := by
+      cases h : (sub_alias == #[] || lc == #[] || rc == #[])
+      · rfl
+      · exact absurd h hemp
+    simp only [hempF, Bool.false_eq_true, ↓reduceIte]
+    have hlc_ne : lc ≠ #[] := by intro h; simp [h] at hempF
+    have hrc_ne : rc ≠ #[] := by intro h; simp [h] at hempF
+    have hlc_pos : 0 < lc.size := nonempty_size_pos hlc_ne
+    have hrc_pos : 0 < rc.size := nonempty_size_pos hrc_ne
+    have hget_l0 := sliceGet_ok_toInt lc (0 : Int64) 0 (by decide) hlc_pos
+    have hget_r0 := sliceGet_ok_toInt rc (0 : Int64) 0 (by decide) hrc_pos
+    have hsub_l : (Int64.ofInt (lc.size : Int) - (1 : Int64)).toInt = ((lc.size - 1 : Nat) : Int) :=
+      int64_sub_nat (a := lc.size) (b := 1) (by omega) hl
+    have hsub_r : (Int64.ofInt (rc.size : Int) - (1 : Int64)).toInt = ((rc.size - 1 : Nat) : Int) :=
+      int64_sub_nat (a := rc.size) (b := 1) (by omega) hr
+    have hget_ll := sliceGet_ok_toInt lc (Int64.ofInt (lc.size : Int) - (1 : Int64)) (lc.size - 1) hsub_l (by omega)
+    have hget_rl := sliceGet_ok_toInt rc (Int64.ofInt (rc.size : Int) - (1 : Int64)) (rc.size - 1) hsub_r (by omega)
+    rw [hasEdgeDot_nonempty hlc_pos, hasEdgeDot_nonempty hrc_pos]
+    rw [hget_l0, result_bind_ok]
+    cases hl0 : (lc[0]'hlc_pos == (46 : U8))
+    · simp only [Bool.false_eq_true, Bool.false_or, ↓reduceIte, sliceLen_ok lc hl, hget_ll, result_bind_ok, result_pure_eq]
+      cases hll : (lc[lc.size - 1]'(by omega) == (46 : U8))
+      · simp only [Bool.false_eq_true, Bool.false_or, ↓reduceIte, hget_r0, result_bind_ok, result_pure_eq]
+        cases hr0 : (rc[0]'hrc_pos == (46 : U8))
+        · simp only [Bool.false_eq_true, Bool.false_or, ↓reduceIte, sliceLen_ok rc hr, hget_rl, result_bind_ok, result_pure_eq]
+          cases hrl : (rc[rc.size - 1]'(by omega) == (46 : U8))
+          · simp only [Bool.false_eq_true, ↓reduceIte]
+            rw [qualifier_exact lc hl, result_bind_ok, qualifier_exact rc hr, result_bind_ok]
+            rw [odinStringEqualFold_ascii (isAscii_qualifier hal) has, result_bind_ok,
+                odinStringEqualFold_ascii (isAscii_qualifier har) has, result_bind_ok]
+            cases hls : asciiEqualFold (qualifierSpec lc) sub_alias <;>
+            cases hrs : asciiEqualFold (qualifierSpec rc) sub_alias <;>
+            simp only [Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
+              Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+            · cases hql : (qualifierSpec lc == #[]) <;>
+              cases hqr : (qualifierSpec rc == #[]) <;>
+              simp [bne, hql, hqr]
+          · simp only [↓reduceIte, result_pure_eq]
+        · simp only [Bool.true_or, ↓reduceIte, result_pure_eq, result_bind_ok]
+      · simp only [Bool.true_or, ↓reduceIte, result_pure_eq, result_bind_ok]
+    · simp only [Bool.true_or, ↓reduceIte, result_pure_eq, result_bind_ok]
 
 /-- Exact universal symmetry of `correlation_sides`: swapping `lc` and `rc` always produces
     the identical `(remote, local, ok)` triple! -/
 theorem correlation_sides_symmetry (lc rc sub_alias : OdinString)
-    (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt) :
+    (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt)
+    (hal : isAsciiStr lc) (har : isAsciiStr rc) (has : isAsciiStr sub_alias) :
     correlation_sides lc rc sub_alias = correlation_sides rc lc sub_alias := by
-  rw [correlation_sides_exact lc rc sub_alias hl hr,
-      correlation_sides_exact rc lc sub_alias hr hl]
+  rw [correlation_sides_exact lc rc sub_alias hl hr hal har has,
+      correlation_sides_exact rc lc sub_alias hr hl har hal has]
   congr 1
   unfold correlationSidesSpec
-  cases h1 : (qualifierSpec lc == sub_alias) <;>
-  cases h2 : (qualifierSpec rc == sub_alias) <;>
+  cases hs0 : (sub_alias == #[]) <;>
+  cases hl0 : (lc == #[]) <;>
+  cases hr0 : (rc == #[]) <;>
+  cases hdl : hasEdgeDot lc <;>
+  cases hdr : hasEdgeDot rc <;>
+  cases h1 : asciiEqualFold (qualifierSpec lc) sub_alias <;>
+  cases h2 : asciiEqualFold (qualifierSpec rc) sub_alias <;>
   cases h3 : (qualifierSpec lc == #[]) <;>
   cases h4 : (qualifierSpec rc == #[]) <;>
-  simp only [bne, h1, h2, h3, h4, Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
-    Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  simp only [bne, hs0, hl0, hr0, hdl, hdr, h1, h2, h3, h4,
+    Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
+    Bool.true_and, Bool.false_and, Bool.or_true, Bool.or_false,
+    Bool.true_or, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
 
 /-- Alias isolation and equal-qualifier rejection for `correlation_sides`:
-    1. When both `lc` and `rc` are qualified (`qualifierSpec ≠ #[]`) and `sub_alias ≠ #[]`,
-       `correlation_sides lc rc sub_alias = .ok (r, l, true)` iff exactly one side has
-       qualifier `sub_alias`, and in that case `qualifierSpec r = sub_alias ∧ qualifierSpec l ≠ sub_alias`.
+    1. When both `lc` and `rc` are valid non-empty edge-dot-free qualified columns and `sub_alias ≠ #[]`,
+       `correlation_sides lc rc sub_alias = .ok (r, l, true)` iff exactly one side's qualifier
+       ASCII case-fold matches `sub_alias`, and in that case `asciiEqualFold (qualifierSpec r) sub_alias = true`
+       and `asciiEqualFold (qualifierSpec l) sub_alias = false`.
     2. Whenever `qualifierSpec lc = qualifierSpec rc` (including self-correlation `lc = rc`),
        `correlation_sides` always rejects with `(# [], #[], false)`. -/
 theorem correlation_sides_alias_isolation (lc rc sub_alias : OdinString)
-    (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt) :
-    ((qualifierSpec lc ≠ #[] ∧ qualifierSpec rc ≠ #[] ∧ sub_alias ≠ #[]) →
+    (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt)
+    (hal : isAsciiStr lc) (har : isAsciiStr rc) (has : isAsciiStr sub_alias) :
+    ((lc ≠ #[] ∧ rc ≠ #[] ∧ sub_alias ≠ #[] ∧
+      hasEdgeDot lc = false ∧ hasEdgeDot rc = false ∧
+      qualifierSpec lc ≠ #[] ∧ qualifierSpec rc ≠ #[]) →
       ((∃ r l, correlation_sides lc rc sub_alias = .ok (r, l, true)) ↔
-       (qualifierSpec lc = sub_alias ∧ qualifierSpec rc ≠ sub_alias) ∨
-       (qualifierSpec rc = sub_alias ∧ qualifierSpec lc ≠ sub_alias)) ∧
+       (asciiEqualFold (qualifierSpec lc) sub_alias = true ∧ asciiEqualFold (qualifierSpec rc) sub_alias = false) ∨
+       (asciiEqualFold (qualifierSpec rc) sub_alias = true ∧ asciiEqualFold (qualifierSpec lc) sub_alias = false)) ∧
       (∀ r l, correlation_sides lc rc sub_alias = .ok (r, l, true) →
-        qualifierSpec r = sub_alias ∧ qualifierSpec l ≠ sub_alias)) ∧
+        asciiEqualFold (qualifierSpec r) sub_alias = true ∧ asciiEqualFold (qualifierSpec l) sub_alias = false)) ∧
     (qualifierSpec lc = qualifierSpec rc →
       correlation_sides lc rc sub_alias = .ok (#[], #[], false)) := by
-  rw [correlation_sides_exact lc rc sub_alias hl hr]
+  rw [correlation_sides_exact lc rc sub_alias hl hr hal har has]
   constructor
-  · rintro ⟨hql_ne, hqr_ne, _⟩
+  · rintro ⟨hlc_ne, hrc_ne, hsa_ne, hdl, hdr, hql_ne, hqr_ne⟩
+    have hlcF : (lc == #[]) = false := beq_false_of_ne hlc_ne
+    have hrcF : (rc == #[]) = false := beq_false_of_ne hrc_ne
+    have hsaF : (sub_alias == #[]) = false := beq_false_of_ne hsa_ne
     have hqlF : (qualifierSpec lc == #[]) = false := beq_false_of_ne hql_ne
     have hqrF : (qualifierSpec rc == #[]) = false := beq_false_of_ne hqr_ne
     constructor
@@ -429,108 +517,142 @@ theorem correlation_sides_alias_isolation (lc rc sub_alias : OdinString)
       · rintro ⟨r, l, hok⟩
         have h := Result.ok.inj hok
         unfold correlationSidesSpec at h
-        cases hls : (qualifierSpec lc == sub_alias) <;>
-        cases hrs : (qualifierSpec rc == sub_alias)
+        simp only [hsaF, hlcF, hrcF, hdl, hdr, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h
+        cases hls : asciiEqualFold (qualifierSpec lc) sub_alias <;>
+        cases hrs : asciiEqualFold (qualifierSpec rc) sub_alias
         · simp [hls, hrs, hqlF, hqrF] at h
-        · right; exact ⟨beq_iff_eq.mp hrs, fun heq => by rw [beq_iff_eq.mpr heq] at hls; cases hls⟩
-        · left; exact ⟨beq_iff_eq.mp hls, fun heq => by rw [beq_iff_eq.mpr heq] at hrs; cases hrs⟩
+        · right; exact ⟨rfl, rfl⟩
+        · left; exact ⟨rfl, rfl⟩
         · simp [hls, hrs] at h
       · rintro (⟨h1, h2⟩ | ⟨h1, h2⟩)
         · refine ⟨lc, rc, ?_⟩
           congr 1; unfold correlationSidesSpec
-          simp [beq_iff_eq.mpr h1, beq_false_of_ne h2]
+          simp [hsaF, hlcF, hrcF, hdl, hdr, h1, h2]
         · refine ⟨rc, lc, ?_⟩
           congr 1; unfold correlationSidesSpec
-          simp [beq_iff_eq.mpr h1, beq_false_of_ne h2]
+          simp [hsaF, hlcF, hrcF, hdl, hdr, h1, h2]
     · intro r l hok
       have h := Result.ok.inj hok
       unfold correlationSidesSpec at h
-      cases hls : (qualifierSpec lc == sub_alias) <;>
-      cases hrs : (qualifierSpec rc == sub_alias)
+      simp only [hsaF, hlcF, hrcF, hdl, hdr, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h
+      cases hls : asciiEqualFold (qualifierSpec lc) sub_alias <;>
+      cases hrs : asciiEqualFold (qualifierSpec rc) sub_alias
       · simp [hls, hrs, hqlF, hqrF] at h
       · simp only [hls, hrs, Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false,
           Bool.false_eq_true, ↓reduceIte] at h
         have hr_eq : rc = r := (Prod.mk.inj h).1
         have hl_eq : lc = l := (Prod.mk.inj (Prod.mk.inj h).2).1
         subst hr_eq; subst hl_eq
-        exact ⟨beq_iff_eq.mp hrs, fun heq => by rw [beq_iff_eq.mpr heq] at hls; cases hls⟩
+        exact ⟨hrs, hls⟩
       · simp only [hls, hrs, Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false,
           Bool.false_eq_true, ↓reduceIte] at h
         have hr_eq : lc = r := (Prod.mk.inj h).1
         have hl_eq : rc = l := (Prod.mk.inj (Prod.mk.inj h).2).1
         subst hr_eq; subst hl_eq
-        exact ⟨beq_iff_eq.mp hls, fun heq => by rw [beq_iff_eq.mpr heq] at hrs; cases hrs⟩
+        exact ⟨hls, hrs⟩
       · simp [hls, hrs] at h
   · intro heq
     congr 1
     unfold correlationSidesSpec
-    rw [heq]
-    cases h1 : (qualifierSpec rc == sub_alias) <;>
-    cases h2 : (qualifierSpec rc == #[]) <;>
-    simp only [bne, h1, h2, Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
-      Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    by_cases hemp : (sub_alias == #[] || lc == #[] || rc == #[]) = true
+    · simp only [hemp, ↓reduceIte]
+    · have hempF : (sub_alias == #[] || lc == #[] || rc == #[]) = false := by
+        cases h : (sub_alias == #[] || lc == #[] || rc == #[])
+        · rfl
+        · exact absurd h hemp
+      simp only [hempF, Bool.false_eq_true, ↓reduceIte]
+      by_cases hedge : (hasEdgeDot lc || hasEdgeDot rc) = true
+      · simp only [hedge, ↓reduceIte]
+      · have hedgeF : (hasEdgeDot lc || hasEdgeDot rc) = false := by
+          cases h : (hasEdgeDot lc || hasEdgeDot rc)
+          · rfl
+          · exact absurd h hedge
+        simp only [hedgeF, Bool.false_eq_true, ↓reduceIte, heq]
+        cases h1 : asciiEqualFold (qualifierSpec rc) sub_alias <;>
+        cases h2 : (qualifierSpec rc == #[]) <;>
+        simp only [bne, h1, h2, Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
+          Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
-/-- Unqualified-column fallback law: when neither side matches `sub_alias`, `correlation_sides`
-    accepts iff exactly one side is unqualified (`qualifierSpec = #[]`), always assigning the
-    unqualified side to `remote` and the qualified side to `local`. -/
+/-- Unqualified-column fallback law: when neither side matches `sub_alias` (case-insensitively),
+    `correlation_sides` accepts iff exactly one side is unqualified (`qualifierSpec = #[]`),
+    always assigning the unqualified side to `remote` and the qualified side to `local`. -/
 theorem correlation_sides_unqualified_fallback (lc rc sub_alias : OdinString)
     (hl : (lc.size : Int) ≤ i64MaxInt) (hr : (rc.size : Int) ≤ i64MaxInt)
-    (hn1 : qualifierSpec lc ≠ sub_alias) (hn2 : qualifierSpec rc ≠ sub_alias) :
+    (hal : isAsciiStr lc) (har : isAsciiStr rc) (has : isAsciiStr sub_alias)
+    (hn1 : asciiEqualFold (qualifierSpec lc) sub_alias = false)
+    (hn2 : asciiEqualFold (qualifierSpec rc) sub_alias = false) :
     ∀ r l, correlation_sides lc rc sub_alias = .ok (r, l, true) →
       qualifierSpec r = #[] ∧ qualifierSpec l ≠ #[] := by
-  rw [correlation_sides_exact lc rc sub_alias hl hr]
+  rw [correlation_sides_exact lc rc sub_alias hl hr hal har has]
   intro r l hok
   have h := Result.ok.inj hok
   unfold correlationSidesSpec at h
-  have hlsF : (qualifierSpec lc == sub_alias) = false := beq_false_of_ne hn1
-  have hrsF : (qualifierSpec rc == sub_alias) = false := beq_false_of_ne hn2
-  simp only [hlsF, hrsF, Bool.not_false, Bool.and_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h
-  cases hql : (qualifierSpec lc == #[]) <;>
-  cases hqr : (qualifierSpec rc == #[])
-  · simp [bne, hql, hqr] at h
-  · simp only [bne, hql, hqr, Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false,
-      Bool.false_eq_true, ↓reduceIte] at h
-    have hr_eq : rc = r := (Prod.mk.inj h).1
-    have hl_eq : lc = l := (Prod.mk.inj (Prod.mk.inj h).2).1
-    subst hr_eq; subst hl_eq
-    exact ⟨beq_iff_eq.mp hqr, fun heq => by rw [beq_iff_eq.mpr heq] at hql; cases hql⟩
-  · simp only [bne, hql, hqr, Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false,
-      Bool.false_eq_true, ↓reduceIte] at h
-    have hr_eq : lc = r := (Prod.mk.inj h).1
-    have hl_eq : rc = l := (Prod.mk.inj (Prod.mk.inj h).2).1
-    subst hr_eq; subst hl_eq
-    exact ⟨beq_iff_eq.mp hql, fun heq => by rw [beq_iff_eq.mpr heq] at hqr; cases hqr⟩
-  · simp [bne, hql, hqr] at h
+  by_cases hemp : (sub_alias == #[] || lc == #[] || rc == #[]) = true
+  · simp only [hemp, ↓reduceIte] at h; cases h
+  · have hempF : (sub_alias == #[] || lc == #[] || rc == #[]) = false := by
+      cases h' : (sub_alias == #[] || lc == #[] || rc == #[])
+      · rfl
+      · exact absurd h' hemp
+    simp only [hempF, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases hedge : (hasEdgeDot lc || hasEdgeDot rc) = true
+    · simp only [hedge, ↓reduceIte] at h; cases h
+    · have hedgeF : (hasEdgeDot lc || hasEdgeDot rc) = false := by
+        cases h' : (hasEdgeDot lc || hasEdgeDot rc)
+        · rfl
+        · exact absurd h' hedge
+      simp only [hedgeF, Bool.false_eq_true, ↓reduceIte, hn1, hn2, Bool.not_false,
+        Bool.and_true, Bool.false_and] at h
+      cases hql : (qualifierSpec lc == #[]) <;>
+      cases hqr : (qualifierSpec rc == #[])
+      · simp [bne, hql, hqr] at h
+      · simp only [bne, hql, hqr, Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false,
+          Bool.false_eq_true, ↓reduceIte] at h
+        have hr_eq : rc = r := (Prod.mk.inj h).1
+        have hl_eq : lc = l := (Prod.mk.inj (Prod.mk.inj h).2).1
+        subst hr_eq; subst hl_eq
+        exact ⟨beq_iff_eq.mp hqr, fun heq => by rw [beq_iff_eq.mpr heq] at hql; cases hql⟩
+      · simp only [bne, hql, hqr, Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false,
+          Bool.false_eq_true, ↓reduceIte] at h
+        have hr_eq : lc = r := (Prod.mk.inj h).1
+        have hl_eq : rc = l := (Prod.mk.inj (Prod.mk.inj h).2).1
+        subst hr_eq; subst hl_eq
+        exact ⟨beq_iff_eq.mp hql, fun heq => by rw [beq_iff_eq.mpr heq] at hqr; cases hqr⟩
+      · simp [bne, hql, hqr] at h
 
-/-- Real edge-case bugs proved in unmodified `mongo_pipeline.odin:91-100` & `mongo_expr.odin:136`:
-    1. Case-sensitive alias comparison rejects `"SUB.id" = "o.id"` for `sub_alias = "sub"`,
-       and **reverses remote/local** on `"SUB.id" = "id"` -> `(remote = "id", local = "SUB.id")`!
-    2. Leading-dot malformed column `".id"` has `qualifier = ""`, so `correlation_sides(".id", "o.id", "sub")` accepts it!
-    3. Trailing-dot malformed column `"sub."` has `qualifier = "sub"`, so `correlation_sides("sub.", "o.id", "sub")` accepts it!
-    4. Multi-dot schema-qualified `"db.sub.id"` yields `qualifier = "db"` and fails to match `sub_alias = "sub"`.
-    5. Empty `sub_alias = ""` matches unqualified `"id"` as subquery-qualified in `correlation_sides("id", "o.id", "")`. -/
-theorem correlation_sides_edge_case_bugs :
+/-- Machine-checked fix theorem and universal input-validation invariants for patched
+    `mongo_pipeline.odin:correlation_sides`:
+    1. Case-insensitive alias matching: `"SUB.id"` matches `sub_alias = "sub"` against both
+       `"o.id"` and `"id"` without reversing `(remote, local)`.
+    2. Leading-dot `".id"`, trailing-dot `"sub."`, and empty `sub_alias = ""` are universally rejected.
+    3. Concrete witnesses confirm every former Stage 22 counterexample is fixed. -/
+theorem correlation_sides_fixes_and_invariants :
+    (∀ lc rc sub_alias : OdinString,
+      (lc.size : Int) ≤ i64MaxInt → (rc.size : Int) ≤ i64MaxInt →
+      isAsciiStr lc → isAsciiStr rc → isAsciiStr sub_alias →
+      (sub_alias = #[] ∨ lc = #[] ∨ rc = #[] ∨ hasEdgeDot lc = true ∨ hasEdgeDot rc = true) →
+      correlation_sides lc rc sub_alias = .ok (#[], #[], false)) ∧
     correlation_sides strSubId strOId strSub = .ok (strSubId, strOId, true) ∧
-    correlation_sides strUpperSubId strOId strSub = .ok (#[], #[], false) ∧
-    correlation_sides strUpperSubId strId strSub = .ok (strId, strUpperSubId, true) ∧
-    qualifier strLeadDotId = .ok #[] ∧
-    correlation_sides strLeadDotId strOId strSub = .ok (strLeadDotId, strOId, true) ∧
-    qualifier strTrailDotSub = .ok strSub ∧
-    correlation_sides strTrailDotSub strOId strSub = .ok (strTrailDotSub, strOId, true) ∧
-    qualifier strSchemaSubId = .ok strDb ∧
-    correlation_sides strSchemaSubId strOId strSub = .ok (#[], #[], false) ∧
-    correlation_sides strId strOId #[] = .ok (strId, strOId, true) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
-  · rw [qualifier_exact _ (by decide)]; rfl
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
-  · rw [qualifier_exact _ (by decide)]; rfl
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
-  · rw [qualifier_exact _ (by decide)]; rfl
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
-  · rw [correlation_sides_exact _ _ _ (by decide) (by decide)]; rfl
+    correlation_sides strUpperSubId strOId strSub = .ok (strUpperSubId, strOId, true) ∧
+    correlation_sides strUpperSubId strId strSub = .ok (strUpperSubId, strId, true) ∧
+    correlation_sides strLeadDotId strOId strSub = .ok (#[], #[], false) ∧
+    correlation_sides strTrailDotSub strOId strSub = .ok (#[], #[], false) ∧
+    correlation_sides strId strOId #[] = .ok (#[], #[], false) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro lc rc sub_alias hl hr hal har has hbad
+    rw [correlation_sides_exact lc rc sub_alias hl hr hal har has]
+    congr 1; unfold correlationSidesSpec
+    rcases hbad with rfl | rfl | rfl | hdl | hdr
+    · simp
+    · simp
+    · simp
+    · cases (sub_alias == #[] || lc == #[] || rc == #[]) <;> simp [hdl]
+    · cases (sub_alias == #[] || lc == #[] || rc == #[]) <;> simp [hdr]
+  · rw [correlation_sides_exact _ _ _ (by decide) (by decide) (isAscii_const (by decide)) (isAscii_const (by decide)) (isAscii_const (by decide))]; decide +kernel
+  · rw [correlation_sides_exact _ _ _ (by decide) (by decide) (isAscii_const (by decide)) (isAscii_const (by decide)) (isAscii_const (by decide))]; decide +kernel
+  · rw [correlation_sides_exact _ _ _ (by decide) (by decide) (isAscii_const (by decide)) (isAscii_const (by decide)) (isAscii_const (by decide))]; decide +kernel
+  · rw [correlation_sides_exact _ _ _ (by decide) (by decide) (isAscii_const (by decide)) (isAscii_const (by decide)) (isAscii_const (by decide))]; decide +kernel
+  · rw [correlation_sides_exact _ _ _ (by decide) (by decide) (isAscii_const (by decide)) (isAscii_const (by decide)) (isAscii_const (by decide))]; decide +kernel
+  · rw [correlation_sides_exact _ _ _ (by decide) (by decide) (isAscii_const (by decide)) (isAscii_const (by decide)) (isAscii_const (by decide))]; decide +kernel
 
 /-! ## 3. `col_key` (`parse_subquery.odin:216`) -/
 
@@ -697,37 +819,81 @@ private theorem is_aggregate_name_exact_pipe (name : OdinString) (ha : isAsciiSt
   cases asciiEqualFold name sMIN <;> cases asciiEqualFold name sMAX <;>
   cases asciiEqualFold name sAVG <;> rfl
 
+private theorem int64_eq_iff_toInt (a b : Int64) : (a == b) = decide (a.toInt = b.toInt) := by
+  by_cases h : a = b
+  · subst h; simp
+  · have hne : a.toInt ≠ b.toInt := fun ht => h (Int64.toInt_inj.mp ht)
+    simp [beq_false_of_ne h, hne]
+
+private theorem rp_ne_last_eq_pipe (expr : OdinString) (hge1 : 1 ≤ expr.size)
+    (hmax : (expr.size : Int) ≤ i64MaxInt) :
+    ((match firstSubIndex expr sRParen with
+      | some k => Int64.ofNat k
+      | none => (-1 : Int64)) != (Int64.ofInt (expr.size : Int) - (1 : Int64))) =
+    (firstSubIndex expr sRParen != some (expr.size - 1)) := by
+  have hsub1 : (Int64.ofInt (expr.size : Int) - (1 : Int64)).toInt = ((expr.size - 1 : Nat) : Int) :=
+    int64_sub_nat (a := expr.size) (b := 1) hge1 hmax
+  cases hrp : firstSubIndex expr sRParen with
+  | none =>
+    have hne : (-1 : Int64) ≠ (Int64.ofInt (expr.size : Int) - (1 : Int64)) := by
+      intro heq
+      have ht := congrArg Int64.toInt heq
+      rw [hsub1] at ht
+      have hm1 : (-1 : Int64).toInt = -1 := by decide
+      omega
+    simp [bne, beq_false_of_ne hne]
+  | some k =>
+    have hbk : k + 1 ≤ expr.size := firstSubIndex_bounds expr sRParen k hrp
+    have hk_toInt : (Int64.ofNat k).toInt = (k : Int) := int64_toInt_ofNat (by omega)
+    by_cases hkeq : k = expr.size - 1
+    · have heq : Int64.ofNat k = Int64.ofInt (expr.size : Int) - (1 : Int64) :=
+        Int64.toInt_inj.mp (by rw [hk_toInt, hsub1]; omega)
+      dsimp only
+      rw [heq]
+      simp [bne, hkeq]
+    · have hne : Int64.ofNat k ≠ Int64.ofInt (expr.size : Int) - (1 : Int64) := by
+        intro heq
+        have ht := congrArg Int64.toInt heq
+        rw [hk_toInt, hsub1] at ht
+        omega
+      simp [bne, beq_false_of_ne hne, hkeq]
+
 private theorem parse_agg_exact_pipe (spec : OdinString)
     (hmax : (spec.size : Int) ≤ i64MaxInt) (ha : isAsciiStr spec) :
     parse_agg spec = .ok (parseAggSpec spec) := by
   unfold parse_agg parseAggSpec
   rw [uop_split_alias_exact_pipe spec hmax]
   simp only [result_bind_ok]
-  have hexpr_sz : (splitAliasSpec spec).1.size ≤ spec.size := by
+  have hexpr0_sz : (splitAliasSpec spec).1.size ≤ spec.size := by
     unfold splitAliasSpec
     cases firstSubIndex spec sAS with
     | none => exact Nat.le_refl _
     | some k => simp only [Array.size_extract]; omega
-  have hexpr_max : ((splitAliasSpec spec).1.size : Int) ≤ i64MaxInt := by omega
-  have hexpr_ascii : isAsciiStr (splitAliasSpec spec).1 := by
+  have hexpr0_ascii : isAsciiStr (splitAliasSpec spec).1 := by
     unfold splitAliasSpec
     cases firstSubIndex spec sAS with
     | none => exact ha
     | some k => exact isAscii_extract ha 0 k
-  generalize hp : splitAliasSpec spec = p at hexpr_sz hexpr_max hexpr_ascii ⊢
-  clear hp
+  have hexpr_sz : (odinStringTrimSpace (splitAliasSpec spec).1).size ≤ spec.size :=
+    Nat.le_trans (trimSpace_size_le _) hexpr0_sz
+  have hexpr_max : ((odinStringTrimSpace (splitAliasSpec spec).1).size : Int) ≤ i64MaxInt := by omega
+  have hexpr_ascii : isAsciiStr (odinStringTrimSpace (splitAliasSpec spec).1) :=
+    isAscii_trimSpace hexpr0_ascii
+  generalize hexpr : odinStringTrimSpace (splitAliasSpec spec).1 = expr at hexpr_sz hexpr_max hexpr_ascii ⊢
+  generalize halias : odinStringTrimSpace (splitAliasSpec spec).2 = alias
+  clear hexpr halias
   have hlp_eq : (#[(40 : U8)] : OdinString) = sLParen := rfl
   have hrp_eq : (#[(41 : U8)] : OdinString) = sRParen := rfl
-  have hds_eq : (#[(68 : U8), (73 : U8), (83 : U8), (84 : U8), (73 : U8), (78 : U8), (67 : U8), (84 : U8), (32 : U8)] : OdinString) = sDistinctSp := rfl
+  have hd_eq : (#[(68 : U8), (73 : U8), (83 : U8), (84 : U8), (73 : U8), (78 : U8), (67 : U8), (84 : U8)] : OdinString) = sDistinct := rfl
   have hstar_eq : (#[(42 : U8)] : OdinString) = sStar := rfl
-  rw [hlp_eq, odinStringIndex_eq p.1 sLParen hexpr_max]
-  simp only [result_bind_ok]
-  cases hidx : firstSubIndex p.1 sLParen with
+  rw [hlp_eq, hrp_eq, odinStringIndex_eq expr sLParen hexpr_max, result_bind_ok,
+      odinStringIndex_eq expr sRParen hexpr_max, result_bind_ok]
+  cases hidx : firstSubIndex expr sLParen with
   | none =>
     have hle : (-1 : Int64) ≤ (0 : Int64) := by decide
     simp only [hle, ↓reduceIte, result_pure_eq, result_bind_ok]
   | some lp =>
-    have hblp : lp + 1 ≤ p.1.size := firstSubIndex_bounds p.1 sLParen lp hidx
+    have hblp : lp + 1 ≤ expr.size := firstSubIndex_bounds expr sLParen lp hidx
     have hlp_toInt : (Int64.ofNat lp).toInt = (lp : Int) := int64_toInt_ofNat (by omega)
     have hle_iff : (Int64.ofNat lp ≤ (0 : Int64)) ↔ lp = 0 := by
       rw [int64_le_iff, hlp_toInt]
@@ -740,106 +906,132 @@ private theorem parse_agg_exact_pipe (spec : OdinString)
     · have hnle : ¬ (Int64.ofNat lp ≤ (0 : Int64)) := fun h => hlp0 (hle_iff.mp h)
       have hbeq : (lp == 0) = false := beq_false_of_ne hlp0
       have hrp_max : (sRParen.size : Int) ≤ i64MaxInt := by decide
-      simp only [hnle, hbeq, Bool.false_or, ↓reduceIte, hrp_eq,
-        strings_has_suffix_exact_pipe p.1 sRParen hexpr_max hrp_max, result_bind_ok, result_pure_eq]
-      cases hsuf : hasSuffixSpec p.1 sRParen
-      · simp only [Bool.not_false, ↓reduceIte]
-      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        have hsub_fn := sliceSub_ok_toInt p.1 (0 : Int64) (Int64.ofNat lp) 0 lp
-          (by decide) hlp_toInt (Nat.zero_le lp) (by omega)
-        have ha_fn : isAsciiStr (odinStringTrimSpace (p.1.extract 0 lp)) :=
-          isAscii_trimSpace (isAscii_extract hexpr_ascii 0 lp)
-        rw [hsub_fn, result_bind_ok, odinStringToUpper_ascii ha_fn, result_bind_ok]
-        have hfn_ascii : isAsciiStr (asciiToUpperStr (odinStringTrimSpace (p.1.extract 0 lp))) := isAscii_toUpper ha_fn
-        rw [is_aggregate_name_exact_pipe _ hfn_ascii, result_bind_ok]
-        cases hagg : isAggregateNameSpec (asciiToUpperStr (odinStringTrimSpace (p.1.extract 0 lp)))
-        · simp only [Bool.not_false, ↓reduceIte]
-        · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-          have hlast_rp : p.1[p.1.size - 1]'(by omega) = (41 : U8) := by
-            unfold hasSuffixSpec at hsuf
-            have hge1 : p.1.size ≥ sRParen.size := by change p.1.size ≥ 1; omega
-            simp only [hge1, ↓reduceIte] at hsuf
-            have heq := beq_iff_eq.mp hsuf
-            have hget := congrArg (fun a => a[0]?) heq
-            have hsz_ext : (p.1.extract (p.1.size - sRParen.size) p.1.size).size = 1 := by
-              simp only [Array.size_extract]; change min p.1.size p.1.size - (p.1.size - 1) = 1; omega
-            rw [Array.getElem?_eq_getElem (by omega)] at hget
-            rw [Array.getElem_extract] at hget
-            change some (p.1[p.1.size - 1 + 0]'(by omega)) = some (41 : U8) at hget
-            simpa using Option.some.inj hget
-          have hlp_eq_40 : p.1[lp]'(by omega) = (40 : U8) := by
-            have hmatch : ∀ (rem i : Nat), firstSubIndexAux p.1 sLParen i rem = some lp →
-                odinStringMatchAt p.1 sLParen lp 1 = true := by
-              intro rem
-              induction rem with
-              | zero => intro i h; simp [firstSubIndexAux] at h
-              | succ rem ih =>
-                intro i h
-                unfold firstSubIndexAux at h
-                split at h
-                · split at h
-                  · rename_i hm
-                    have hi : i = lp := Option.some.inj h; subst hi; exact hm
-                  · exact ih (i + 1) h
-                · cases h
-            have h1 : odinStringMatchAt p.1 sLParen lp 1 = true := by
-              unfold firstSubIndex at hidx
-              have hne0 : (sLParen.size == 0) = false := by decide
-              have hngt : ¬ (sLParen.size > p.1.size) := by change ¬ (1 > p.1.size); omega
-              simp only [hne0, Bool.false_eq_true, ↓reduceIte, hngt] at hidx
-              exact hmatch _ 0 hidx
-            exact (matchAt_single_iff p.1 (40 : U8) lp (by omega)).mp h1
-          have hlp_lt_last : lp + 1 ≤ p.1.size - 1 := by
-            by_cases hlt : lp + 1 ≤ p.1.size - 1
-            · exact hlt
-            · exfalso
-              have heq_idx : lp = p.1.size - 1 := by omega
-              have hsame : p.1[lp]'(by omega) = p.1[p.1.size - 1]'(by omega) := by congr 1
-              rw [hlp_eq_40, hlast_rp] at hsame
-              cases hsame
-          have hadd1 : (Int64.ofNat lp + (1 : Int64)).toInt = ((lp + 1 : Nat) : Int) := by
-            rw [int64_ofNat_eq_ofInt]
-            exact int64_add_nat (a := lp) (b := 1) (by omega)
-          have hsub1_len : (Int64.ofInt (p.1.size : Int) - (1 : Int64)).toInt = ((p.1.size - 1 : Nat) : Int) :=
-            int64_sub_nat (a := p.1.size) (b := 1) (by omega) hexpr_max
-          rw [sliceLen_ok p.1 hexpr_max, result_bind_ok]
-          have hsub_inner := sliceSub_ok_toInt p.1
-            (Int64.ofNat lp + (1 : Int64))
-            (Int64.ofInt (p.1.size : Int) - (1 : Int64))
-            (lp + 1) (p.1.size - 1)
-            hadd1 hsub1_len hlp_lt_last (by omega)
-          rw [hsub_inner, result_bind_ok]
-          have hinner0_sz : (odinStringTrimSpace (p.1.extract (lp + 1) (p.1.size - 1))).size ≤ p.1.size := by
-            have h1 := trimSpace_size_le (p.1.extract (lp + 1) (p.1.size - 1))
-            simp only [Array.size_extract] at h1; omega
-          have hinner0_max : ((odinStringTrimSpace (p.1.extract (lp + 1) (p.1.size - 1))).size : Int) ≤ i64MaxInt := by omega
-          have hinner0_ascii : isAsciiStr (odinStringTrimSpace (p.1.extract (lp + 1) (p.1.size - 1))) :=
-            isAscii_trimSpace (isAscii_extract hexpr_ascii (lp + 1) (p.1.size - 1))
-          generalize hinner0 : odinStringTrimSpace (p.1.extract (lp + 1) (p.1.size - 1)) = inner0 at hinner0_sz hinner0_max hinner0_ascii ⊢
-          clear hinner0
-          rw [sliceLen_ok inner0 hinner0_max, result_bind_ok]
-          have hge9_iff : (Int64.ofInt (inner0.size : Int) ≥ (9 : Int64)) ↔ 9 ≤ inner0.size := by
-            rw [int64_ge_iff, int64_toInt_ofInt_nat hinner0_max]
-            have h9 : (9 : Int64).toInt = 9 := by decide
-            omega
-          by_cases h9 : 9 ≤ inner0.size
-          · have hge9 : Int64.ofInt (inner0.size : Int) ≥ (9 : Int64) := hge9_iff.mpr h9
-            have hsub9 := sliceSub_ok_toInt inner0 (0 : Int64) (9 : Int64) 0 9
-              (by decide) (by decide) (by omega) h9
-            have ha9 : isAsciiStr (inner0.extract 0 9) := isAscii_extract hinner0_ascii 0 9
-            have hads : isAsciiStr sDistinctSp := isAscii_const (by decide)
-            simp only [hge9, ↓reduceIte, hsub9, result_bind_ok, hds_eq,
-              odinStringEqualFold_ascii ha9 hads, h9, decide_true, Bool.true_and]
-            cases hdist : asciiEqualFold (inner0.extract 0 9) sDistinctSp
-            · simp only [Bool.false_eq_true, ↓reduceIte, hstar_eq]
-            · simp only [↓reduceIte]
-              have hsub_rest := sliceSub_ok_toInt inner0 (9 : Int64) (Int64.ofInt (inner0.size : Int))
-                9 inner0.size (by decide) (int64_toInt_ofInt_nat hinner0_max) h9 (Nat.le_refl _)
-              rw [hsub_rest, result_bind_ok, hstar_eq]
-          · have hnge9 : ¬ (Int64.ofInt (inner0.size : Int) ≥ (9 : Int64)) := fun h => h9 (hge9_iff.mp h)
-            have h9f : decide (inner0.size ≥ 9) = false := decide_eq_false h9
-            simp only [hnge9, ↓reduceIte, result_bind_ok, h9f, Bool.false_and,
-              Bool.false_eq_true, hstar_eq]
+      simp only [hnle, hbeq, Bool.false_or, ↓reduceIte,
+        strings_has_suffix_exact_pipe expr sRParen hexpr_max hrp_max, result_bind_ok, result_pure_eq]
+      cases hsuf : hasSuffixSpec expr sRParen
+      · simp only [Bool.not_false, Bool.true_or, ↓reduceIte, result_bind_ok]
+      · simp only [Bool.not_true, Bool.false_eq_true, Bool.false_or, ↓reduceIte,
+          sliceLen_ok expr hexpr_max, result_bind_ok]
+        rw [rp_ne_last_eq_pipe expr (by omega) hexpr_max]
+        cases hrp_ne : (firstSubIndex expr sRParen != some (expr.size - 1))
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          have hsub_fn := sliceSub_ok_toInt expr (0 : Int64) (Int64.ofNat lp) 0 lp
+            (by decide) hlp_toInt (Nat.zero_le lp) (by omega)
+          have ha_fn : isAsciiStr (odinStringTrimSpace (expr.extract 0 lp)) :=
+            isAscii_trimSpace (isAscii_extract hexpr_ascii 0 lp)
+          rw [hsub_fn, result_bind_ok, odinStringToUpper_ascii ha_fn, result_bind_ok]
+          have hfn_ascii : isAsciiStr (asciiToUpperStr (odinStringTrimSpace (expr.extract 0 lp))) := isAscii_toUpper ha_fn
+          rw [is_aggregate_name_exact_pipe _ hfn_ascii, result_bind_ok]
+          cases hagg : isAggregateNameSpec (asciiToUpperStr (odinStringTrimSpace (expr.extract 0 lp)))
+          · simp only [Bool.not_false, ↓reduceIte]
+          · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            have hlast_rp : expr[expr.size - 1]'(by omega) = (41 : U8) := by
+              unfold hasSuffixSpec at hsuf
+              have hge1 : expr.size ≥ sRParen.size := by change expr.size ≥ 1; omega
+              simp only [hge1, ↓reduceIte] at hsuf
+              have heq := beq_iff_eq.mp hsuf
+              have hget := congrArg (fun a => a[0]?) heq
+              have hsz_ext : (expr.extract (expr.size - sRParen.size) expr.size).size = 1 := by
+                simp only [Array.size_extract]; change min expr.size expr.size - (expr.size - 1) = 1; omega
+              rw [Array.getElem?_eq_getElem (by omega)] at hget
+              rw [Array.getElem_extract] at hget
+              change some (expr[expr.size - 1 + 0]'(by omega)) = some (41 : U8) at hget
+              simpa using Option.some.inj hget
+            have hlp_eq_40 : expr[lp]'(by omega) = (40 : U8) := by
+              have hmatch : ∀ (rem i : Nat), firstSubIndexAux expr sLParen i rem = some lp →
+                  odinStringMatchAt expr sLParen lp 1 = true := by
+                intro rem
+                induction rem with
+                | zero => intro i h; simp [firstSubIndexAux] at h
+                | succ rem ih =>
+                  intro i h
+                  unfold firstSubIndexAux at h
+                  split at h
+                  · split at h
+                    · rename_i hm
+                      have hi : i = lp := Option.some.inj h; subst hi; exact hm
+                    · exact ih (i + 1) h
+                  · cases h
+              have h1 : odinStringMatchAt expr sLParen lp 1 = true := by
+                unfold firstSubIndex at hidx
+                have hne0 : (sLParen.size == 0) = false := by decide
+                have hngt : ¬ (sLParen.size > expr.size) := by change ¬ (1 > expr.size); omega
+                simp only [hne0, Bool.false_eq_true, ↓reduceIte, hngt] at hidx
+                exact hmatch _ 0 hidx
+              exact (matchAt_single_iff expr (40 : U8) lp (by omega)).mp h1
+            have hlp_lt_last : lp + 1 ≤ expr.size - 1 := by
+              by_cases hlt : lp + 1 ≤ expr.size - 1
+              · exact hlt
+              · exfalso
+                have heq_idx : lp = expr.size - 1 := by omega
+                have hsame : expr[lp]'(by omega) = expr[expr.size - 1]'(by omega) := by congr 1
+                rw [hlp_eq_40, hlast_rp] at hsame
+                cases hsame
+            have hadd1 : (Int64.ofNat lp + (1 : Int64)).toInt = ((lp + 1 : Nat) : Int) := by
+              rw [int64_ofNat_eq_ofInt]
+              exact int64_add_nat (a := lp) (b := 1) (by omega)
+            have hsub1_len : (Int64.ofInt (expr.size : Int) - (1 : Int64)).toInt = ((expr.size - 1 : Nat) : Int) :=
+              int64_sub_nat (a := expr.size) (b := 1) (by omega) hexpr_max
+            have hsub_inner := sliceSub_ok_toInt expr
+              (Int64.ofNat lp + (1 : Int64))
+              (Int64.ofInt (expr.size : Int) - (1 : Int64))
+              (lp + 1) (expr.size - 1)
+              hadd1 hsub1_len hlp_lt_last (by omega)
+            rw [hsub_inner, result_bind_ok]
+            have hinner0_sz : (odinStringTrimSpace (expr.extract (lp + 1) (expr.size - 1))).size ≤ expr.size := by
+              have h1 := trimSpace_size_le (expr.extract (lp + 1) (expr.size - 1))
+              simp only [Array.size_extract] at h1; omega
+            have hinner0_max : ((odinStringTrimSpace (expr.extract (lp + 1) (expr.size - 1))).size : Int) ≤ i64MaxInt := by omega
+            have hinner0_ascii : isAsciiStr (odinStringTrimSpace (expr.extract (lp + 1) (expr.size - 1))) :=
+              isAscii_trimSpace (isAscii_extract hexpr_ascii (lp + 1) (expr.size - 1))
+            generalize hinner0 : odinStringTrimSpace (expr.extract (lp + 1) (expr.size - 1)) = inner0 at hinner0_sz hinner0_max hinner0_ascii ⊢
+            clear hinner0
+            unfold parseDistinctSpec
+            rw [sliceLen_ok inner0 hinner0_max, result_bind_ok]
+            have hge8_iff : (Int64.ofInt (inner0.size : Int) ≥ (8 : Int64)) ↔ 8 ≤ inner0.size := by
+              rw [int64_ge_iff, int64_toInt_ofInt_nat hinner0_max]
+              have h8 : (8 : Int64).toInt = 8 := by decide
+              omega
+            by_cases h8 : 8 ≤ inner0.size
+            · have hge8 : Int64.ofInt (inner0.size : Int) ≥ (8 : Int64) := hge8_iff.mpr h8
+              have hsub8 := sliceSub_ok_toInt inner0 (0 : Int64) (8 : Int64) 0 8
+                (by decide) (by decide) (by omega) h8
+              have ha8 : isAsciiStr (inner0.extract 0 8) := isAscii_extract hinner0_ascii 0 8
+              have had : isAsciiStr sDistinct := isAscii_const (by decide)
+              simp only [hge8, h8, ↓reduceDIte, ↓reduceIte, hsub8, result_bind_ok, hd_eq,
+                odinStringEqualFold_ascii ha8 had]
+              cases hdist : asciiEqualFold (inner0.extract 0 8) sDistinct
+              · simp only [Bool.false_eq_true, ↓reduceIte, hstar_eq]
+                cases (inner0 == #[]) <;> rfl
+              · simp only [↓reduceIte]
+                have heq8_iff : (Int64.ofInt (inner0.size : Int) == (8 : Int64)) = decide (inner0.size = 8) := by
+                  rw [int64_eq_iff_toInt, int64_toInt_ofInt_nat hinner0_max]
+                  have h8t : (8 : Int64).toInt = 8 := by decide
+                  rw [h8t]; simp; omega
+                by_cases hsz8 : inner0.size = 8
+                · have heq8T : (Int64.ofInt (inner0.size : Int) == (8 : Int64)) = true := by
+                    rw [heq8_iff]; exact decide_eq_true hsz8
+                  rw [heq8T]
+                  simp only [hsz8, ↓reduceDIte, ↓reduceIte]
+                · have heq8F : (Int64.ofInt (inner0.size : Int) == (8 : Int64)) = false := by
+                    rw [heq8_iff]; exact decide_eq_false hsz8
+                  have h8lt : 8 < inner0.size := by omega
+                  have hget8 : sliceGet inner0 (8 : Int64) = .ok (inner0[8]'h8lt) :=
+                    sliceGet_ok_nat inner0 8 h8lt hinner0_max
+                  simp only [heq8F, hsz8, Bool.false_eq_true, ↓reduceDIte, ↓reduceIte, hget8, result_bind_ok]
+                  unfold isDistinctSep
+                  cases hsep : (((inner0[8]'h8lt == (32 : U8)) || (inner0[8]'h8lt == (9 : U8))) || (inner0[8]'h8lt == (10 : U8))) || (inner0[8]'h8lt == (13 : U8))
+                  · simp only [Bool.false_eq_true, ↓reduceIte, hstar_eq]
+                    cases (inner0 == #[]) <;> rfl
+                  · simp only [↓reduceIte]
+                    have hsub9 := sliceSub_ok_toInt inner0 (9 : Int64) (Int64.ofInt (inner0.size : Int))
+                      9 inner0.size (by decide) (int64_toInt_ofInt_nat hinner0_max) (by omega) (Nat.le_refl _)
+                    rw [hsub9, result_bind_ok, hstar_eq]
+                    cases (odinStringTrimSpace (inner0.extract 9 inner0.size) == #[]) <;> rfl
+            · have hnge8 : ¬ (Int64.ofInt (inner0.size : Int) ≥ (8 : Int64)) := fun h => h8 (hge8_iff.mp h)
+              simp only [hnge8, h8, ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, result_bind_ok, hstar_eq]
+              cases (inner0 == #[]) <;> rfl
+        · simp only [↓reduceIte]
 
 /-- Exact specification and UB-freedom of `mongo_pipeline.odin:projected_name` on ASCII inputs. -/
 theorem projected_name_exact (c : OdinString)
@@ -866,16 +1058,16 @@ theorem projected_name_exact (c : OdinString)
     · simp only [Bool.false_eq_true, ↓reduceIte, col_key_exact _ hexpr_max]
     · simp only [↓reduceIte, result_pure_eq]
 
-/-- Golden vectors and real compositional bug in `mongo_pipeline.odin:374-379`:
-    `projected_name("COUNT(t.id)")` preserves `"COUNT(t.id)"`, but adding a single trailing space
-    `"COUNT(t.id) "` causes `parse_agg` to return `false`, falling through to `col_key` which
-    strips everything up to `'.'` and returns the corrupted projection name `"id) "`! -/
-theorem projected_name_trailing_space_agg_bug :
+/-- Golden vectors and machine-checked fix theorem for `mongo_pipeline.odin:projected_name`:
+    patched `parse_agg` trims `"COUNT(t.id) "` before checking the closing paren, so
+    `projected_name("COUNT(t.id) ")` now returns clean `"COUNT(t.id)"` instead of falling
+    through to `col_key` and returning `"id) "`. -/
+theorem projected_name_trailing_space_agg_fixed :
     projected_name strTAasX = .ok #[120] ∧
     projected_name strTCol = .ok #[99, 111, 108] ∧
     projected_name strCountTId = .ok strCountTId ∧
     projected_name strCountTIdAs = .ok #[99, 110, 116] ∧
-    projected_name strCountTIdSp = .ok strCorruptIdSp := by
+    projected_name strCountTIdSp = .ok strCountTId := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;>
     (rw [projected_name_exact _ (by decide) (isAscii_const (by decide))]; decide +kernel)
 

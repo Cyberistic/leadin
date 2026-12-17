@@ -61,9 +61,9 @@ def es_to_uint32 (bits : U64) : Result U32 := do
     mag := __asgn_9
   else do
     let __init_10 : U64 := (exp - (1075 : U64))
-    let mut shift : U64 := __init_10
-    let __asgn_11 : U32 := (← u32Shl ((u64ToU32 (mant))) ((u64ToU32 (shift))))
-    mag := __asgn_11
+    let mut __shift_11 : U64 := __init_10
+    let __asgn_12 : U32 := (← u32Shl ((u64ToU32 (mant))) ((u64ToU32 (__shift_11))))
+    mag := __asgn_12
   if (((((← u64Shr (bits) ((63 : U64)))) &&& (1 : U64))) != (0 : U64)) then do
     return ((0 : U32) - mag)
   return mag
@@ -75,8 +75,8 @@ def es_to_uint16 (bits : U64) : Result U16 := do
   return (u32ToU16 ((← es_to_uint32 (bits))))
 
 def es_to_int16 (bits : U64) : Result I32 := do
-  let __init_12 : I32 := (i64ToI32 ((u16ToI64 ((← es_to_uint16 (bits))))))
-  let mut v : I32 := __init_12
+  let __init_13 : I32 := (i64ToI32 ((u16ToI64 ((← es_to_uint16 (bits))))))
+  let mut v : I32 := __init_13
   if (v >= (32768 : I32)) then do
     return (v - (65536 : I32))
   return v
@@ -88,10 +88,10 @@ def es_to_int8 (bits : U64) : Result I8 := do
   return (u8ToI8 ((← es_to_uint8 (bits))))
 
 def es_to_uint8_clamp (bits : U64) : Result U8 := do
-  let __init_13 : U64 := (((← u64Shr (bits) ((52 : U64)))) &&& (2047 : U64))
-  let mut exp : U64 := __init_13
-  let __init_14 : U64 := (bits &&& (4503599627370495 : U64))
-  let mut frac : U64 := __init_14
+  let __init_14 : U64 := (((← u64Shr (bits) ((52 : U64)))) &&& (2047 : U64))
+  let mut exp : U64 := __init_14
+  let __init_15 : U64 := (bits &&& (4503599627370495 : U64))
+  let mut frac : U64 := __init_15
   if ((exp == (2047 : U64)) && (frac != (0 : U64))) then do
     return (0 : U8)
   if (((((← u64Shr (bits) ((63 : U64)))) &&& (1 : U64))) != (0 : U64)) then do
@@ -102,47 +102,47 @@ def es_to_uint8_clamp (bits : U64) : Result U8 := do
     return (0 : U8)
   if (exp == (1022 : U64)) then do
     return (1 : U8)
-  let __init_15 : U64 := ((4503599627370496 : U64) ||| frac)
-  let mut mant : U64 := __init_15
-  let __init_16 : U64 := ((1075 : U64) - exp)
-  let mut shift : U64 := __init_16
-  let __init_17 : U64 := (shift - (1 : U64))
-  let mut half_shift : U64 := __init_17
-  let __init_18 : U64 := (← u64Shr (mant) (shift))
-  let mut f : U64 := __init_18
-  let __init_19 : U64 := (((← u64Shr (mant) (half_shift))) &&& (1 : U64))
-  let mut half_bit : U64 := __init_19
+  let __init_16 : U64 := ((4503599627370496 : U64) ||| frac)
+  let mut mant : U64 := __init_16
+  let __init_17 : U64 := ((1075 : U64) - exp)
+  let mut shift : U64 := __init_17
+  let __init_18 : U64 := (shift - (1 : U64))
+  let mut half_shift : U64 := __init_18
+  let __init_19 : U64 := (← u64Shr (mant) (shift))
+  let mut f : U64 := __init_19
+  let __init_20 : U64 := (((← u64Shr (mant) (half_shift))) &&& (1 : U64))
+  let mut half_bit : U64 := __init_20
   if (half_bit == (0 : U64)) then do
     return (u64ToU8 (f))
-  let __init_20 : U64 := (((← u64Shl ((1 : U64)) (half_shift))) - (1 : U64))
-  let mut low_mask : U64 := __init_20
-  let __init_21 : U64 := (mant &&& low_mask)
-  let mut low_bits : U64 := __init_21
+  let __init_21 : U64 := (((← u64Shl ((1 : U64)) (half_shift))) - (1 : U64))
+  let mut low_mask : U64 := __init_21
+  let __init_22 : U64 := (mant &&& low_mask)
+  let mut low_bits : U64 := __init_22
   if ((low_bits != (0 : U64)) || (((f &&& (1 : U64))) != (0 : U64))) then do
     return (u64ToU8 ((f + (1 : U64))))
   return (u64ToU8 (f))
 
 def es_left_shift (a : U64) (b : U64) : Result I32 := do
-  let __init_22 : U32 := (← es_to_uint32 (a))
-  let mut lnum : U32 := __init_22
-  let __init_23 : U32 := ((← es_to_uint32 (b)) &&& (31 : U32))
-  let mut shift_count : U32 := __init_23
+  let __init_23 : U32 := (← es_to_uint32 (a))
+  let mut lnum : U32 := __init_23
+  let __init_24 : U32 := ((← es_to_uint32 (b)) &&& (31 : U32))
+  let mut shift_count : U32 := __init_24
   return (i64ToI32 ((u32ToI64 ((← u32Shl (lnum) (shift_count))))))
 
 def es_signed_right_shift (a : U64) (b : U64) : Result I32 := do
-  let __init_24 : U32 := (← es_to_uint32 (a))
-  let mut lnum : U32 := __init_24
-  let __init_25 : U32 := ((← es_to_uint32 (b)) &&& (31 : U32))
-  let mut shift_count : U32 := __init_25
+  let __init_25 : U32 := (← es_to_uint32 (a))
+  let mut lnum : U32 := __init_25
+  let __init_26 : U32 := ((← es_to_uint32 (b)) &&& (31 : U32))
+  let mut shift_count : U32 := __init_26
   if (((lnum &&& (2147483648 : U32))) != (0 : U32)) then do
     return (i64ToI32 ((u32ToI64 ((((← u32Shr (((lnum ^^^ (4294967295 : U32)))) (shift_count))) ^^^ (4294967295 : U32))))))
   return (i64ToI32 ((u32ToI64 ((← u32Shr (lnum) (shift_count))))))
 
 def es_unsigned_right_shift (a : U64) (b : U64) : Result U32 := do
-  let __init_26 : U32 := (← es_to_uint32 (a))
-  let mut lnum : U32 := __init_26
-  let __init_27 : U32 := ((← es_to_uint32 (b)) &&& (31 : U32))
-  let mut shift_count : U32 := __init_27
+  let __init_27 : U32 := (← es_to_uint32 (a))
+  let mut lnum : U32 := __init_27
+  let __init_28 : U32 := ((← es_to_uint32 (b)) &&& (31 : U32))
+  let mut shift_count : U32 := __init_28
   return (← u32Shr (lnum) (shift_count))
 
 def es_bitwise_and (a : U64) (b : U64) : Result I32 := do
@@ -167,16 +167,16 @@ def utf16_surrogate_to_code_point (lead : U16) (trail : U16) : Result U32 := do
   return ((((← u32Shl ((((u16ToU32 (lead)) - (55296 : U32)))) ((10 : U32)))) + (((u16ToU32 (trail)) - (56320 : U32)))) + (65536 : U32))
 
 def utf16_code_point_at (units : (OdinSlice U16)) (pos : I64) : Result (U32 × OdinBool) := do
-  let __init_28 : I64 := (← sliceLen (units))
-  let mut n : I64 := __init_28
+  let __init_29 : I64 := (← sliceLen (units))
+  let mut n : I64 := __init_29
   if ((pos < (0 : I64)) || (pos >= n)) then do
     return ((0 : U32), false)
-  let __init_29 : U16 := (← sliceGet (units) (pos))
-  let mut first : U16 := __init_29
+  let __init_30 : U16 := (← sliceGet (units) (pos))
+  let mut first : U16 := __init_30
   if ((!((← is_lead_surrogate (first)))) || ((pos + (1 : I64)) >= n)) then do
     return ((u16ToU32 (first)), true)
-  let __init_30 : U16 := (← sliceGet (units) ((pos + (1 : I64))))
-  let mut second : U16 := __init_30
+  let __init_31 : U16 := (← sliceGet (units) ((pos + (1 : I64))))
+  let mut second : U16 := __init_31
   if (!((← is_trail_surrogate (second)))) then do
     return ((u16ToU32 (first)), true)
   return ((← utf16_surrogate_to_code_point (first) (second)), true)

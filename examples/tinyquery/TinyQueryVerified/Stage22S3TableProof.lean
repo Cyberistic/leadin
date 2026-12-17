@@ -351,82 +351,93 @@ theorem strings_has_suffix_exact (s suffix : OdinString)
     have hnge_nat : ¬ (s.size ≥ suffix.size) := hle
     simp only [hnge, hnge_nat, ↓reduceIte, result_pure_eq]
 
-/-! ## 2. `parse_mode_and_format` (`s3/table.odin:80`) -/
+/-! ## 2. `parse_mode_and_format` (`s3/table.odin:80`, patched in Stage 23) -/
 
-/-- Exact specification and UB-freedom of `s3/table.odin:parse_mode_and_format` on all ASCII inputs. -/
+/-- Exact specification and UB-freedom of patched `s3/table.odin:parse_mode_and_format` on all ASCII inputs. -/
 theorem parse_mode_and_format_exact (mode_s fmt_s : OdinString)
     (hm_a : isAsciiStr mode_s) (hf_a : isAsciiStr fmt_s)
     (hm_sz : ((mode_s.size + 19 : Nat) : Int) ≤ i64MaxInt)
-    (hf_sz : ((fmt_s.size + 21 : Nat) : Int) ≤ i64MaxInt) :
+    (hf_sz : ((fmt_s.size + 35 : Nat) : Int) ≤ i64MaxInt) :
     parse_mode_and_format mode_s fmt_s = .ok (parseModeAndFormatSpec mode_s fmt_s) := by
   unfold parse_mode_and_format parseModeAndFormatSpec
+  dsimp only
+  have hms_a : isAsciiStr (odinStringTrimSpace mode_s) := isAscii_trimSpace hm_a
+  have hfs_a : isAsciiStr (odinStringTrimSpace fmt_s) := isAscii_trimSpace hf_a
+  have hms_le : (odinStringTrimSpace mode_s).size ≤ mode_s.size := trimSpace_size_le mode_s
+  have hfs_le : (odinStringTrimSpace fmt_s).size ≤ fmt_s.size := trimSpace_size_le fmt_s
   have hds_a : isAsciiStr sDataset := isAscii_const (by decide)
   have hbl_a : isAsciiStr sBlob := isAscii_const (by decide)
   have hds_eq : (#[(100 : U8), (97 : U8), (116 : U8), (97 : U8), (115 : U8), (101 : U8), (116 : U8)] : OdinString) = sDataset := rfl
   have hbl_eq : (#[(98 : U8), (108 : U8), (111 : U8), (98 : U8)] : OdinString) = sBlob := rfl
   have hm_pfx : (#[(115 : U8), (51 : U8), (58 : U8), (32 : U8), (117 : U8), (110 : U8), (107 : U8), (110 : U8), (111 : U8), (119 : U8), (110 : U8), (32 : U8), (109 : U8), (111 : U8), (100 : U8), (101 : U8), (32 : U8), (39 : U8)] : OdinString) = sUnknownModePfx := rfl
   have hf_pfx : (#[(115 : U8), (51 : U8), (58 : U8), (32 : U8), (117 : U8), (110 : U8), (107 : U8), (110 : U8), (111 : U8), (119 : U8), (110 : U8), (32 : U8), (102 : U8), (111 : U8), (114 : U8), (109 : U8), (97 : U8), (116 : U8), (32 : U8), (39 : U8)] : OdinString) = sUnknownFmtPfx := rfl
+  have hreq_pfx : (#[(115 : U8), (51 : U8), (58 : U8), (32 : U8), (102 : U8), (111 : U8), (114 : U8), (109 : U8), (97 : U8), (116 : U8), (32 : U8), (39 : U8)] : OdinString) = sFmtReqDatasetPfx := rfl
+  have hreq_sfx : (#[(39 : U8), (32 : U8), (114 : U8), (101 : U8), (113 : U8), (117 : U8), (105 : U8), (114 : U8), (101 : U8), (115 : U8), (32 : U8), (109 : U8), (111 : U8), (100 : U8), (101 : U8), (61 : U8), (100 : U8), (97 : U8), (116 : U8), (97 : U8), (115 : U8), (101 : U8), (116 : U8)] : OdinString) = sFmtReqDatasetSfx := rfl
   have hq : (#[(39 : U8)] : OdinString) = sQuote := rfl
   have hauto : (#[(97 : U8), (117 : U8), (116 : U8), (111 : U8)] : OdinString) = sAuto := rfl
   have hparq : (#[(112 : U8), (97 : U8), (114 : U8), (113 : U8), (117 : U8), (101 : U8), (116 : U8)] : OdinString) = sParquet := rfl
   have hcsv  : (#[(99 : U8), (115 : U8), (118 : U8)] : OdinString) = sCsv := rfl
   have hjson : (#[(106 : U8), (115 : U8), (111 : U8), (110 : U8)] : OdinString) = sJson := rfl
-  rw [hds_eq, odinStringEqualFold_ascii hm_a hds_a, result_bind_ok]
-  cases hds : asciiEqualFold mode_s sDataset
+  have hcat_f := odinStringConcatenate_three sUnknownFmtPfx (odinStringTrimSpace fmt_s) sQuote (by
+    change ((20 + (odinStringTrimSpace fmt_s).size + 1 : Nat) : Int) ≤ i64MaxInt; omega)
+  have hcat_req := odinStringConcatenate_three sFmtReqDatasetPfx (odinStringTrimSpace fmt_s) sFmtReqDatasetSfx (by
+    change ((12 + (odinStringTrimSpace fmt_s).size + 23 : Nat) : Int) ≤ i64MaxInt; omega)
+  rw [hds_eq, odinStringEqualFold_ascii hms_a hds_a, result_bind_ok]
+  cases hds : asciiEqualFold (odinStringTrimSpace mode_s) sDataset
   · simp only [Bool.false_eq_true, ↓reduceIte]
-    by_cases hm_ne : (mode_s != #[]) = true
-    · simp only [hm_ne, ↓reduceIte, hbl_eq, odinStringEqualFold_ascii hm_a hbl_a, result_bind_ok,
+    by_cases hm_ne : (odinStringTrimSpace mode_s != #[]) = true
+    · simp only [hm_ne, ↓reduceIte, hbl_eq, odinStringEqualFold_ascii hms_a hbl_a, result_bind_ok,
         result_pure_eq, Bool.true_and]
-      cases hbl : asciiEqualFold mode_s sBlob
+      cases hbl : asciiEqualFold (odinStringTrimSpace mode_s) sBlob
       · simp only [Bool.not_false, ↓reduceIte, hm_pfx, hq]
-        have hcat := odinStringConcatenate_three sUnknownModePfx mode_s sQuote (by
-          change ((18 + mode_s.size + 1 : Nat) : Int) ≤ i64MaxInt; omega)
-        rw [hcat, result_bind_ok]
-      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, odinStringToLower_ascii hf_a,
-          result_bind_ok, hauto, hparq, hcsv, hjson, hf_pfx, hq]
-        have hcat := odinStringConcatenate_three sUnknownFmtPfx fmt_s sQuote (by
-          change ((20 + fmt_s.size + 1 : Nat) : Int) ≤ i64MaxInt; omega)
-        cases ((asciiToLowerStr fmt_s == #[]) || (asciiToLowerStr fmt_s == sAuto)) <;>
-        cases (asciiToLowerStr fmt_s == sParquet) <;>
-        cases (asciiToLowerStr fmt_s == sCsv) <;>
-        cases (asciiToLowerStr fmt_s == sJson) <;>
-        (simp only [↓reduceIte, Bool.false_eq_true, hcat, result_bind_ok, result_pure_eq]; try rfl)
-    · have hm_neF : (mode_s != #[]) = false := by
-        cases h : (mode_s != #[])
+        have hcat_m := odinStringConcatenate_three sUnknownModePfx (odinStringTrimSpace mode_s) sQuote (by
+          change ((18 + (odinStringTrimSpace mode_s).size + 1 : Nat) : Int) ≤ i64MaxInt; omega)
+        rw [hcat_m, result_bind_ok]
+      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, odinStringToLower_ascii hfs_a,
+          result_bind_ok, hauto, hparq, hcsv, hjson, hf_pfx, hreq_pfx, hreq_sfx, hq]
+        cases ((asciiToLowerStr (odinStringTrimSpace fmt_s) == #[]) || (asciiToLowerStr (odinStringTrimSpace fmt_s) == sAuto)) <;>
+        cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sParquet) <;>
+        cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sCsv) <;>
+        cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sJson) <;>
+        (simp only [↓reduceIte, Bool.false_eq_true, Bool.true_or, Bool.false_or, hcat_f, hcat_req,
+          result_bind_ok]; try rfl)
+    · have hm_neF : (odinStringTrimSpace mode_s != #[]) = false := by
+        cases h : (odinStringTrimSpace mode_s != #[])
         · rfl
         · exact absurd h hm_ne
       simp only [hm_neF, Bool.false_eq_true, Bool.false_and, ↓reduceIte, result_pure_eq,
-        result_bind_ok, odinStringToLower_ascii hf_a, hauto, hparq, hcsv, hjson, hf_pfx, hq]
-      have hcat := odinStringConcatenate_three sUnknownFmtPfx fmt_s sQuote (by
-        change ((20 + fmt_s.size + 1 : Nat) : Int) ≤ i64MaxInt; omega)
-      cases ((asciiToLowerStr fmt_s == #[]) || (asciiToLowerStr fmt_s == sAuto)) <;>
-      cases (asciiToLowerStr fmt_s == sParquet) <;>
-      cases (asciiToLowerStr fmt_s == sCsv) <;>
-      cases (asciiToLowerStr fmt_s == sJson) <;>
-      (simp only [↓reduceIte, Bool.false_eq_true, hcat, result_bind_ok, result_pure_eq]; try rfl)
-  · simp only [↓reduceIte, odinStringToLower_ascii hf_a, result_bind_ok,
-      hauto, hparq, hcsv, hjson, hf_pfx, hq]
-    have hcat := odinStringConcatenate_three sUnknownFmtPfx fmt_s sQuote (by
-      change ((20 + fmt_s.size + 1 : Nat) : Int) ≤ i64MaxInt; omega)
-    cases ((asciiToLowerStr fmt_s == #[]) || (asciiToLowerStr fmt_s == sAuto)) <;>
-    cases (asciiToLowerStr fmt_s == sParquet) <;>
-    cases (asciiToLowerStr fmt_s == sCsv) <;>
-    cases (asciiToLowerStr fmt_s == sJson) <;>
-    (simp only [↓reduceIte, Bool.false_eq_true, hcat, result_bind_ok, result_pure_eq]; try rfl)
+        result_bind_ok, odinStringToLower_ascii hfs_a, hauto, hparq, hcsv, hjson,
+        hf_pfx, hreq_pfx, hreq_sfx, hq]
+      cases ((asciiToLowerStr (odinStringTrimSpace fmt_s) == #[]) || (asciiToLowerStr (odinStringTrimSpace fmt_s) == sAuto)) <;>
+      cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sParquet) <;>
+      cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sCsv) <;>
+      cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sJson) <;>
+      (simp only [↓reduceIte, Bool.false_eq_true, Bool.true_or, Bool.false_or, hcat_f, hcat_req,
+        result_bind_ok]; try rfl)
+  · simp only [↓reduceIte, odinStringToLower_ascii hfs_a, result_bind_ok,
+      hauto, hparq, hcsv, hjson, hf_pfx, hreq_pfx, hreq_sfx, hq]
+    cases ((asciiToLowerStr (odinStringTrimSpace fmt_s) == #[]) || (asciiToLowerStr (odinStringTrimSpace fmt_s) == sAuto)) <;>
+    cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sParquet) <;>
+    cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sCsv) <;>
+    cases (asciiToLowerStr (odinStringTrimSpace fmt_s) == sJson) <;>
+    (simp only [↓reduceIte, Bool.false_eq_true, hcat_f, result_bind_ok, result_pure_eq]; try rfl)
 
-/-- Exact validity characterization and case-insensitive golden vectors for `parse_mode_and_format`:
-    returns empty `err = #[]` iff `mode_s` is `""`/`"blob"`/`"dataset"` (ASCII case-insensitive)
-    and `fmt_s` lowercased is in `{"", "auto", "parquet", "csv", "json"}`. -/
+/-- Exact validity characterization and case-insensitive golden vectors for patched `parse_mode_and_format`:
+    returns empty `err = #[]` iff either:
+    - trimmed `mode_s` is `"dataset"` (ASCII case-insensitive) and trimmed lowercased `fmt_s ∈ {"", "auto", "parquet", "csv", "json"}`, OR
+    - trimmed `mode_s` is `""` / `"blob"` (ASCII case-insensitive) and trimmed lowercased `fmt_s ∈ {"", "auto"}`. -/
 theorem parse_mode_and_format_validity_and_golden :
     (∀ mode_s fmt_s : OdinString,
       isAsciiStr mode_s → isAsciiStr fmt_s →
       ((mode_s.size + 19 : Nat) : Int) ≤ i64MaxInt →
-      ((fmt_s.size + 21 : Nat) : Int) ≤ i64MaxInt →
+      ((fmt_s.size + 35 : Nat) : Int) ≤ i64MaxInt →
+      let ms := odinStringTrimSpace mode_s
+      let low := asciiToLowerStr (odinStringTrimSpace fmt_s)
       ((∃ m f, parse_mode_and_format mode_s fmt_s = .ok (m, f, #[])) ↔
-        (asciiEqualFold mode_s sDataset = true ∨ mode_s = #[] ∨ asciiEqualFold mode_s sBlob = true) ∧
-        (asciiToLowerStr fmt_s = #[] ∨ asciiToLowerStr fmt_s = sAuto ∨
-         asciiToLowerStr fmt_s = sParquet ∨ asciiToLowerStr fmt_s = sCsv ∨
-         asciiToLowerStr fmt_s = sJson))) ∧
+        (asciiEqualFold ms sDataset = true ∧
+          (low = #[] ∨ low = sAuto ∨ low = sParquet ∨ low = sCsv ∨ low = sJson)) ∨
+        ((ms = #[] ∨ asciiEqualFold ms sBlob = true) ∧
+          (low = #[] ∨ low = sAuto)))) ∧
     parse_mode_and_format #[] #[] = .ok (.BLOB, .AUTO, #[]) ∧
     parse_mode_and_format strUpperBlob strUpperAuto = .ok (.BLOB, .AUTO, #[]) ∧
     parse_mode_and_format strMixedDataset strUpperParquet = .ok (.DATASET, .PARQUET, #[]) ∧
@@ -434,100 +445,170 @@ theorem parse_mode_and_format_validity_and_golden :
     parse_mode_and_format strMixedDataset strMixedJson = .ok (.DATASET, .JSON, #[]) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro mode_s fmt_s hm_a hf_a hm_sz hf_sz
+    dsimp only
     rw [parse_mode_and_format_exact mode_s fmt_s hm_a hf_a hm_sz hf_sz]
     unfold parseModeAndFormatSpec
-    have herr_m : sUnknownModePfx ++ mode_s ++ sQuote ≠ #[] := by
+    dsimp only
+    generalize odinStringTrimSpace mode_s = ms
+    generalize odinStringTrimSpace fmt_s = fs
+    generalize asciiToLowerStr fs = low
+    have herr_m : sUnknownModePfx ++ ms ++ sQuote ≠ #[] := by
+      intro h; have hsz := congrArg Array.size h; simp [sUnknownModePfx, sQuote] at hsz
+    have herr_f : sUnknownFmtPfx ++ fs ++ sQuote ≠ #[] := by
+      intro h; have hsz := congrArg Array.size h; simp [sUnknownFmtPfx, sQuote] at hsz
+    have herr_req : sFmtReqDatasetPfx ++ fs ++ sFmtReqDatasetSfx ≠ #[] := by
+      intro h; have hsz := congrArg Array.size h; simp [sFmtReqDatasetPfx, sFmtReqDatasetSfx] at hsz
+    have hds_not_empty : asciiEqualFold ms sDataset = true → ms ≠ #[] := by
+      intro h heq; subst heq; simp [asciiEqualFold, sDataset] at h
+    have hds_not_blob : asciiEqualFold ms sDataset = true → asciiEqualFold ms sBlob = false := by
       intro h
-      have hsz := congrArg Array.size h
-      simp [sUnknownModePfx, sQuote] at hsz
-    have herr_f : sUnknownFmtPfx ++ fmt_s ++ sQuote ≠ #[] := by
-      intro h
-      have hsz := congrArg Array.size h
-      simp [sUnknownFmtPfx, sQuote] at hsz
-    have hfmt_iff : ∀ (md : Table_Mode),
-        (∃ m f, Result.ok (if asciiToLowerStr fmt_s == #[] || asciiToLowerStr fmt_s == sAuto then (md, Dataset_Format.AUTO, #[])
-          else if asciiToLowerStr fmt_s == sParquet then (md, Dataset_Format.PARQUET, #[])
-          else if asciiToLowerStr fmt_s == sCsv then (md, Dataset_Format.CSV, #[])
-          else if asciiToLowerStr fmt_s == sJson then (md, Dataset_Format.JSON, #[])
-          else (md, Dataset_Format.AUTO, sUnknownFmtPfx ++ fmt_s ++ sQuote)) = Result.ok (m, f, #[])) ↔
-        (asciiToLowerStr fmt_s = #[] ∨ asciiToLowerStr fmt_s = sAuto ∨
-         asciiToLowerStr fmt_s = sParquet ∨ asciiToLowerStr fmt_s = sCsv ∨
-         asciiToLowerStr fmt_s = sJson) := by
-      intro md
-      cases h1 : (asciiToLowerStr fmt_s == #[]) <;>
-      cases h2 : (asciiToLowerStr fmt_s == sAuto) <;>
-      cases h3 : (asciiToLowerStr fmt_s == sParquet) <;>
-      cases h4 : (asciiToLowerStr fmt_s == sCsv) <;>
-      cases h5 : (asciiToLowerStr fmt_s == sJson) <;>
-      simp only [Bool.true_or, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-      all_goals
-        constructor
-        · rintro ⟨m, f, hok⟩
-          have h := (Prod.mk.inj (Prod.mk.inj (Result.ok.inj hok)).2).2
-          first
-            | (left; exact beq_iff_eq.mp h1)
-            | (right; left; exact beq_iff_eq.mp h2)
-            | (right; right; left; exact beq_iff_eq.mp h3)
-            | (right; right; right; left; exact beq_iff_eq.mp h4)
-            | (right; right; right; right; exact beq_iff_eq.mp h5)
-            | exact absurd h herr_f
-        · intro hdisj
-          first
-            | exact ⟨md, _, rfl⟩
-            | (rcases hdisj with heq | heq | heq | heq | heq
-               · rw [beq_iff_eq.mpr heq] at h1; cases h1
-               · rw [beq_iff_eq.mpr heq] at h2; cases h2
-               · rw [beq_iff_eq.mpr heq] at h3; cases h3
-               · rw [beq_iff_eq.mpr heq] at h4; cases h4
-               · rw [beq_iff_eq.mpr heq] at h5; cases h5)
-    cases hds : asciiEqualFold mode_s sDataset
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      by_cases hm0 : mode_s = #[]
-      · have hne : (mode_s != #[]) = false := by simp [bne, hm0]
+      have hsz : ms.size = 7 := by
+        unfold asciiEqualFold sDataset at h
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        exact h.1
+      unfold asciiEqualFold sBlob
+      have hne : (ms.size == 4) = false := by rw [hsz]; decide
+      simp [hne]
+    have hblob_fmt :
+        (∃ m f, Result.ok (if low == #[] || low == sAuto then (Table_Mode.BLOB, Dataset_Format.AUTO, #[])
+          else if low == sParquet || low == sCsv || low == sJson then
+            (Table_Mode.BLOB, Dataset_Format.AUTO, sFmtReqDatasetPfx ++ fs ++ sFmtReqDatasetSfx)
+          else (Table_Mode.BLOB, Dataset_Format.AUTO, sUnknownFmtPfx ++ fs ++ sQuote)) = Result.ok (m, f, #[])) ↔
+        (low = #[] ∨ low = sAuto) := by
+      by_cases h1 : low = #[] ∨ low = sAuto
+      · have hb : (low == #[] || low == sAuto) = true := by
+          rcases h1 with rfl | rfl <;> simp
+        simp only [hb, ↓reduceIte]
+        exact ⟨fun _ => h1, fun _ => ⟨.BLOB, .AUTO, rfl⟩⟩
+      · have hb : (low == #[] || low == sAuto) = false := by
+          cases h1a : (low == #[]) <;> cases h1b : (low == sAuto)
+          · rfl
+          · exact absurd (Or.inr (beq_iff_eq.mp h1b)) h1
+          · exact absurd (Or.inl (beq_iff_eq.mp h1a)) h1
+          · exact absurd (Or.inl (beq_iff_eq.mp h1a)) h1
+        simp only [hb, Bool.false_eq_true, ↓reduceIte]
+        split
+        · exact ⟨fun ⟨_, _, hok⟩ => absurd (Prod.mk.inj (Prod.mk.inj (Result.ok.inj hok)).2).2 herr_req, fun h => absurd h h1⟩
+        · exact ⟨fun ⟨_, _, hok⟩ => absurd (Prod.mk.inj (Prod.mk.inj (Result.ok.inj hok)).2).2 herr_f, fun h => absurd h h1⟩
+    have hds_fmt :
+        (∃ m f, Result.ok (if low == #[] || low == sAuto then (Table_Mode.DATASET, Dataset_Format.AUTO, #[])
+          else if low == sParquet then (Table_Mode.DATASET, Dataset_Format.PARQUET, #[])
+          else if low == sCsv then (Table_Mode.DATASET, Dataset_Format.CSV, #[])
+          else if low == sJson then (Table_Mode.DATASET, Dataset_Format.JSON, #[])
+          else (Table_Mode.BLOB, Dataset_Format.AUTO, sUnknownFmtPfx ++ fs ++ sQuote)) = Result.ok (m, f, #[])) ↔
+        (low = #[] ∨ low = sAuto ∨ low = sParquet ∨ low = sCsv ∨ low = sJson) := by
+      by_cases h1 : low = #[]
+      · subst h1; simp only [beq_self_eq_true, Bool.true_or, ↓reduceIte]; exact ⟨fun _ => by simp, fun _ => ⟨.DATASET, .AUTO, rfl⟩⟩
+      · have hb1 : (low == #[]) = false := beq_false_of_ne h1
+        by_cases h2 : low = sAuto
+        · subst h2; simp only [hb1, beq_self_eq_true, Bool.false_or, ↓reduceIte]; exact ⟨fun _ => by simp, fun _ => ⟨.DATASET, .AUTO, rfl⟩⟩
+        · have hb2 : (low == sAuto) = false := beq_false_of_ne h2
+          simp only [hb1, hb2, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+          by_cases h3 : low = sParquet
+          · subst h3; simp only [beq_self_eq_true, ↓reduceIte]; exact ⟨fun _ => by simp, fun _ => ⟨.DATASET, .PARQUET, rfl⟩⟩
+          · have hb3 : (low == sParquet) = false := beq_false_of_ne h3
+            simp only [hb3, Bool.false_eq_true, ↓reduceIte]
+            by_cases h4 : low = sCsv
+            · subst h4; simp only [beq_self_eq_true, ↓reduceIte]; exact ⟨fun _ => by simp, fun _ => ⟨.DATASET, .CSV, rfl⟩⟩
+            · have hb4 : (low == sCsv) = false := beq_false_of_ne h4
+              simp only [hb4, Bool.false_eq_true, ↓reduceIte]
+              by_cases h5 : low = sJson
+              · subst h5; simp only [beq_self_eq_true, ↓reduceIte]; exact ⟨fun _ => by simp, fun _ => ⟨.DATASET, .JSON, rfl⟩⟩
+              · have hb5 : (low == sJson) = false := beq_false_of_ne h5
+                simp only [hb5, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨fun ⟨_, _, hok⟩ => absurd (Prod.mk.inj (Prod.mk.inj (Result.ok.inj hok)).2).2 herr_f,
+                       fun h => by
+                         rcases h with h | h | h | h | h
+                         · exact absurd h h1
+                         · exact absurd h h2
+                         · exact absurd h h3
+                         · exact absurd h h4
+                         · exact absurd h h5⟩
+    cases hds : asciiEqualFold ms sDataset
+    · simp only [Bool.false_eq_true, false_and, false_or, ↓reduceIte]
+      by_cases hm0 : ms = #[]
+      · have hne : (ms != #[]) = false := by simp [bne, hm0]
         simp only [hne, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-        rw [hfmt_iff .BLOB]
-        exact ⟨fun hf => ⟨Or.inr (Or.inl hm0), hf⟩, fun h => h.2⟩
-      · have hne : (mode_s != #[]) = true := by simp [bne, beq_false_of_ne hm0]
+        rw [hblob_fmt]
+        exact ⟨fun hf => ⟨Or.inl hm0, hf⟩, fun h => h.2⟩
+      · have hne : (ms != #[]) = true := by simp [bne, beq_false_of_ne hm0]
         simp only [hne, Bool.true_and]
-        cases hbl : asciiEqualFold mode_s sBlob
+        cases hbl : asciiEqualFold ms sBlob
         · simp only [Bool.not_false, ↓reduceIte]
           constructor
-          · rintro ⟨m, f, hok⟩
+          · rintro ⟨_, _, hok⟩
             exact absurd (Prod.mk.inj (Prod.mk.inj (Result.ok.inj hok)).2).2 herr_m
-          · rintro ⟨h1 | h2 | h3, _⟩
-            · cases h1
-            · exact absurd h2 hm0
-            · cases h3
+          · rintro ⟨h1 | h2, _⟩
+            · exact absurd h1 hm0
+            · cases h2
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-          rw [hfmt_iff .BLOB]
-          exact ⟨fun hf => ⟨by simp [hbl], hf⟩, fun h => h.2⟩
-    · simp only [↓reduceIte]
-      rw [hfmt_iff .DATASET]
-      exact ⟨fun hf => ⟨by simp [hds], hf⟩, fun h => h.2⟩
-  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; rfl
-  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; rfl
-  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; rfl
-  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; rfl
-  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; rfl
+          rw [hblob_fmt]
+          exact ⟨fun hf => ⟨Or.inr trivial, hf⟩, fun h => h.2⟩
+    · simp only [↓reduceIte, true_and]
+      have hne0 := hds_not_empty hds
+      have hnb := hds_not_blob hds
+      rw [hds_fmt]
+      constructor
+      · intro hf; exact Or.inl hf
+      · rintro (hf | ⟨hm0 | hbl, _⟩)
+        · exact hf
+        · exact absurd hm0 hne0
+        · rw [hbl] at hnb; cases hnb
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
 
-/-- Real validation edge-case bugs in unmodified `s3/table.odin:80-89`:
-    1. Dataset-only formats (`"parquet"`, `"csv"`, `"json"`) are accepted in `BLOB` mode without error.
-    2. Unknown format after `"dataset"` returns partial `mode = .DATASET` alongside non-empty error string.
-    3. Format vocabulary mismatch: `"tsv"`, `"jsonl"`, and `"ndjson"` are rejected by `parse_mode_and_format`
-       even though `infer_content_type` and `infer_dataset_format` recognize them.
-    4. Surrounding whitespace (`" dataset "`, `" csv "`) is not trimmed and triggers unknown mode/format errors. -/
-theorem parse_mode_and_format_edge_case_bugs :
-    parse_mode_and_format sBlob sParquet = .ok (.BLOB, .PARQUET, #[]) ∧
-    parse_mode_and_format #[] sCsv = .ok (.BLOB, .CSV, #[]) ∧
-    parse_mode_and_format sDataset strBad = .ok (.DATASET, .AUTO, sUnknownFmtPfx ++ strBad ++ sQuote) ∧
+/-- Machine-checked Stage 23 fix-correctness and safety invariants for `parse_mode_and_format`:
+    1. Error hygiene: whenever `err ≠ ""`, `mode` is ALWAYS `.BLOB` and `fmt_kind` is `.AUTO` (no `.DATASET` leak).
+    2. BLOB format safety: whenever `mode = .BLOB` and `err = ""`, `fmt_kind` is ALWAYS `.AUTO`.
+    3. Concrete patched witnesses: BLOB+parquet/csv rejected, dataset+bad returns `.BLOB`, whitespace trimmed. -/
+theorem parse_mode_and_format_fixes_and_invariants :
+    (∀ mode_s fmt_s : OdinString,
+      isAsciiStr mode_s → isAsciiStr fmt_s →
+      ((mode_s.size + 19 : Nat) : Int) ≤ i64MaxInt →
+      ((fmt_s.size + 35 : Nat) : Int) ≤ i64MaxInt →
+      ∀ m f err, parse_mode_and_format mode_s fmt_s = .ok (m, f, err) →
+        (err ≠ #[] → m = .BLOB ∧ f = .AUTO) ∧
+        (err = #[] → m = .BLOB → f = .AUTO)) ∧
+    parse_mode_and_format sBlob sParquet = .ok (.BLOB, .AUTO, sFmtReqDatasetPfx ++ sParquet ++ sFmtReqDatasetSfx) ∧
+    parse_mode_and_format #[] sCsv = .ok (.BLOB, .AUTO, sFmtReqDatasetPfx ++ sCsv ++ sFmtReqDatasetSfx) ∧
+    parse_mode_and_format sDataset strBad = .ok (.BLOB, .AUTO, sUnknownFmtPfx ++ strBad ++ sQuote) ∧
     parse_mode_and_format strBad sParquet = .ok (.BLOB, .AUTO, sUnknownModePfx ++ strBad ++ sQuote) ∧
-    parse_mode_and_format sDataset strTsv = .ok (.DATASET, .AUTO, sUnknownFmtPfx ++ strTsv ++ sQuote) ∧
-    parse_mode_and_format sDataset strJsonl = .ok (.DATASET, .AUTO, sUnknownFmtPfx ++ strJsonl ++ sQuote) ∧
-    parse_mode_and_format sDataset strNdjson = .ok (.DATASET, .AUTO, sUnknownFmtPfx ++ strNdjson ++ sQuote) ∧
-    parse_mode_and_format strSpacedDataset sCsv = .ok (.BLOB, .AUTO, sUnknownModePfx ++ strSpacedDataset ++ sQuote) ∧
-    parse_mode_and_format sDataset strSpacedCsv = .ok (.DATASET, .AUTO, sUnknownFmtPfx ++ strSpacedCsv ++ sQuote) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
-    (rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; rfl)
+    parse_mode_and_format strSpacedDataset sCsv = .ok (.DATASET, .CSV, #[]) ∧
+    parse_mode_and_format sDataset strSpacedCsv = .ok (.DATASET, .CSV, #[]) ∧
+    parse_mode_and_format strSpacedDataset strSpacedCsv = .ok (.DATASET, .CSV, #[]) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro mode_s fmt_s hm_a hf_a hm_sz hf_sz m f err hok
+    rw [parse_mode_and_format_exact mode_s fmt_s hm_a hf_a hm_sz hf_sz] at hok
+    have heq := Result.ok.inj hok
+    unfold parseModeAndFormatSpec at heq
+    dsimp only at heq
+    split at heq
+    · split at heq
+      · cases heq; exact ⟨fun h => absurd rfl h, fun _ hm => Table_Mode.noConfusion hm⟩
+      · split at heq
+        · cases heq; exact ⟨fun h => absurd rfl h, fun _ hm => Table_Mode.noConfusion hm⟩
+        · split at heq
+          · cases heq; exact ⟨fun h => absurd rfl h, fun _ hm => Table_Mode.noConfusion hm⟩
+          · split at heq
+            · cases heq; exact ⟨fun h => absurd rfl h, fun _ hm => Table_Mode.noConfusion hm⟩
+            · cases heq; exact ⟨fun _ => ⟨rfl, rfl⟩, fun _ _ => rfl⟩
+    · split at heq
+      · cases heq; exact ⟨fun _ => ⟨rfl, rfl⟩, fun _ _ => rfl⟩
+      · split at heq
+        · cases heq; exact ⟨fun h => absurd rfl h, fun _ _ => rfl⟩
+        · split at heq
+          · cases heq; exact ⟨fun _ => ⟨rfl, rfl⟩, fun _ _ => rfl⟩
+          · cases heq; exact ⟨fun _ => ⟨rfl, rfl⟩, fun _ _ => rfl⟩
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
+  · rw [parse_mode_and_format_exact _ _ (isAscii_const (by decide)) (isAscii_const (by decide)) (by decide) (by decide)]; decide +kernel
 
 /-! ## 3. `infer_content_type` (`s3/table.odin:96`) -/
 

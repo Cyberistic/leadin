@@ -56,8 +56,10 @@ def chunkSpanStart (meta_ : Column_Meta) : Int :=
 def chunkSpanSpec (meta_ : Column_Meta) (fileSize : Int) : Int × Int × Bool :=
   let start := chunkSpanStart meta_
   let n := meta_.total_compressed.toInt
-  let end_ := start + n
-  (start, end_, decide (0 ≤ start) && decide (0 < n) && decide (end_ ≤ fileSize))
+  if 0 ≤ start && 0 < n && start ≤ fileSize && n ≤ fileSize - start then
+    (start, start + n, true)
+  else
+    (0, 0, false)
 
 /-- Exact Parquet PLAIN little-endian 32-bit unsigned integer decoding at byte offset `off`. -/
 def leU32At (b : OdinSlice U8) (off : Nat) (h : off + 4 ≤ b.size) : U32 :=
@@ -111,12 +113,12 @@ def scanPlainStrsSpec (page : OdinSlice U8) (pos : Nat) : Nat → Option Nat
     else
       none
 
-/-- Exact unbounded-integer specification of `safe_pack_groups`. -/
+/-- Exact unbounded-integer specification of `safe_pack_groups` (total over all `I64` inputs). -/
 def safePackGroupsSpec (dataLen pos bw groups remVals : Int) : Int :=
-  let safeG :=
-    if dataLen - pos < 8 then 0
-    else min groups ((dataLen - 8 - pos).tdiv bw + 1)
-  min safeG (remVals.tdiv 8)
+  if bw ≤ 0 || groups ≤ 0 || remVals < 8 || pos < 0 || dataLen < pos || dataLen - pos < 8 then
+    0
+  else
+    min (min groups ((dataLen - pos - 8).tdiv bw + 1)) (remVals.tdiv 8)
 
 /-- Sortedness predicate for `sel[lo ..< sel.size]` (non-decreasing). -/
 def IsSortedFrom (sel : OdinSlice I32) (lo : Nat) : Prop :=

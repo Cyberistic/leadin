@@ -14,9 +14,11 @@ def sParquet  : OdinString := #[112, 97, 114, 113, 117, 101, 116]               
 def sCsv      : OdinString := #[99, 115, 118]                                                  -- "csv"
 def sJson     : OdinString := #[106, 115, 111, 110]                                            -- "json"
 
-def sUnknownModePfx : OdinString := #[115, 51, 58, 32, 117, 110, 107, 110, 111, 119, 110, 32, 109, 111, 100, 101, 32, 39]       -- "s3: unknown mode '"
-def sUnknownFmtPfx  : OdinString := #[115, 51, 58, 32, 117, 110, 107, 110, 111, 119, 110, 32, 102, 111, 114, 109, 97, 116, 32, 39] -- "s3: unknown format '"
-def sQuote          : OdinString := #[39]                                                       -- "'"
+def sUnknownModePfx   : OdinString := #[115, 51, 58, 32, 117, 110, 107, 110, 111, 119, 110, 32, 109, 111, 100, 101, 32, 39]       -- "s3: unknown mode '"
+def sUnknownFmtPfx    : OdinString := #[115, 51, 58, 32, 117, 110, 107, 110, 111, 119, 110, 32, 102, 111, 114, 109, 97, 116, 32, 39] -- "s3: unknown format '"
+def sFmtReqDatasetPfx : OdinString := #[115, 51, 58, 32, 102, 111, 114, 109, 97, 116, 32, 39] -- "s3: format '"
+def sFmtReqDatasetSfx : OdinString := #[39, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 109, 111, 100, 101, 61, 100, 97, 116, 97, 115, 101, 116] -- "' requires mode=dataset"
+def sQuote            : OdinString := #[39]                                                       -- "'"
 
 -- Extension byte strings
 def extPng     : OdinString := #[46, 112, 110, 103]
@@ -132,25 +134,29 @@ def firstSubIndex (s sub : OdinString) : Option Nat :=
   else if sub.size > s.size then none
   else firstSubIndexAux s sub 0 (s.size - sub.size + 1)
 
-/-- Pure specification of `s3/table.odin:parse_mode_and_format`. -/
+/-- Pure specification of patched `s3/table.odin:parse_mode_and_format`:
+    trims whitespace on `mode_s`/`fmt_s`, never leaks `.DATASET` on error, and rejects
+    dataset-only formats (`parquet`, `csv`, `json`) in `BLOB` mode. -/
 def parseModeAndFormatSpec (mode_s fmt_s : OdinString) :
     Table_Mode × Dataset_Format × OdinString :=
-  if asciiEqualFold mode_s sDataset then
-    let low := asciiToLowerStr fmt_s
+  let ms := odinStringTrimSpace mode_s
+  let fs := odinStringTrimSpace fmt_s
+  if asciiEqualFold ms sDataset then
+    let low := asciiToLowerStr fs
     if low == #[] || low == sAuto then (.DATASET, .AUTO, #[])
     else if low == sParquet then (.DATASET, .PARQUET, #[])
     else if low == sCsv then (.DATASET, .CSV, #[])
     else if low == sJson then (.DATASET, .JSON, #[])
-    else (.DATASET, .AUTO, sUnknownFmtPfx ++ fmt_s ++ sQuote)
-  else if mode_s != #[] && !asciiEqualFold mode_s sBlob then
-    (.BLOB, .AUTO, sUnknownModePfx ++ mode_s ++ sQuote)
+    else (.BLOB, .AUTO, sUnknownFmtPfx ++ fs ++ sQuote)
+  else if ms != #[] && !asciiEqualFold ms sBlob then
+    (.BLOB, .AUTO, sUnknownModePfx ++ ms ++ sQuote)
   else
-    let low := asciiToLowerStr fmt_s
+    let low := asciiToLowerStr fs
     if low == #[] || low == sAuto then (.BLOB, .AUTO, #[])
-    else if low == sParquet then (.BLOB, .PARQUET, #[])
-    else if low == sCsv then (.BLOB, .CSV, #[])
-    else if low == sJson then (.BLOB, .JSON, #[])
-    else (.BLOB, .AUTO, sUnknownFmtPfx ++ fmt_s ++ sQuote)
+    else if low == sParquet || low == sCsv || low == sJson then
+      (.BLOB, .AUTO, sFmtReqDatasetPfx ++ fs ++ sFmtReqDatasetSfx)
+    else
+      (.BLOB, .AUTO, sUnknownFmtPfx ++ fs ++ sQuote)
 
 /-- Exact extension-to-MIME dispatch table from `s3/table.odin:infer_content_type`. -/
 def mimeForLowerExt (ext : OdinString) : OdinString :=

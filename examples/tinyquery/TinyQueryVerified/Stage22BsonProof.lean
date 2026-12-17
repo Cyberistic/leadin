@@ -592,6 +592,66 @@ private theorem findNul_whileLoop (doc : OdinSlice U8) (hsz : (doc.size : Int) �
     simp only [hcond, result_bind_ok, Bool.not_false, ite_true]
 termination_by doc.size - i
 
+private theorem findNul_whileLoop7 (doc : OdinSlice U8) (hsz : (doc.size : Int) ≤ i64MaxInt)
+    (e : Elem) (i0 : I64) (j : Nat) (n next : I64) (ok : OdinBool) (start : I64) (fuel : Nat)
+    (hj : j ≤ doc.size) (hfuel : doc.size - j + 1 ≤ fuel) :
+    (whileLoop (ρ := Elem × I64 × OdinBool) fuel
+      (fun (__cst : Elem × I64 × I64 × I64 × I64 × OdinBool × I64) => do
+        let (_, _, j, _, _, _, _) := __cst
+        pure (← (if (j < (← sliceLen doc)) then (do pure ((← sliceGet doc j) != (0 : U8))) else pure false)))
+      (fun (__bst : Elem × I64 × I64 × I64 × I64 × OdinBool × I64) => do
+        let (e, i0, j, n, next, ok, start) := __bst
+        return LoopStep.cont (e, i0, j + (1 : I64), n, next, ok, start))
+      (e, i0, Int64.ofInt j, n, next, ok, start)) =
+    .ok (.done (e, i0, Int64.ofInt (findNul doc j), n, next, ok, start)) := by
+  let cond : (Elem × I64 × I64 × I64 × I64 × OdinBool × I64) → Result Bool :=
+    fun (_, _, j, _, _, _, _) => do
+      pure (← (if (j < (← sliceLen doc)) then (do pure ((← sliceGet doc j) != (0 : U8))) else pure false))
+  let body : (Elem × I64 × I64 × I64 × I64 × OdinBool × I64) →
+      Result (LoopStep (Elem × I64 × I64 × I64 × I64 × OdinBool × I64) (Elem × I64 × OdinBool)) :=
+    fun (e, i0, j, n, next, ok, start) => do
+      return LoopStep.cont (e, i0, j + (1 : I64), n, next, ok, start)
+  change whileLoop fuel cond body (e, i0, Int64.ofInt j, n, next, ok, start) = _
+  obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
+  rw [whileLoop]
+  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hsz
+  have hj_toInt : (Int64.ofInt j).toInt = (j : Int) :=
+    i64_toInt_ofInt j (by unfold i64MinInt; omega) (by omega)
+  have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
+    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hsz
+  have hlt_iff : (Int64.ofInt j < Int64.ofInt doc.size) ↔ j < doc.size := by
+    rw [i64_lt_iff, hj_toInt, hsz_toInt]; omega
+  by_cases hlt : j < doc.size
+  · have hlt_i64 : Int64.ofInt j < Int64.ofInt doc.size := hlt_iff.mpr hlt
+    have hget : sliceGet doc (Int64.ofInt j) = .ok (doc[j]'hlt) := sliceGet_ofNat doc j hlt hsz
+    have hcond : cond (e, i0, Int64.ofInt j, n, next, ok, start) = .ok (doc[j]'hlt != (0 : U8)) := by
+      simp only [cond, hlen, result_bind_ok, hlt_i64, ite_true, hget, result_pure_eq]
+    by_cases hnz : (doc[j]'hlt != (0 : U8)) = true
+    · have hfn : findNul doc j = findNul doc (j + 1) := by rw [findNul_unfold]; simp [hlt, hnz]
+      rw [hfn]
+      have hinc : Int64.ofInt j + (1 : I64) = Int64.ofInt (j + 1 : Nat) := by
+        apply i64_eq_of_toInt
+        rw [i64_add_toInt]
+        · rw [hj_toInt, i64_toInt_1, i64_toInt_ofInt (j + 1 : Nat) (by unfold i64MinInt; omega) (by omega)]; omega
+        · rw [hj_toInt, i64_toInt_1]; unfold i64MinInt; omega
+        · rw [hj_toInt, i64_toInt_1]; omega
+      have hbody : body (e, i0, Int64.ofInt j, n, next, ok, start) =
+          .ok (.cont (e, i0, Int64.ofInt (j + 1 : Nat), n, next, ok, start)) := by
+        simp only [body, hinc, result_pure_eq]
+      simp only [hcond, hnz, result_bind_ok, Bool.not_true, Bool.false_eq_true, ite_false, hbody]
+      exact findNul_whileLoop7 doc hsz e i0 (j + 1) n next ok start fuel' (by omega) (by omega)
+    · have hfn : findNul doc j = j := by rw [findNul_unfold]; simp [hlt, hnz]
+      rw [hfn]
+      have hnzf : (doc[j]'hlt != (0 : U8)) = false := by cases h : (doc[j]'hlt != (0 : U8)) <;> simp_all
+      simp only [hcond, hnzf, result_bind_ok, Bool.not_false, ite_true]
+  · have hlt_i64 : ¬ (Int64.ofInt j < Int64.ofInt doc.size) := fun hc => hlt (hlt_iff.mp hc)
+    have hcond : cond (e, i0, Int64.ofInt j, n, next, ok, start) = .ok false := by
+      simp only [cond, hlen, result_bind_ok, hlt_i64, ite_false, result_pure_eq]
+    have hfn : findNul doc j = j := by rw [findNul_unfold]; simp [hlt]
+    rw [hfn]
+    simp only [hcond, result_bind_ok, Bool.not_false, ite_true]
+termination_by doc.size - j
+
 private theorem findNul_append_nul (pre name rest : Array U8) (hnn : noNulBytes name) :
     findNul (pre ++ name ++ #[(0 : U8)] ++ rest) pre.size = pre.size + name.size := by
   suffices haux : ∀ k (hk : k ≤ name.size),
@@ -632,42 +692,54 @@ private theorem findNul_append_nul (pre name rest : Array U8) (hnn : noNulBytes 
 /-! ### Group B: Core BSON Wire Element Decoder (`bson_elem`) -/
 
 private theorem bson_elem_finish (doc : OdinSlice U8)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
     (kind : Kind) (name : OdinString) (valStart : Nat) (hvs : valStart ≤ doc.size)
-    (nI64 : I64) (nVal : Int) (hnEq : nI64.toInt = nVal) (hnMax : nVal ≤ 2147483652) :
+    (nI64 : I64) (nVal : Int) (hnEq : nI64.toInt = nVal)
+    (hstrPos : isStringLikeKind kind = true → 1 ≤ nVal) :
     ((if nI64 < (0 : I64) then Result.ok true
-      else Result.ok (decide ((Int64.ofInt valStart) + nI64 > Int64.ofInt doc.size))) >>= fun __do_lift =>
+      else Result.ok (decide (nI64 > Int64.ofInt doc.size - Int64.ofInt valStart))) >>= fun __do_lift =>
       if __do_lift = true then Result.ok (({} : Elem), (0 : I64), false)
-      else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + nI64) >>= fun __do_lift =>
-        Result.ok ({ kind := kind, name := name, value := __do_lift }, (Int64.ofInt valStart) + nI64, true)) =
-    .ok (if nVal < 0 || (valStart : Int) + nVal > (doc.size : Int) then
+      else
+        (if (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) then
+          sliceGet doc (((Int64.ofInt valStart) + nI64) - (1 : I64)) >>= fun b => Result.ok (b != (0 : U8))
+         else Result.ok false) >>= fun __do_lift_nul =>
+        if __do_lift_nul = true then Result.ok (({} : Elem), (0 : I64), false)
+        else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + nI64) >>= fun __do_lift =>
+          Result.ok ({ kind := kind, name := name, value := __do_lift }, (Int64.ofInt valStart) + nI64, true)) =
+    .ok (if nVal < 0 || nVal > (doc.size : Int) - (valStart : Int) then
           ({}, (0 : I64), false)
         else
           let valEnd := valStart + nVal.toNat
-          ({ kind := kind, name := name, value := doc.extract valStart valEnd }, Int64.ofInt valEnd, true)) := by
-  have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold bsonMaxSafeDocSize at hsz; omega
+          if isStringLikeKind kind && doc[valEnd - 1]? != some (0 : U8) then
+            ({}, (0 : I64), false)
+          else
+            ({ kind := kind, name := name, value := doc.extract valStart valEnd }, Int64.ofInt valEnd, true)) := by
   have hvs_toInt : (Int64.ofInt valStart).toInt = (valStart : Int) :=
     i64_toInt_ofInt valStart (by unfold i64MinInt; omega) (by omega)
   have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
-    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hszMax
+    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hsz
+  have hrem_toInt : (Int64.ofInt doc.size - Int64.ofInt valStart).toInt = (doc.size : Int) - (valStart : Int) := by
+    rw [i64_sub_toInt]
+    · rw [hsz_toInt, hvs_toInt]
+    · rw [hsz_toInt, hvs_toInt]; unfold i64MinInt; omega
+    · rw [hsz_toInt, hvs_toInt]; omega
   have hnlt_iff : (nI64 < (0 : I64)) ↔ nVal < 0 := by rw [i64_lt_iff, hnEq, i64_toInt_0]
   by_cases hneg : nVal < 0
   · have hlt : nI64 < (0 : I64) := hnlt_iff.mpr hneg
     simp only [hlt, ite_true, result_bind_ok, hneg, decide_true, Bool.true_or]
   · have hnlt : ¬ (nI64 < (0 : I64)) := fun h => hneg (hnlt_iff.mp h)
-    have hadd_toInt : ((Int64.ofInt valStart) + nI64).toInt = (valStart : Int) + nVal := by
-      rw [i64_add_toInt]
-      · rw [hvs_toInt, hnEq]
-      · rw [hvs_toInt, hnEq]; unfold i64MinInt; omega
-      · rw [hvs_toInt, hnEq]; unfold bsonMaxSafeDocSize at hsz; omega
-    have hgt_iff : ((Int64.ofInt valStart) + nI64 > Int64.ofInt doc.size) ↔ (valStart : Int) + nVal > (doc.size : Int) := by
-      change (Int64.ofInt doc.size < (Int64.ofInt valStart) + nI64) ↔ _
-      rw [i64_lt_iff, hsz_toInt, hadd_toInt]
-    by_cases hgt : (valStart : Int) + nVal > (doc.size : Int)
-    · have hgt' : ((Int64.ofInt valStart) + nI64 > Int64.ofInt doc.size) := hgt_iff.mpr hgt
-      simp only [hnlt, ite_false, result_bind_ok, hgt', decide_true, ite_true,
-        hneg, hgt, Bool.or_true]
-    · have hngt' : ¬ ((Int64.ofInt valStart) + nI64 > Int64.ofInt doc.size) := fun h => hgt (hgt_iff.mp h)
+    have hgt_iff : (nI64 > Int64.ofInt doc.size - Int64.ofInt valStart) ↔ nVal > (doc.size : Int) - (valStart : Int) := by
+      change (Int64.ofInt doc.size - Int64.ofInt valStart < nI64) ↔ _
+      rw [i64_lt_iff, hrem_toInt, hnEq]
+    by_cases hgt : nVal > (doc.size : Int) - (valStart : Int)
+    · have hgt' : nI64 > Int64.ofInt doc.size - Int64.ofInt valStart := hgt_iff.mpr hgt
+      simp only [hnlt, ite_false, result_bind_ok, hgt', decide_true, ite_true, hneg, hgt, Bool.or_true]
+    · have hngt' : ¬ (nI64 > Int64.ofInt doc.size - Int64.ofInt valStart) := fun h => hgt (hgt_iff.mp h)
+      have hadd_toInt : ((Int64.ofInt valStart) + nI64).toInt = (valStart : Int) + nVal := by
+        rw [i64_add_toInt]
+        · rw [hvs_toInt, hnEq]
+        · rw [hvs_toInt, hnEq]; unfold i64MinInt; omega
+        · rw [hvs_toInt, hnEq]; omega
       have hsum_eq : (Int64.ofInt valStart) + nI64 = Int64.ofInt (valStart + nVal.toNat : Nat) := by
         apply i64_eq_of_toInt
         rw [hadd_toInt, i64_toInt_ofInt (valStart + nVal.toNat : Nat) (by unfold i64MinInt; omega) (by omega)]
@@ -682,9 +754,38 @@ private theorem bson_elem_finish (doc : OdinSlice U8)
         have hn2 : ((Int64.ofInt valStart) + nI64).toInt.toNat = valStart + nVal.toNat := by
           rw [hadd_toInt]; omega
         rwa [hn1, hn2] at hs
+      have hsl_eq : (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) = isStringLikeKind kind := rfl
       simp only [hnlt, ite_false, result_bind_ok, hngt', decide_false, Bool.false_eq_true,
-        hneg, hgt, Bool.or_self, hsub]
-      rw [hsum_eq]
+        hneg, hgt, Bool.or_self, hsl_eq]
+      by_cases hsl : isStringLikeKind kind = true
+      · have hn1 : 1 ≤ nVal := hstrPos hsl
+        have hlast_lt : valStart + nVal.toNat - 1 < doc.size := by omega
+        have hlast_sub : ((Int64.ofInt valStart + nI64) - (1 : I64)).toInt = ((valStart + nVal.toNat - 1 : Nat) : Int) := by
+          rw [i64_sub_toInt, hadd_toInt, i64_toInt_1]
+          · omega
+          · rw [hadd_toInt, i64_toInt_1]; unfold i64MinInt; omega
+          · rw [hadd_toInt, i64_toInt_1]; omega
+        have hget_last : sliceGet doc (((Int64.ofInt valStart) + nI64) - (1 : I64)) =
+            .ok (doc[valStart + nVal.toNat - 1]'hlast_lt) := by
+          have hg := sliceGet_ok doc (((Int64.ofInt valStart) + nI64) - (1 : I64))
+            (by rw [hlast_sub]; omega) (by rw [hlast_sub]; omega)
+          have htn : (((Int64.ofInt valStart) + nI64) - (1 : I64)).toInt.toNat = valStart + nVal.toNat - 1 := by
+            rw [hlast_sub]; omega
+          simpa only [htn] using hg
+        have hopt : doc[valStart + nVal.toNat - 1]? = some (doc[valStart + nVal.toNat - 1]'hlast_lt) :=
+          Array.getElem?_eq_getElem hlast_lt
+        have hbne_eq : (doc[valStart + nVal.toNat - 1]'hlast_lt != (0 : U8)) =
+            (some (doc[valStart + nVal.toNat - 1]'hlast_lt) != some (0 : U8)) := rfl
+        simp only [hsl, ite_true, Bool.true_and, hget_last, result_bind_ok, hopt, ← hbne_eq]
+        cases hnul : (doc[valStart + nVal.toNat - 1]'hlast_lt != (0 : U8))
+        · simp only [Bool.false_eq_true, ite_false]
+          rw [hsub]
+          simp only [result_bind_ok, hsum_eq]
+        · simp only [ite_true]
+      · have hslf : isStringLikeKind kind = false := by cases h : isStringLikeKind kind <;> simp_all
+        simp only [hslf, Bool.false_eq_true, ite_false, Bool.false_and, result_bind_ok]
+        rw [hsub]
+        simp only [result_bind_ok, hsum_eq]
 
 private theorem i64_toInt_5 : (5 : I64).toInt = 5 := by decide
 
@@ -703,62 +804,100 @@ private theorem lenPrefixedPayloadLen_ge5 (k : Kind) (rawLen n : Int)
       · simp at h
       · simp only [Option.some.injEq] at h; omega
 
-private theorem bson_elem_switch_tail (doc : OdinSlice U8)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
-    (kind : Kind) (name : OdinString) (valStart : Nat) (hvs : valStart ≤ doc.size) :
-    (do
+private theorem bson_elem_switch_tail (doc : OdinSlice U8) (fuel : Nat)
+    (hsz : (doc.size : Int) ≤ i64MaxInt) (hfuel : doc.size ≤ fuel)
+    (kind : Kind) (name : OdinString) (valStart : Nat) (hvs1 : 1 ≤ valStart) (hvs : valStart ≤ doc.size)
+    (next0 : I64) (ok0 : OdinBool) (start0 : I64) :
+    (show Result (Elem × I64 × OdinBool) from do
       let mut e : Elem := { kind := kind, name := name, value := #[] }
+      let mut i : I64 := Int64.ofInt valStart
+      let mut next : I64 := next0
+      let mut ok : OdinBool := ok0
+      let mut start : I64 := start0
       let mut n : I64 := (0 : I64)
       let __sw_14 : Kind := e.kind
       if (((__sw_14).raw == (Kind.Double).raw) || ((__sw_14).raw == (Kind.Date_Time).raw) || ((__sw_14).raw == (Kind.Timestamp).raw) || ((__sw_14).raw == (Kind.Int64).raw)) then do
         let __asgn_15 : I64 := (8 : I64)
         n := __asgn_15
-      else if (((__sw_14).raw == (Kind.String).raw) || ((__sw_14).raw == (Kind.JS).raw) || ((__sw_14).raw == (Kind.Symbol).raw) || ((__sw_14).raw == (Kind.Document).raw) || ((__sw_14).raw == (Kind.Array).raw) || ((__sw_14).raw == (Kind.Binary).raw)) then do
-        if (((Int64.ofInt valStart) + (4 : I64)) > (← sliceLen doc)) then do
+      else if (((__sw_14).raw == (Kind.Regex).raw)) then do
+        let mut j : I64 := i
+        match ← whileLoop fuel
+          (fun (__cst_17 : (Elem × I64 × I64 × I64 × I64 × OdinBool × I64)) => do
+            let (_, _, j, _, _, _, _) := __cst_17
+            pure (← (if (j < (← sliceLen doc)) then (do pure (((← sliceGet doc j) != (0 : U8)))) else pure false)))
+          (fun (__bst_18 : (Elem × I64 × I64 × I64 × I64 × OdinBool × I64)) => do
+            let (e, i, j, n, next, ok, start) := __bst_18
+            return LoopStep.cont (e, i, j + (1 : I64), n, next, ok, start))
+          (e, i, j, n, next, ok, start) with
+        | .ret __lret_21 => return __lret_21
+        | .done __ldone_22 => do
+          let (e', i', j', n', next', ok', start') := __ldone_22
+          e := e'; i := i'; j := j'; n := n'; next := next'; ok := ok'; start := start'
+        if (j >= (← sliceLen doc)) then do
           return (({} : Elem), (0 : I64), false)
-        let __init_16 : I64 := i32ToI64 (← read_i32 (← sliceSub doc (Int64.ofInt valStart) (← sliceLen doc)))
-        let mut raw_n : I64 := __init_16
+        j := j + (1 : I64)
+        match ← whileLoop fuel
+          (fun (__cst_25 : (Elem × I64 × I64 × I64 × I64 × OdinBool × I64)) => do
+            let (_, _, j, _, _, _, _) := __cst_25
+            pure (← (if (j < (← sliceLen doc)) then (do pure (((← sliceGet doc j) != (0 : U8)))) else pure false)))
+          (fun (__bst_26 : (Elem × I64 × I64 × I64 × I64 × OdinBool × I64)) => do
+            let (e, i, j, n, next, ok, start) := __bst_26
+            return LoopStep.cont (e, i, j + (1 : I64), n, next, ok, start))
+          (e, i, j, n, next, ok, start) with
+        | .ret __lret_29 => return __lret_29
+        | .done __ldone_30 => do
+          let (e', i', j', n', next', ok', start') := __ldone_30
+          e := e'; i := i'; j := j'; n := n'; next := next'; ok := ok'; start := start'
+        if (j >= (← sliceLen doc)) then do
+          return (({} : Elem), (0 : I64), false)
+        n := (j + (1 : I64)) - i
+      else if (((__sw_14).raw == (Kind.String).raw) || ((__sw_14).raw == (Kind.JS).raw) || ((__sw_14).raw == (Kind.Symbol).raw) || ((__sw_14).raw == (Kind.Document).raw) || ((__sw_14).raw == (Kind.Array).raw) || ((__sw_14).raw == (Kind.Binary).raw)) then do
+        if (((← sliceLen doc) - i) < (4 : I64)) then do
+          return (({} : Elem), (0 : I64), false)
+        let __init_32 : I64 := i32ToI64 (← read_i32 (← sliceSub doc i (← sliceLen doc)))
+        let mut raw_n : I64 := __init_32
         if ((((e).kind == Kind.String) || ((e).kind == Kind.JS)) || ((e).kind == Kind.Symbol)) then do
           if (raw_n < (1 : I64)) then do
             return (({} : Elem), (0 : I64), false)
-          let __asgn_17 : I64 := (raw_n + (4 : I64))
-          n := __asgn_17
+          n := raw_n + (4 : I64)
         else do
           if ((e).kind == Kind.Binary) then do
             if (raw_n < (0 : I64)) then do
               return (({} : Elem), (0 : I64), false)
-            let __asgn_18 : I64 := (raw_n + (5 : I64))
-            n := __asgn_18
+            n := raw_n + (5 : I64)
           else do
             if (raw_n < (5 : I64)) then do
               return (({} : Elem), (0 : I64), false)
-            let __asgn_19 : I64 := raw_n
-            n := __asgn_19
+            n := raw_n
       else if (((__sw_14).raw == (Kind.Object_Id).raw)) then do
-        let __asgn_20 : I64 := (12 : I64)
-        n := __asgn_20
+        n := (12 : I64)
       else if (((__sw_14).raw == (Kind.Bool).raw)) then do
-        let __asgn_21 : I64 := (1 : I64)
-        n := __asgn_21
+        n := (1 : I64)
       else if (((__sw_14).raw == (Kind.Int32).raw)) then do
-        let __asgn_22 : I64 := (4 : I64)
-        n := __asgn_22
+        n := (4 : I64)
       else if (((__sw_14).raw == (Kind.Decimal128).raw)) then do
-        let __asgn_23 : I64 := (16 : I64)
-        n := __asgn_23
+        n := (16 : I64)
       else if (((__sw_14).raw == (Kind.Null).raw) || ((__sw_14).raw == (Kind.Undefined).raw) || ((__sw_14).raw == (Kind.Min_Key).raw) || ((__sw_14).raw == (Kind.Max_Key).raw)) then do
-        let __asgn_24 : I64 := (0 : I64)
-        n := __asgn_24
+        n := (0 : I64)
       else do
         return (({} : Elem), (0 : I64), false)
-      if (← (if (n < (0 : I64)) then pure true else (do pure ((((Int64.ofInt valStart) + n) > (← sliceLen doc)))))) then do
+      if (← (if (n < (0 : I64)) then pure true else (do pure ((n > ((← sliceLen doc) - i)))))) then do
         return (({} : Elem), (0 : I64), false)
-      let __asgn_25 : OdinSlice U8 := (← sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + n))
-      e := ({ e with value := __asgn_25 } : Elem)
-      return (e, ((Int64.ofInt valStart) + n), true)) =
+      if (← (if (((((e).kind == Kind.String) || ((e).kind == Kind.JS)) || ((e).kind == Kind.Symbol))) then (do pure (((← sliceGet doc (((i + n) - (1 : I64)))) != (0 : U8)))) else pure false)) then do
+        return (({} : Elem), (0 : I64), false)
+      let __asgn_41 : OdinSlice U8 := (← sliceSub doc i (i + n))
+      e := ({ e with value := __asgn_41 } : Elem)
+      return (e, (i + n), true)) =
     .ok (
       let nOpt : Option Int :=
         if isFixed8Kind kind then some 8
+        else if kind.raw == (11 : U8) then
+          let j1 := findNul doc valStart
+          if j1 >= doc.size then none
+          else
+            let j2 := findNul doc (j1 + 1)
+            if j2 >= doc.size then none
+            else some (((j2 + 1) - valStart : Nat) : Int)
         else if isLenPrefixedKind kind then
           if h4 : valStart + 4 ≤ doc.size then
             let rawLen := decodeI32LE
@@ -777,17 +916,19 @@ private theorem bson_elem_switch_tail (doc : OdinSlice U8)
       match nOpt with
       | none => ({}, (0 : I64), false)
       | some n =>
-        if n < 0 || (valStart : Int) + n > (doc.size : Int) then
+        if n < 0 || n > (doc.size : Int) - (valStart : Int) then
           ({}, (0 : I64), false)
         else
           let valEnd := valStart + n.toNat
-          ({ kind := kind, name := name, value := doc.extract valStart valEnd }, Int64.ofInt valEnd, true)) := by
-  have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold bsonMaxSafeDocSize at hsz; omega
-  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hszMax
+          if isStringLikeKind kind && doc[valEnd - 1]? != some (0 : U8) then
+            ({}, (0 : I64), false)
+          else
+            ({ kind := kind, name := name, value := doc.extract valStart valEnd }, Int64.ofInt valEnd, true)) := by
+  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hsz
   have hvs_toInt : (Int64.ofInt valStart).toInt = (valStart : Int) :=
     i64_toInt_ofInt valStart (by unfold i64MinInt; omega) (by omega)
   have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
-    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hszMax
+    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hsz
   have hf8_eq : (((kind.raw == (Kind.Double).raw) || (kind.raw == (Kind.Date_Time).raw) ||
       (kind.raw == (Kind.Timestamp).raw) || (kind.raw == (Kind.Int64).raw))) = isFixed8Kind kind := rfl
   have hlp_eq : (((kind.raw == (Kind.String).raw) || (kind.raw == (Kind.JS).raw) ||
@@ -795,177 +936,262 @@ private theorem bson_elem_switch_tail (doc : OdinSlice U8)
       (kind.raw == (Kind.Array).raw) || (kind.raw == (Kind.Binary).raw))) = isLenPrefixedKind kind := rfl
   have hz_eq : (((kind.raw == (Kind.Null).raw) || (kind.raw == (Kind.Undefined).raw) ||
       (kind.raw == (Kind.Min_Key).raw) || (kind.raw == (Kind.Max_Key).raw))) = isZeroLenKind kind := rfl
+  have hnotStr_of_raw : ∀ (hnot : kind.raw ≠ 2 ∧ kind.raw ≠ 13 ∧ kind.raw ≠ 14), isStringLikeKind kind = true → False := by
+    intro hnot hs
+    rcases kind with ⟨r⟩
+    unfold isStringLikeKind at hs
+    simp [Kind.String, Kind.JS, Kind.Symbol] at hs
+    rcases hs with (rfl | rfl) | rfl <;> simp at hnot
   dsimp only
   rw [hf8_eq, hlp_eq, hz_eq]
-  simp only [Kind.Object_Id, Kind.Bool, Kind.Int32, Kind.Decimal128]
+  simp only [Kind.Regex, Kind.Object_Id, Kind.Bool, Kind.Int32, Kind.Decimal128]
   by_cases h1 : isFixed8Kind kind = true
-  · simp only [h1, ite_true, hlen, result_bind_ok, result_pure_eq]
-    exact bson_elem_finish doc hsz kind name valStart hvs (8 : I64) 8 (by decide) (by omega)
+  · have hns : isStringLikeKind kind = true → 1 ≤ (8 : Int) := fun _ => by omega
+    simp only [h1, ite_true, hlen, result_bind_ok, result_pure_eq]
+    exact bson_elem_finish doc hsz kind name valStart hvs (8 : I64) 8 (by decide) hns
   · simp only [h1, Bool.false_eq_true, ite_false]
-    by_cases h2 : isLenPrefixedKind kind = true
-    · simp only [h2, ite_true]
-      have h4_toInt : ((Int64.ofInt valStart) + (4 : I64)).toInt = (valStart : Int) + 4 := by
-        rw [i64_add_toInt]
-        · rw [hvs_toInt, i64_toInt_4]
-        · rw [hvs_toInt, i64_toInt_4]; unfold i64MinInt; omega
-        · rw [hvs_toInt, i64_toInt_4]; unfold bsonMaxSafeDocSize at hsz; omega
-      have hgt4_iff : ((Int64.ofInt valStart) + (4 : I64) > Int64.ofInt doc.size) ↔ ¬ (valStart + 4 ≤ doc.size) := by
-        change (Int64.ofInt doc.size < (Int64.ofInt valStart) + (4 : I64)) ↔ _
-        rw [i64_lt_iff, hsz_toInt, h4_toInt]
-        omega
-      by_cases h4 : valStart + 4 ≤ doc.size
-      · have hngt4 : ¬ ((Int64.ofInt valStart) + (4 : I64) > Int64.ofInt doc.size) := by
-          intro hc; exact (hgt4_iff.mp hc) h4
-        have hsubTail : sliceSub doc (Int64.ofInt valStart) (Int64.ofInt doc.size) =
-            .ok (doc.extract valStart doc.size) := by
-          have hs := sliceSub_ok doc (Int64.ofInt valStart) (Int64.ofInt doc.size)
-            (by rw [hvs_toInt]; omega)
-            (by rw [hvs_toInt, hsz_toInt]; omega)
-            (by rw [hsz_toInt]; omega)
-          have hn1 : (Int64.ofInt valStart).toInt.toNat = valStart := by rw [hvs_toInt]; omega
-          have hn2 : (Int64.ofInt doc.size).toInt.toNat = doc.size := by rw [hsz_toInt]; omega
-          rwa [hn1, hn2] at hs
-        have htail_sz : (doc.extract valStart doc.size).size = doc.size - valStart := by
-          simp [Array.size_extract]
-        have hread : read_i32 (doc.extract valStart doc.size) =
-            .ok (decodeI32LE
-              (doc[valStart]'(by omega))
-              (doc[valStart + 1]'(by omega))
-              (doc[valStart + 2]'(by omega))
-              (doc[valStart + 3]'(by omega))) := by
-          rw [(read_i32_exact (doc.extract valStart doc.size)).1 (by omega)]
-          unfold decodeI32LESlice
-          congr 1
-          have e0 : (doc.extract valStart doc.size)[0]'(by omega) = doc[valStart]'(by omega) := by
-            simp [Array.getElem_extract]
-          have e1 : (doc.extract valStart doc.size)[1]'(by omega) = doc[valStart + 1]'(by omega) := by
-            simp [Array.getElem_extract]
-          have e2 : (doc.extract valStart doc.size)[2]'(by omega) = doc[valStart + 2]'(by omega) := by
-            simp [Array.getElem_extract]
-          have e3 : (doc.extract valStart doc.size)[3]'(by omega) = doc[valStart + 3]'(by omega) := by
-            simp [Array.getElem_extract]
-          rw [e0, e1, e2, e3]
-        have hstep : ∀ (rawLen : I32),
-            read_i32 (doc.extract valStart doc.size) = .ok rawLen →
-            (do
-              let __do_lift ← read_i32 (doc.extract valStart doc.size)
-              if (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) then
-                if (i32ToI64 __do_lift < (1 : I64)) then Result.ok (({} : Elem), (0 : I64), false)
+    by_cases hrx : (kind.raw == (11 : U8)) = true
+    · simp only [hrx, ite_true]
+      have hloop1 := findNul_whileLoop7 doc hsz { kind := kind, name := name, value := #[] }
+        (Int64.ofInt valStart) valStart (0 : I64) next0 ok0 start0 fuel hvs (by omega)
+      simp only [hlen, result_bind_ok, result_pure_eq] at hloop1
+      let j1 := findNul doc valStart
+      have hj1_ge : valStart ≤ j1 := findNul_ge doc valStart
+      have hj1_le : j1 ≤ doc.size := findNul_le doc valStart hvs
+      have hj1_toInt : (Int64.ofInt j1).toInt = (j1 : Int) :=
+        i64_toInt_ofInt j1 (by unfold i64MinInt; omega) (by omega)
+      have hge1_iff : (Int64.ofInt j1 ≥ Int64.ofInt doc.size) ↔ j1 ≥ doc.size := by
+        change (Int64.ofInt doc.size ≤ Int64.ofInt j1) ↔ _
+        rw [i64_le_iff, hsz_toInt, hj1_toInt]; omega
+      simp only [hlen, result_bind_ok, result_pure_eq, hloop1]
+      by_cases hge1 : j1 ≥ doc.size
+      · have hge1' : Int64.ofInt j1 ≥ Int64.ofInt doc.size := hge1_iff.mpr hge1
+        simp only [j1] at hge1 hge1'
+        simp only [hge1', ite_true, hge1]
+      · have hnge1' : ¬ (Int64.ofInt j1 ≥ Int64.ofInt doc.size) := fun h => hge1 (hge1_iff.mp h)
+        have hj1_inc : Int64.ofInt j1 + (1 : I64) = Int64.ofInt (j1 + 1 : Nat) := by
+          apply i64_eq_of_toInt
+          rw [i64_add_toInt, hj1_toInt, i64_toInt_1,
+            i64_toInt_ofInt (j1 + 1 : Nat) (by unfold i64MinInt; omega) (by omega)]
+          · omega
+          · rw [hj1_toInt, i64_toInt_1]; unfold i64MinInt; omega
+          · rw [hj1_toInt, i64_toInt_1]; omega
+        have hloop2 := findNul_whileLoop7 doc hsz { kind := kind, name := name, value := #[] }
+          (Int64.ofInt valStart) (j1 + 1) (0 : I64) next0 ok0 start0 fuel (by omega) (by omega)
+        simp only [hlen, result_bind_ok, result_pure_eq] at hloop2
+        let j2 := findNul doc (j1 + 1)
+        have hj2_ge : j1 + 1 ≤ j2 := findNul_ge doc (j1 + 1)
+        have hj2_le : j2 ≤ doc.size := findNul_le doc (j1 + 1) (by omega)
+        have hj2_toInt : (Int64.ofInt j2).toInt = (j2 : Int) :=
+          i64_toInt_ofInt j2 (by unfold i64MinInt; omega) (by omega)
+        have hge2_iff : (Int64.ofInt j2 ≥ Int64.ofInt doc.size) ↔ j2 ≥ doc.size := by
+          change (Int64.ofInt doc.size ≤ Int64.ofInt j2) ↔ _
+          rw [i64_le_iff, hsz_toInt, hj2_toInt]; omega
+        simp only [j1] at hge1 hnge1' hj1_inc hloop2
+        simp only [hnge1', ite_false, hge1, hj1_inc, hloop2, result_bind_ok]
+        by_cases hge2 : j2 ≥ doc.size
+        · have hge2' : Int64.ofInt j2 ≥ Int64.ofInt doc.size := hge2_iff.mpr hge2
+          simp only [j2, j1] at hge2 hge2'
+          simp only [hge2', ite_true, hge2]
+        · have hnge2' : ¬ (Int64.ofInt j2 ≥ Int64.ofInt doc.size) := fun h => hge2 (hge2_iff.mp h)
+          have hrx_len_toInt : ((Int64.ofInt j2 + (1 : I64)) - Int64.ofInt valStart).toInt =
+              (((j2 + 1) - valStart : Nat) : Int) := by
+            have hj2p1 : (Int64.ofInt j2 + (1 : I64)).toInt = (j2 : Int) + 1 := by
+              rw [i64_add_toInt, hj2_toInt, i64_toInt_1]
+              · rw [hj2_toInt, i64_toInt_1]; unfold i64MinInt; omega
+              · rw [hj2_toInt, i64_toInt_1]; omega
+            rw [i64_sub_toInt, hj2p1, hvs_toInt]
+            · omega
+            · rw [hj2p1, hvs_toInt]; unfold i64MinInt; omega
+            · rw [hj2p1, hvs_toInt]; omega
+          have hfin := bson_elem_finish doc hsz kind name valStart hvs
+            ((Int64.ofInt j2 + (1 : I64)) - Int64.ofInt valStart) (((j2 + 1) - valStart : Nat) : Int)
+            hrx_len_toInt (fun _ => by omega)
+          simp only [j2, j1] at hge2 hnge2' hfin
+          simp only [hnge2', ite_false, hge2]
+          exact hfin
+    · simp only [hrx, Bool.false_eq_true, ite_false]
+      by_cases h2 : isLenPrefixedKind kind = true
+      · simp only [h2, ite_true]
+        have hrem_toInt : (Int64.ofInt doc.size - Int64.ofInt valStart).toInt = (doc.size : Int) - (valStart : Int) := by
+          rw [i64_sub_toInt]
+          · rw [hsz_toInt, hvs_toInt]
+          · rw [hsz_toInt, hvs_toInt]; unfold i64MinInt; omega
+          · rw [hsz_toInt, hvs_toInt]; omega
+        have hlt4_iff : (Int64.ofInt doc.size - Int64.ofInt valStart < (4 : I64)) ↔ ¬ (valStart + 4 ≤ doc.size) := by
+          rw [i64_lt_iff, hrem_toInt, i64_toInt_4]; omega
+        by_cases h4 : valStart + 4 ≤ doc.size
+        · have hnlt4 : ¬ (Int64.ofInt doc.size - Int64.ofInt valStart < (4 : I64)) :=
+            fun hc => (hlt4_iff.mp hc) h4
+          have hsubTail : sliceSub doc (Int64.ofInt valStart) (Int64.ofInt doc.size) =
+              .ok (doc.extract valStart doc.size) := by
+            have hs := sliceSub_ok doc (Int64.ofInt valStart) (Int64.ofInt doc.size)
+              (by rw [hvs_toInt]; omega)
+              (by rw [hvs_toInt, hsz_toInt]; omega)
+              (by rw [hsz_toInt]; omega)
+            have hn1 : (Int64.ofInt valStart).toInt.toNat = valStart := by rw [hvs_toInt]; omega
+            have hn2 : (Int64.ofInt doc.size).toInt.toNat = doc.size := by rw [hsz_toInt]; omega
+            rwa [hn1, hn2] at hs
+          have htail_sz : (doc.extract valStart doc.size).size = doc.size - valStart := by
+            simp [Array.size_extract]
+          have hread : read_i32 (doc.extract valStart doc.size) =
+              .ok (decodeI32LE
+                (doc[valStart]'(by omega))
+                (doc[valStart + 1]'(by omega))
+                (doc[valStart + 2]'(by omega))
+                (doc[valStart + 3]'(by omega))) := by
+            rw [(read_i32_exact (doc.extract valStart doc.size)).1 (by omega)]
+            unfold decodeI32LESlice
+            congr 1
+            have e0 : (doc.extract valStart doc.size)[0]'(by omega) = doc[valStart]'(by omega) := by simp [Array.getElem_extract]
+            have e1 : (doc.extract valStart doc.size)[1]'(by omega) = doc[valStart + 1]'(by omega) := by simp [Array.getElem_extract]
+            have e2 : (doc.extract valStart doc.size)[2]'(by omega) = doc[valStart + 2]'(by omega) := by simp [Array.getElem_extract]
+            have e3 : (doc.extract valStart doc.size)[3]'(by omega) = doc[valStart + 3]'(by omega) := by simp [Array.getElem_extract]
+            rw [e0, e1, e2, e3]
+          have hstep : ∀ (rawLen : I32),
+              read_i32 (doc.extract valStart doc.size) = .ok rawLen →
+              (do
+                let __do_lift ← read_i32 (doc.extract valStart doc.size)
+                if (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) then
+                  if (i32ToI64 __do_lift < (1 : I64)) then Result.ok (({} : Elem), (0 : I64), false)
+                  else
+                    (if (i32ToI64 __do_lift + (4 : I64) < (0 : I64)) then Result.ok true
+                     else Result.ok (decide (i32ToI64 __do_lift + (4 : I64) > Int64.ofInt doc.size - Int64.ofInt valStart))) >>= fun __do_lift_1 =>
+                      if __do_lift_1 = true then Result.ok (({} : Elem), (0 : I64), false)
+                      else
+                        (if (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) then
+                          sliceGet doc (((Int64.ofInt valStart) + (i32ToI64 __do_lift + (4 : I64))) - (1 : I64)) >>= fun b => Result.ok (b != (0 : U8))
+                         else Result.ok false) >>= fun __do_lift_n =>
+                        if __do_lift_n = true then Result.ok (({} : Elem), (0 : I64), false)
+                        else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + (i32ToI64 __do_lift + (4 : I64))) >>= fun __do_lift_2 =>
+                          Result.ok ({ kind := kind, name := name, value := __do_lift_2 }, (Int64.ofInt valStart) + (i32ToI64 __do_lift + (4 : I64)), true)
+                else if (kind == Kind.Binary) then
+                  if (i32ToI64 __do_lift < (0 : I64)) then Result.ok (({} : Elem), (0 : I64), false)
+                  else
+                    (if (i32ToI64 __do_lift + (5 : I64) < (0 : I64)) then Result.ok true
+                     else Result.ok (decide (i32ToI64 __do_lift + (5 : I64) > Int64.ofInt doc.size - Int64.ofInt valStart))) >>= fun __do_lift_1 =>
+                      if __do_lift_1 = true then Result.ok (({} : Elem), (0 : I64), false)
+                      else
+                        (if (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) then
+                          sliceGet doc (((Int64.ofInt valStart) + (i32ToI64 __do_lift + (5 : I64))) - (1 : I64)) >>= fun b => Result.ok (b != (0 : U8))
+                         else Result.ok false) >>= fun __do_lift_n =>
+                        if __do_lift_n = true then Result.ok (({} : Elem), (0 : I64), false)
+                        else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + (i32ToI64 __do_lift + (5 : I64))) >>= fun __do_lift_2 =>
+                          Result.ok ({ kind := kind, name := name, value := __do_lift_2 }, (Int64.ofInt valStart) + (i32ToI64 __do_lift + (5 : I64)), true)
                 else
-                  (if (i32ToI64 __do_lift + (4 : I64) < (0 : I64)) then Result.ok true
-                   else Result.ok (decide ((Int64.ofInt valStart) + (i32ToI64 __do_lift + (4 : I64)) > Int64.ofInt doc.size))) >>= fun __do_lift_1 =>
-                    if __do_lift_1 = true then Result.ok (({} : Elem), (0 : I64), false)
-                    else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + (i32ToI64 __do_lift + (4 : I64))) >>= fun __do_lift_2 =>
-                      Result.ok ({ kind := kind, name := name, value := __do_lift_2 }, (Int64.ofInt valStart) + (i32ToI64 __do_lift + (4 : I64)), true)
-              else if (kind == Kind.Binary) then
-                if (i32ToI64 __do_lift < (0 : I64)) then Result.ok (({} : Elem), (0 : I64), false)
-                else
-                  (if (i32ToI64 __do_lift + (5 : I64) < (0 : I64)) then Result.ok true
-                   else Result.ok (decide ((Int64.ofInt valStart) + (i32ToI64 __do_lift + (5 : I64)) > Int64.ofInt doc.size))) >>= fun __do_lift_1 =>
-                    if __do_lift_1 = true then Result.ok (({} : Elem), (0 : I64), false)
-                    else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + (i32ToI64 __do_lift + (5 : I64))) >>= fun __do_lift_2 =>
-                      Result.ok ({ kind := kind, name := name, value := __do_lift_2 }, (Int64.ofInt valStart) + (i32ToI64 __do_lift + (5 : I64)), true)
-              else
-                if (i32ToI64 __do_lift < (5 : I64)) then Result.ok (({} : Elem), (0 : I64), false)
-                else
-                  (if (i32ToI64 __do_lift < (0 : I64)) then Result.ok true
-                   else Result.ok (decide ((Int64.ofInt valStart) + i32ToI64 __do_lift > Int64.ofInt doc.size))) >>= fun __do_lift_1 =>
-                    if __do_lift_1 = true then Result.ok (({} : Elem), (0 : I64), false)
-                    else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + i32ToI64 __do_lift) >>= fun __do_lift_2 =>
-                      Result.ok ({ kind := kind, name := name, value := __do_lift_2 }, (Int64.ofInt valStart) + i32ToI64 __do_lift, true)) =
-            .ok (match lenPrefixedPayloadLen kind rawLen.toInt with
-                 | none => ({}, (0 : I64), false)
-                 | some n =>
-                   if n < 0 || (valStart : Int) + n > (doc.size : Int) then
-                     ({}, (0 : I64), false)
-                   else
-                     let valEnd := valStart + n.toNat
-                     ({ kind := kind, name := name, value := doc.extract valStart valEnd }, Int64.ofInt valEnd, true)) := by
-          intro rawLen hr
-          have hx := i32_toInt_bounds rawLen
-          simp only [hr, result_bind_ok]
-          unfold lenPrefixedPayloadLen
-          by_cases hsjs : (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) = true
-          · simp only [hsjs, ite_true]
-            have hlt1_iff : (i32ToI64 rawLen < (1 : I64)) ↔ rawLen.toInt < 1 := by
-              rw [i64_lt_iff, i32ToI64_toInt, i64_toInt_1]
-            by_cases hlt1 : rawLen.toInt < 1
-            · have hlt1' : i32ToI64 rawLen < (1 : I64) := hlt1_iff.mpr hlt1
-              simp only [hlt1', ite_true, hlt1]
-            · have hnlt1' : ¬ (i32ToI64 rawLen < (1 : I64)) := fun h => hlt1 (hlt1_iff.mp h)
-              simp only [hnlt1', ite_false, hlt1]
-              have hadd4 : (i32ToI64 rawLen + (4 : I64)).toInt = rawLen.toInt + 4 := by
-                rw [i64_add_toInt]
-                · rw [i32ToI64_toInt, i64_toInt_4]
-                · rw [i32ToI64_toInt, i64_toInt_4]; unfold i64MinInt; omega
-                · rw [i32ToI64_toInt, i64_toInt_4]; unfold i64MaxInt; omega
-              exact bson_elem_finish doc hsz kind name valStart hvs
-                (i32ToI64 rawLen + (4 : I64)) (rawLen.toInt + 4) hadd4 (by omega)
-          · simp only [hsjs, Bool.false_eq_true, ite_false]
-            by_cases hbin : (kind == Kind.Binary) = true
-            · simp only [hbin, ite_true]
-              have hlt0_iff : (i32ToI64 rawLen < (0 : I64)) ↔ rawLen.toInt < 0 := by
-                rw [i64_lt_iff, i32ToI64_toInt, i64_toInt_0]
-              by_cases hlt0 : rawLen.toInt < 0
-              · have hlt0' : i32ToI64 rawLen < (0 : I64) := hlt0_iff.mpr hlt0
-                simp only [hlt0', ite_true, hlt0]
-              · have hnlt0' : ¬ (i32ToI64 rawLen < (0 : I64)) := fun h => hlt0 (hlt0_iff.mp h)
-                simp only [hnlt0', ite_false, hlt0]
-                have hadd5 : (i32ToI64 rawLen + (5 : I64)).toInt = rawLen.toInt + 5 := by
+                  if (i32ToI64 __do_lift < (5 : I64)) then Result.ok (({} : Elem), (0 : I64), false)
+                  else
+                    (if (i32ToI64 __do_lift < (0 : I64)) then Result.ok true
+                     else Result.ok (decide (i32ToI64 __do_lift > Int64.ofInt doc.size - Int64.ofInt valStart))) >>= fun __do_lift_1 =>
+                      if __do_lift_1 = true then Result.ok (({} : Elem), (0 : I64), false)
+                      else
+                        (if (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) then
+                          sliceGet doc (((Int64.ofInt valStart) + i32ToI64 __do_lift) - (1 : I64)) >>= fun b => Result.ok (b != (0 : U8))
+                         else Result.ok false) >>= fun __do_lift_n =>
+                        if __do_lift_n = true then Result.ok (({} : Elem), (0 : I64), false)
+                        else sliceSub doc (Int64.ofInt valStart) ((Int64.ofInt valStart) + i32ToI64 __do_lift) >>= fun __do_lift_2 =>
+                          Result.ok ({ kind := kind, name := name, value := __do_lift_2 }, (Int64.ofInt valStart) + i32ToI64 __do_lift, true)) =
+              .ok (match lenPrefixedPayloadLen kind rawLen.toInt with
+                   | none => ({}, (0 : I64), false)
+                   | some n =>
+                     if n < 0 || n > (doc.size : Int) - (valStart : Int) then
+                       ({}, (0 : I64), false)
+                     else
+                       let valEnd := valStart + n.toNat
+                       if isStringLikeKind kind && doc[valEnd - 1]? != some (0 : U8) then
+                         ({}, (0 : I64), false)
+                       else
+                         ({ kind := kind, name := name, value := doc.extract valStart valEnd }, Int64.ofInt valEnd, true)) := by
+            intro rawLen hr
+            have hx := i32_toInt_bounds rawLen
+            simp only [hr, result_bind_ok]
+            unfold lenPrefixedPayloadLen
+            by_cases hsjs : (((kind == Kind.String) || (kind == Kind.JS)) || (kind == Kind.Symbol)) = true
+            · simp only [hsjs, ite_true]
+              have hlt1_iff : (i32ToI64 rawLen < (1 : I64)) ↔ rawLen.toInt < 1 := by
+                rw [i64_lt_iff, i32ToI64_toInt, i64_toInt_1]
+              by_cases hlt1 : rawLen.toInt < 1
+              · have hlt1' : i32ToI64 rawLen < (1 : I64) := hlt1_iff.mpr hlt1
+                simp only [hlt1', ite_true, hlt1]
+              · have hnlt1' : ¬ (i32ToI64 rawLen < (1 : I64)) := fun h => hlt1 (hlt1_iff.mp h)
+                simp only [hnlt1', ite_false, hlt1]
+                have hadd4 : (i32ToI64 rawLen + (4 : I64)).toInt = rawLen.toInt + 4 := by
                   rw [i64_add_toInt]
-                  · rw [i32ToI64_toInt, i64_toInt_5]
-                  · rw [i32ToI64_toInt, i64_toInt_5]; unfold i64MinInt; omega
-                  · rw [i32ToI64_toInt, i64_toInt_5]; unfold i64MaxInt; omega
-                exact bson_elem_finish doc hsz kind name valStart hvs
-                  (i32ToI64 rawLen + (5 : I64)) (rawLen.toInt + 5) hadd5 (by omega)
-            · simp only [hbin, Bool.false_eq_true, ite_false]
-              have hlt5_iff : (i32ToI64 rawLen < (5 : I64)) ↔ rawLen.toInt < 5 := by
-                rw [i64_lt_iff, i32ToI64_toInt, i64_toInt_5]
-              by_cases hlt5 : rawLen.toInt < 5
-              · have hlt5' : i32ToI64 rawLen < (5 : I64) := hlt5_iff.mpr hlt5
-                simp only [hlt5', ite_true, hlt5]
-              · have hnlt5' : ¬ (i32ToI64 rawLen < (5 : I64)) := fun h => hlt5 (hlt5_iff.mp h)
-                simp only [hnlt5', ite_false, hlt5]
-                exact bson_elem_finish doc hsz kind name valStart hvs
-                  (i32ToI64 rawLen) rawLen.toInt (i32ToI64_toInt rawLen) (by omega)
-        simp only [hlen, result_bind_ok, hngt4, ite_false, hsubTail, h4, dite_true, result_pure_eq]
-        exact hstep _ hread
-      · have hgt4 : ((Int64.ofInt valStart) + (4 : I64) > Int64.ofInt doc.size) := hgt4_iff.mpr h4
-        simp only [hlen, result_bind_ok, hgt4, ite_true, h4, dite_false, result_pure_eq]
-    · simp only [h2, Bool.false_eq_true, ite_false]
-      by_cases h3 : (kind.raw == (7 : U8)) = true
-      · simp only [h3, ite_true, hlen, result_bind_ok, result_pure_eq]
-        exact bson_elem_finish doc hsz kind name valStart hvs (12 : I64) 12 (by decide) (by omega)
-      · simp only [h3, Bool.false_eq_true, ite_false]
-        by_cases h4 : (kind.raw == (8 : U8)) = true
-        · simp only [h4, ite_true, hlen, result_bind_ok, result_pure_eq]
-          exact bson_elem_finish doc hsz kind name valStart hvs (1 : I64) 1 (by decide) (by omega)
-        · simp only [h4, Bool.false_eq_true, ite_false]
-          by_cases h5 : (kind.raw == (16 : U8)) = true
-          · simp only [h5, ite_true, hlen, result_bind_ok, result_pure_eq]
-            exact bson_elem_finish doc hsz kind name valStart hvs (4 : I64) 4 (by decide) (by omega)
-          · simp only [h5, Bool.false_eq_true, ite_false]
-            by_cases h6 : (kind.raw == (19 : U8)) = true
-            · simp only [h6, ite_true, hlen, result_bind_ok, result_pure_eq]
-              exact bson_elem_finish doc hsz kind name valStart hvs (16 : I64) 16 (by decide) (by omega)
-            · simp only [h6, Bool.false_eq_true, ite_false]
-              by_cases h7 : isZeroLenKind kind = true
-              · simp only [h7, ite_true, hlen, result_bind_ok, result_pure_eq]
-                exact bson_elem_finish doc hsz kind name valStart hvs (0 : I64) 0 (by decide) (by omega)
-              · simp only [h7, Bool.false_eq_true, ite_false, result_pure_eq]
+                  · rw [i32ToI64_toInt, i64_toInt_4]
+                  · rw [i32ToI64_toInt, i64_toInt_4]; unfold i64MinInt; omega
+                  · rw [i32ToI64_toInt, i64_toInt_4]; unfold i64MaxInt; omega
+                have hfin := bson_elem_finish doc hsz kind name valStart hvs
+                  (i32ToI64 rawLen + (4 : I64)) (rawLen.toInt + 4) hadd4 (fun _ => by omega)
+                simpa only [hsjs, ite_true] using hfin
+            · simp only [hsjs, Bool.false_eq_true, ite_false]
+              by_cases hbin : (kind == Kind.Binary) = true
+              · simp only [hbin, ite_true]
+                have hlt0_iff : (i32ToI64 rawLen < (0 : I64)) ↔ rawLen.toInt < 0 := by
+                  rw [i64_lt_iff, i32ToI64_toInt, i64_toInt_0]
+                by_cases hlt0 : rawLen.toInt < 0
+                · have hlt0' : i32ToI64 rawLen < (0 : I64) := hlt0_iff.mpr hlt0
+                  simp only [hlt0', ite_true, hlt0]
+                · have hnlt0' : ¬ (i32ToI64 rawLen < (0 : I64)) := fun h => hlt0 (hlt0_iff.mp h)
+                  simp only [hnlt0', ite_false, hlt0]
+                  have hadd5 : (i32ToI64 rawLen + (5 : I64)).toInt = rawLen.toInt + 5 := by
+                    rw [i64_add_toInt]
+                    · rw [i32ToI64_toInt, i64_toInt_5]
+                    · rw [i32ToI64_toInt, i64_toInt_5]; unfold i64MinInt; omega
+                    · rw [i32ToI64_toInt, i64_toInt_5]; unfold i64MaxInt; omega
+                  have hfin := bson_elem_finish doc hsz kind name valStart hvs
+                    (i32ToI64 rawLen + (5 : I64)) (rawLen.toInt + 5) hadd5 (fun _ => by omega)
+                  simpa only [hsjs, Bool.false_eq_true, ite_false] using hfin
+              · simp only [hbin, Bool.false_eq_true, ite_false]
+                have hlt5_iff : (i32ToI64 rawLen < (5 : I64)) ↔ rawLen.toInt < 5 := by
+                  rw [i64_lt_iff, i32ToI64_toInt, i64_toInt_5]
+                by_cases hlt5 : rawLen.toInt < 5
+                · have hlt5' : i32ToI64 rawLen < (5 : I64) := hlt5_iff.mpr hlt5
+                  simp only [hlt5', ite_true, hlt5]
+                · have hnlt5' : ¬ (i32ToI64 rawLen < (5 : I64)) := fun h => hlt5 (hlt5_iff.mp h)
+                  simp only [hnlt5', ite_false, hlt5]
+                  have hfin := bson_elem_finish doc hsz kind name valStart hvs
+                    (i32ToI64 rawLen) rawLen.toInt (i32ToI64_toInt rawLen) (fun _ => by omega)
+                  simpa only [hsjs, Bool.false_eq_true, ite_false] using hfin
+          simp only [hlen, result_bind_ok, hnlt4, ite_false, hsubTail, h4, dite_true, result_pure_eq]
+          exact hstep _ hread
+        · have hlt4 : Int64.ofInt doc.size - Int64.ofInt valStart < (4 : I64) := hlt4_iff.mpr h4
+          simp only [hlen, result_bind_ok, hlt4, ite_true, h4, dite_false, result_pure_eq]
+      · simp only [h2, Bool.false_eq_true, ite_false]
+        by_cases h3 : (kind.raw == (7 : U8)) = true
+        · simp only [h3, ite_true, hlen, result_bind_ok, result_pure_eq]
+          exact bson_elem_finish doc hsz kind name valStart hvs (12 : I64) 12 (by decide) (fun _ => by omega)
+        · simp only [h3, Bool.false_eq_true, ite_false]
+          by_cases h4 : (kind.raw == (8 : U8)) = true
+          · simp only [h4, ite_true, hlen, result_bind_ok, result_pure_eq]
+            exact bson_elem_finish doc hsz kind name valStart hvs (1 : I64) 1 (by decide) (fun _ => by omega)
+          · simp only [h4, Bool.false_eq_true, ite_false]
+            by_cases h5 : (kind.raw == (16 : U8)) = true
+            · simp only [h5, ite_true, hlen, result_bind_ok, result_pure_eq]
+              exact bson_elem_finish doc hsz kind name valStart hvs (4 : I64) 4 (by decide) (fun _ => by omega)
+            · simp only [h5, Bool.false_eq_true, ite_false]
+              by_cases h6 : (kind.raw == (19 : U8)) = true
+              · simp only [h6, ite_true, hlen, result_bind_ok, result_pure_eq]
+                exact bson_elem_finish doc hsz kind name valStart hvs (16 : I64) 16 (by decide) (fun _ => by omega)
+              · simp only [h6, Bool.false_eq_true, ite_false]
+                by_cases h7 : isZeroLenKind kind = true
+                · have hns0 : isStringLikeKind kind = true → 1 ≤ (0 : Int) := by
+                    intro hs; exfalso
+                    unfold isZeroLenKind at h7; simp only [Bool.or_eq_true, beq_iff_eq] at h7
+                    exact hnotStr_of_raw (by rcases h7 with ((h | h) | h) | h <;> rw [h] <;> decide) hs
+                  simp only [h7, ite_true, hlen, result_bind_ok, result_pure_eq]
+                  exact bson_elem_finish doc hsz kind name valStart hvs (0 : I64) 0 (by decide) hns0
+                · simp only [h7, Bool.false_eq_true, ite_false, result_pure_eq]
 
-/-- Universal full functional equivalence for `bson_elem`: for every non-overflowing
-    document and cursor position with `fuel ≥ doc.size`, `bson_elem` is completely
-    UB-free and matches `bsonElemSpec` identically across all 256 tag bytes. -/
+/-- Universal full functional equivalence for `bson_elem`: for EVERY document (`doc.size ≤ i64MaxInt`),
+    EVERY position `pos : I64` (overflow-free, including `i64Max` and `i64Max - 1`!), and `fuel ≥ doc.size`,
+    `bson_elem` is completely UB-free and matches `bsonElemSpec` identically across all 256 tag bytes. -/
 theorem bson_elem_exact (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
-    (hposOv : pos.toInt + 2 ≤ i64MaxInt)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
     (hfuel : doc.size ≤ fuel) :
     bson_elem fuel doc pos = .ok (bsonElemSpec doc pos) := by
-  have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold bsonMaxSafeDocSize at hsz; omega
-  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hszMax
+  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hsz
   have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
-    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hszMax
+    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hsz
   have h0_toInt : (0 : I64).toInt = 0 := by decide
   have h2_toInt : (2 : I64).toInt = 2 := by decide
   unfold bson_elem bsonElemSpec
@@ -973,18 +1199,18 @@ theorem bson_elem_exact (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
   · have hlt0 : pos < (0 : I64) := (i64_lt_iff pos 0).mpr (by rw [h0_toInt]; exact hneg)
     simp [hlt0, hneg]
   · have hnlt0 : ¬ (pos < (0 : I64)) := fun h => hneg (by rw [i64_lt_iff, h0_toInt] at h; exact h)
-    have hpos2_toInt : (pos + (2 : I64)).toInt = pos.toInt + 2 := by
-      rw [i64_add_toInt]
-      · rw [h2_toInt]
-      · rw [h2_toInt]; unfold i64MinInt; omega
-      · rw [h2_toInt]; exact hposOv
-    have hgt_iff : (pos + (2 : I64) > Int64.ofInt doc.size) ↔ pos.toInt + 2 > (doc.size : Int) := by
-      change (Int64.ofInt doc.size < pos + (2 : I64)) ↔ _
-      rw [i64_lt_iff, hsz_toInt, hpos2_toInt]
-    by_cases hgt : pos.toInt + 2 > (doc.size : Int)
-    · have hgt' : pos + (2 : I64) > Int64.ofInt doc.size := hgt_iff.mpr hgt
+    have hsub2_toInt : (Int64.ofInt doc.size - (2 : I64)).toInt = (doc.size : Int) - 2 := by
+      rw [i64_sub_toInt]
+      · rw [hsz_toInt, h2_toInt]
+      · rw [hsz_toInt, h2_toInt]; unfold i64MinInt; omega
+      · rw [hsz_toInt, h2_toInt]; omega
+    have hgt_iff : (pos > Int64.ofInt doc.size - (2 : I64)) ↔ pos.toInt > (doc.size : Int) - 2 := by
+      change (Int64.ofInt doc.size - (2 : I64) < pos) ↔ _
+      rw [i64_lt_iff, hsub2_toInt]
+    by_cases hgt : pos.toInt > (doc.size : Int) - 2
+    · have hgt' : pos > Int64.ofInt doc.size - (2 : I64) := hgt_iff.mpr hgt
       simp [hnlt0, hlen, hgt', hneg, hgt]
-    · have hngt' : ¬ (pos + (2 : I64) > Int64.ofInt doc.size) := fun h => hgt (hgt_iff.mp h)
+    · have hngt' : ¬ (pos > Int64.ofInt doc.size - (2 : I64)) := fun h => hgt (hgt_iff.mp h)
       let p := pos.toInt.toNat
       have hp_eq : (p : Int) = pos.toInt := by omega
       have hp_lt : p < doc.size := by omega
@@ -996,7 +1222,7 @@ theorem bson_elem_exact (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
         · omega
         · rw [h1]; unfold i64MinInt; omega
         · rw [h1]; omega
-      have hloop := findNul_whileLoop doc hszMax
+      have hloop := findNul_whileLoop doc hsz
         { kind := { raw := doc[p]'hp_lt }, name := #[], value := #[] }
         (0 : I64) false (Int64.ofInt (p + 1 : Nat)) (p + 1) fuel (by omega) (by omega)
       simp only [hlen, result_bind_ok, result_pure_eq] at hloop
@@ -1007,8 +1233,7 @@ theorem bson_elem_exact (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
         i64_toInt_ofInt nulIdx (by unfold i64MinInt; omega) (by omega)
       have hge_iff : (Int64.ofInt nulIdx ≥ Int64.ofInt doc.size) ↔ nulIdx ≥ doc.size := by
         change (Int64.ofInt doc.size ≤ Int64.ofInt nulIdx) ↔ _
-        rw [i64_le_iff, hsz_toInt, hnul_toInt]
-        omega
+        rw [i64_le_iff, hsz_toInt, hnul_toInt]; omega
       simp only [p] at hp_lt
       simp only [hnlt0, hlen, result_bind_ok, hngt', decide_false, Bool.false_eq_true, ite_false,
         hget, hstart_eq, result_pure_eq, hloop, hneg, hgt, Bool.or_self, hp_lt, dite_true]
@@ -1036,15 +1261,16 @@ theorem bson_elem_exact (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
           · omega
           · rw [hnul_toInt, i64_toInt_1]; unfold i64MinInt; omega
           · rw [hnul_toInt, i64_toInt_1]; omega
-        have htail := bson_elem_switch_tail doc hsz { raw := doc[p]'hp_lt }
-          (doc.extract (p + 1) nulIdx) (nulIdx + 1) (by omega)
+        have htail := bson_elem_switch_tail doc fuel hsz hfuel { raw := doc[p]'hp_lt }
+          (doc.extract (p + 1) nulIdx) (nulIdx + 1) (by omega) (by omega)
+          (0 : I64) false (Int64.ofInt (p + 1 : Nat))
         simp only [hlen, result_bind_ok, result_pure_eq] at htail
         simp only [nulIdx, p] at hge hnge' hsubName hvs_eq htail
         simp only [hnge', ite_false, hge, hsubName, result_bind_ok, hvs_eq]
         exact htail
 
 private theorem bsonElemSpec_ok_props (doc : OdinSlice U8) (pos : I64)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
     (e : Elem) (next : I64)
     (hok : bsonElemSpec doc pos = (e, next, true)) :
     0 ≤ pos.toInt ∧
@@ -1054,16 +1280,14 @@ private theorem bsonElemSpec_ok_props (doc : OdinSlice U8) (pos : I64)
     pos.toInt + 1 + (e.name.size : Int) + 1 + (e.value.size : Int) = next.toInt ∧
     isSupportedBsonKind e.kind = true ∧
     (∀ kLen, fixedKindPayloadLen e.kind = some kLen → e.value.size = kLen) ∧
-    (isLenPrefixedKind e.kind = true → 5 ≤ e.value.size) := by
-  have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold bsonMaxSafeDocSize at hsz; omega
+    (isLenPrefixedKind e.kind = true → 5 ≤ e.value.size) ∧
+    (isStringLikeKind e.kind = true → e.value[e.value.size - 1]? = some (0 : U8)) := by
   unfold bsonElemSpec at hok
   split at hok
   · simp at hok
   · rename_i hnotbad
-    have hpos0 : 0 ≤ pos.toInt := by
-      simp at hnotbad; omega
-    have hpos2 : pos.toInt + 2 ≤ (doc.size : Int) := by
-      simp at hnotbad; omega
+    have hpos0 : 0 ≤ pos.toInt := by simp at hnotbad; omega
+    have hpos2 : pos.toInt + 2 ≤ (doc.size : Int) := by simp at hnotbad; omega
     dsimp only at hok
     split at hok
     · rename_i hp
@@ -1083,113 +1307,129 @@ private theorem bsonElemSpec_ok_props (doc : OdinSlice U8) (pos : I64)
               simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hnbad; omega
             have hnle : (findNul doc (pos.toInt.toNat + 1) + 1 : Int) + n ≤ (doc.size : Int) := by
               simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hnbad; omega
-            have heq := Prod.mk.inj hok
-            have heq2 := Prod.mk.inj heq.2
-            have he : e = { kind := { raw := doc[pos.toInt.toNat]'hp }
-                           , name := doc.extract (pos.toInt.toNat + 1) (findNul doc (pos.toInt.toNat + 1))
-                           , value := doc.extract (findNul doc (pos.toInt.toNat + 1) + 1)
-                               (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat) } := heq.1.symm
-            have hnext : next = Int64.ofInt (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat : Nat) := heq2.1.symm
-            have hnext_toInt : next.toInt = (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat : Int) := by
-              rw [hnext]
-              exact i64_toInt_ofInt _ (by unfold i64MinInt; omega) (by omega)
-            have hname_sz : e.name.size = findNul doc (pos.toInt.toNat + 1) - (pos.toInt.toNat + 1) := by
-              rw [he]; simp only [Array.size_extract]; omega
-            have hval_sz : e.value.size = n.toNat := by
-              rw [he]; simp only [Array.size_extract]; omega
-            have hnn : noNulBytes e.name := by
-              intro j hj
-              subst he
-              simp only [Array.getElem_extract]
-              exact findNul_ne_zero doc (pos.toInt.toNat + 1) (pos.toInt.toNat + 1 + j)
-                (by omega) (by simp only [Array.size_extract] at hj; omega) (by simp only [Array.size_extract] at hj; omega)
-            have hkind_props :
-                isSupportedBsonKind ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = true ∧
-                (∀ kLen, fixedKindPayloadLen ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = some kLen → n.toNat = kLen) ∧
-                (isLenPrefixedKind ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = true → 5 ≤ n.toNat) := by
-              revert hnOpt
-              generalize doc[pos.toInt.toNat]'hp = b
-              intro hnOpt
-              unfold isSupportedBsonKind fixedKindPayloadLen
-              by_cases hf8 : isFixed8Kind { raw := b } = true
-              · have hnlp : isLenPrefixedKind { raw := b } = false := by
-                  unfold isFixed8Kind at hf8; unfold isLenPrefixedKind
-                  simp only [Bool.or_eq_true, beq_iff_eq] at hf8
-                  rcases hf8 with ((h | h) | h) | h <;> rw [h] <;> decide
-                simp only [hf8, ite_true, Bool.true_or, Option.some.injEq, hnlp, Bool.false_eq_true] at hnOpt ⊢
-                exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
-              · simp only [hf8, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
-                by_cases hlp : isLenPrefixedKind { raw := b } = true
-                · simp only [hlp, ite_true, Bool.true_or] at hnOpt ⊢
-                  have hnot7 : (b == (7 : U8)) = false := by
-                    unfold isLenPrefixedKind at hlp
-                    cases h : b == 7 <;> simp_all
-                  have hnot8 : (b == (8 : U8)) = false := by
-                    unfold isLenPrefixedKind at hlp
-                    cases h : b == 8 <;> simp_all
-                  have hnot16 : (b == (16 : U8)) = false := by
-                    unfold isLenPrefixedKind at hlp
-                    cases h : b == 16 <;> simp_all
-                  have hnot19 : (b == (19 : U8)) = false := by
-                    unfold isLenPrefixedKind at hlp
-                    cases h : b == 19 <;> simp_all
-                  have hnotz : isZeroLenKind { raw := b } = false := by
-                    unfold isLenPrefixedKind at hlp
-                    unfold isZeroLenKind
-                    simp only [Bool.or_eq_true, beq_iff_eq] at hlp
-                    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
-                    rcases hlp with ((((h | h) | h) | h) | h) | h <;> rw [h] <;> decide
-                  refine ⟨trivial, ?_, ?_⟩
-                  · simp [hnot7, hnot8, hnot16, hnot19, hnotz]
-                  · intro _
-                    split at hnOpt
-                    · have hge5 := lenPrefixedPayloadLen_ge5 { raw := b } _ n hnOpt
-                      omega
-                    · simp at hnOpt
-                · simp only [hlp, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
-                  by_cases h7 : (b == (7 : U8)) = true
-                  · simp only [h7, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
-                    exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
-                  · simp only [h7, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
-                    by_cases h8 : (b == (8 : U8)) = true
-                    · simp only [h8, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
-                      exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
-                    · simp only [h8, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
-                      by_cases h16 : (b == (16 : U8)) = true
-                      · simp only [h16, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
+            split at hok
+            · simp at hok
+            · rename_i hstrOk
+              have heq := Prod.mk.inj hok
+              have heq2 := Prod.mk.inj heq.2
+              have he : e = { kind := { raw := doc[pos.toInt.toNat]'hp }
+                             , name := doc.extract (pos.toInt.toNat + 1) (findNul doc (pos.toInt.toNat + 1))
+                             , value := doc.extract (findNul doc (pos.toInt.toNat + 1) + 1)
+                                 (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat) } := heq.1.symm
+              have hnext : next = Int64.ofInt (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat : Nat) := heq2.1.symm
+              have hnext_toInt : next.toInt = (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat : Int) := by
+                rw [hnext]
+                exact i64_toInt_ofInt _ (by unfold i64MinInt; omega) (by omega)
+              have hname_sz : e.name.size = findNul doc (pos.toInt.toNat + 1) - (pos.toInt.toNat + 1) := by
+                rw [he]; simp only [Array.size_extract]; omega
+              have hval_sz : e.value.size = n.toNat := by
+                rw [he]; simp only [Array.size_extract]; omega
+              have hnn : noNulBytes e.name := by
+                intro j hj
+                subst he
+                simp only [Array.getElem_extract]
+                exact findNul_ne_zero doc (pos.toInt.toNat + 1) (pos.toInt.toNat + 1 + j)
+                  (by omega) (by simp only [Array.size_extract] at hj; omega) (by simp only [Array.size_extract] at hj; omega)
+              have hkind_props :
+                  isSupportedBsonKind ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = true ∧
+                  (∀ kLen, fixedKindPayloadLen ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = some kLen → n.toNat = kLen) ∧
+                  (isLenPrefixedKind ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = true → 5 ≤ n.toNat) := by
+                revert hnOpt
+                generalize doc[pos.toInt.toNat]'hp = b
+                intro hnOpt
+                unfold isSupportedBsonKind fixedKindPayloadLen
+                by_cases hf8 : isFixed8Kind { raw := b } = true
+                · have hnlp : isLenPrefixedKind { raw := b } = false := by
+                    unfold isFixed8Kind at hf8; unfold isLenPrefixedKind
+                    simp only [Bool.or_eq_true, beq_iff_eq] at hf8
+                    rcases hf8 with ((h | h) | h) | h <;> rw [h] <;> decide
+                  simp only [hf8, ite_true, Bool.true_or, Option.some.injEq, hnlp, Bool.false_eq_true] at hnOpt ⊢
+                  exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
+                · simp only [hf8, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
+                  by_cases hrx : (b == (11 : U8)) = true
+                  · have hbrx : b = 11 := by simpa using hrx
+                    subst hbrx
+                    simp only [beq_self_eq_true, ite_true, Bool.true_or, Bool.or_true] at hnOpt ⊢
+                    refine ⟨trivial, fun kLen hk => by simp [isZeroLenKind] at hk, fun hc => by simp [isLenPrefixedKind] at hc⟩
+                  · simp only [hrx, Bool.false_eq_true, ite_false, Bool.or_false] at hnOpt ⊢
+                    by_cases hlp : isLenPrefixedKind { raw := b } = true
+                    · simp only [hlp, ite_true, Bool.true_or] at hnOpt ⊢
+                      have hnot7 : (b == (7 : U8)) = false := by unfold isLenPrefixedKind at hlp; cases h : b == 7 <;> simp_all
+                      have hnot8 : (b == (8 : U8)) = false := by unfold isLenPrefixedKind at hlp; cases h : b == 8 <;> simp_all
+                      have hnot16 : (b == (16 : U8)) = false := by unfold isLenPrefixedKind at hlp; cases h : b == 16 <;> simp_all
+                      have hnot19 : (b == (19 : U8)) = false := by unfold isLenPrefixedKind at hlp; cases h : b == 19 <;> simp_all
+                      have hnotz : isZeroLenKind { raw := b } = false := by
+                        unfold isLenPrefixedKind at hlp; unfold isZeroLenKind
+                        simp only [Bool.or_eq_true, beq_iff_eq] at hlp
+                        simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+                        rcases hlp with ((((h | h) | h) | h) | h) | h <;> rw [h] <;> decide
+                      refine ⟨trivial, ?_, ?_⟩
+                      · simp [hnot7, hnot8, hnot16, hnot19, hnotz]
+                      · intro _
+                        split at hnOpt
+                        · have hge5 := lenPrefixedPayloadLen_ge5 { raw := b } _ n hnOpt; omega
+                        · simp at hnOpt
+                    · simp only [hlp, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
+                      by_cases h7 : (b == (7 : U8)) = true
+                      · simp only [h7, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
                         exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
-                      · simp only [h16, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
-                        by_cases h19 : (b == (19 : U8)) = true
-                        · simp only [h19, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
+                      · simp only [h7, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
+                        by_cases h8 : (b == (8 : U8)) = true
+                        · simp only [h8, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
                           exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
-                        · simp only [h19, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
-                          by_cases hz : isZeroLenKind { raw := b } = true
-                          · simp only [hz, ite_true, Option.some.injEq] at hnOpt ⊢
+                        · simp only [h8, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
+                          by_cases h16 : (b == (16 : U8)) = true
+                          · simp only [h16, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
                             exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
-                          · simp only [hz, Bool.false_eq_true, ite_false, reduceCtorEq] at hnOpt
-            refine ⟨hpos0, ?_, ?_, hnn, ?_, ?_, ?_, ?_⟩
-            · omega
-            · omega
-            · omega
-            · rw [he]; exact hkind_props.1
-            · intro kLen hk
-              rw [he] at hk
-              rw [hval_sz]
-              exact hkind_props.2.1 kLen hk
-            · intro hlp
-              rw [he] at hlp
-              rw [hval_sz]
-              exact hkind_props.2.2 hlp
+                          · simp only [h16, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
+                            by_cases h19 : (b == (19 : U8)) = true
+                            · simp only [h19, ite_true, Bool.true_or, Option.some.injEq] at hnOpt ⊢
+                              exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
+                            · simp only [h19, Bool.false_eq_true, ite_false, Bool.false_or] at hnOpt ⊢
+                              by_cases hz : isZeroLenKind { raw := b } = true
+                              · simp only [hz, ite_true, Option.some.injEq] at hnOpt ⊢
+                                exact ⟨trivial, fun kLen hk => by omega, fun hc => False.elim hc⟩
+                              · simp only [hz, Bool.false_eq_true, ite_false, reduceCtorEq] at hnOpt
+              have hstr_nul : isStringLikeKind e.kind = true → e.value[e.value.size - 1]? = some (0 : U8) := by
+                intro hsl
+                have hsl' : isStringLikeKind ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = true := by rw [he] at hsl; exact hsl
+                have hlp : isLenPrefixedKind ({ raw := doc[pos.toInt.toNat]'hp } : Kind) = true := by
+                  unfold isStringLikeKind at hsl'; unfold isLenPrefixedKind
+                  simp only [Bool.or_eq_true, beq_iff_eq] at hsl'
+                  rcases hsl' with (h | h) | h <;> rw [h] <;> decide
+                have h5 : 5 ≤ n.toNat := hkind_props.2.2 hlp
+                have hdoc_nul : doc[findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat - 1]? = some (0 : U8) := by
+                  simp only [hsl', Bool.true_and, bne_iff_ne, ne_eq, Classical.not_not] at hstrOk
+                  exact hstrOk
+                rw [he]
+                have hlt_ev : (doc.extract (findNul doc (pos.toInt.toNat + 1) + 1)
+                    (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat)).size - 1 <
+                    (doc.extract (findNul doc (pos.toInt.toNat + 1) + 1)
+                    (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat)).size := by
+                  simp only [Array.size_extract]; omega
+                rw [Array.getElem?_eq_getElem hlt_ev, Array.getElem_extract]
+                have hidx : findNul doc (pos.toInt.toNat + 1) + 1 +
+                    ((doc.extract (findNul doc (pos.toInt.toNat + 1) + 1)
+                      (findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat)).size - 1) =
+                    findNul doc (pos.toInt.toNat + 1) + 1 + n.toNat - 1 := by
+                  simp only [Array.size_extract]; omega
+                rw [Array.getElem?_eq_getElem (by omega)] at hdoc_nul
+                simpa only [hidx] using hdoc_nul
+              refine ⟨hpos0, ?_, ?_, hnn, ?_, ?_, ?_, ?_, hstr_nul⟩
+              · omega
+              · omega
+              · omega
+              · rw [he]; exact hkind_props.1
+              · intro kLen hk; rw [he] at hk; rw [hval_sz]; exact hkind_props.2.1 kLen hk
+              · intro hlp; rw [he] at hlp; rw [hval_sz]; exact hkind_props.2.2 hlp
     · simp at hok
 
 /-- Strict cursor progression (`next ≥ pos + 2`), bounds safety, CString NUL-freedom,
-    exact byte accounting, fixed-width payload sizes, and `≥ 5`-byte minimum length
-    invariants on all length-prefixed BSON elements (`String`, `JS`, `Symbol`, `Binary`,
-    `Document`, `Array`). Rules out zero-length infinite loops and `bson_text` slice OOB. -/
+    exact byte accounting, fixed-width payload sizes, `≥ 5`-byte minimum length on all
+    length-prefixed BSON elements, and mandatory trailing `0x00` NUL on String/JS/Symbol. -/
 theorem bson_elem_progress_and_bounds (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
     (e : Elem) (next : I64)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
-    (hposOv : pos.toInt + 2 ≤ i64MaxInt)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
     (hfuel : doc.size ≤ fuel)
     (hok : bson_elem fuel doc pos = .ok (e, next, true)) :
     0 ≤ pos.toInt ∧
@@ -1199,35 +1439,35 @@ theorem bson_elem_progress_and_bounds (doc : OdinSlice U8) (pos : I64) (fuel : N
     pos.toInt + 1 + (e.name.size : Int) + 1 + (e.value.size : Int) = next.toInt ∧
     isSupportedBsonKind e.kind = true ∧
     (∀ kLen, fixedKindPayloadLen e.kind = some kLen → e.value.size = kLen) ∧
-    (isLenPrefixedKind e.kind = true → 5 ≤ e.value.size) := by
-  rw [bson_elem_exact doc pos fuel hsz hposOv hfuel, result_ok_inj] at hok
+    (isLenPrefixedKind e.kind = true → 5 ≤ e.value.size) ∧
+    (isStringLikeKind e.kind = true → e.value[e.value.size - 1]? = some (0 : U8)) := by
+  rw [bson_elem_exact doc pos fuel hsz hfuel, result_ok_inj] at hok
   exact bsonElemSpec_ok_props doc pos hsz e next hok
 
-/-- `bson_elem` cleanly rejects negative positions, short slices (`pos + 2 > doc.size`),
+/-- `bson_elem` cleanly rejects negative positions, short/overflowing positions (`pos > doc.size - 2`),
     unterminated CString names (no NUL byte after `pos`), and all unsupported BSON tag bytes
-    (including `0x00`, `Regex 0x0b`, `DB_Pointer 0x0c`, `JS_Scope 0x0f`). -/
+    (such as `0x00`, `DB_Pointer 0x0c`, `JS_Scope 0x0f`). -/
 theorem bson_elem_rejects_truncation_and_unknown_kind (doc : OdinSlice U8) (pos : I64) (fuel : Nat)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
-    (hposOv : pos.toInt + 2 ≤ i64MaxInt)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
     (hfuel : doc.size ≤ fuel) :
-    ((pos.toInt < 0 ∨ pos.toInt + 2 > (doc.size : Int)) →
+    ((pos.toInt < 0 ∨ pos.toInt > (doc.size : Int) - 2) →
       bson_elem fuel doc pos = .ok ({}, (0 : I64), false)) ∧
-    ((0 ≤ pos.toInt ∧ pos.toInt + 2 ≤ (doc.size : Int) ∧
+    ((0 ≤ pos.toInt ∧ pos.toInt ≤ (doc.size : Int) - 2 ∧
       (∀ j (hj : j < doc.size), pos.toInt.toNat + 1 ≤ j → doc[j]'hj ≠ (0 : U8))) →
       bson_elem fuel doc pos = .ok ({}, (0 : I64), false)) ∧
     (∀ hp : pos.toInt.toNat < doc.size,
       isSupportedBsonKind { raw := doc[pos.toInt.toNat]'hp } = false →
       bson_elem fuel doc pos = .ok ({}, (0 : I64), false)) := by
-  rw [bson_elem_exact doc pos fuel hsz hposOv hfuel]
+  rw [bson_elem_exact doc pos fuel hsz hfuel]
   refine ⟨?_, ?_, ?_⟩
   · intro hbad
     unfold bsonElemSpec
-    have hcond : (pos.toInt < 0 || pos.toInt + 2 > (doc.size : Int)) = true := by
+    have hcond : (pos.toInt < 0 || pos.toInt > (doc.size : Int) - 2) = true := by
       rcases hbad with h | h <;> simp [h]
     simp [hcond]
   · intro ⟨h0, h2, hnonul⟩
     unfold bsonElemSpec
-    have hcond : (pos.toInt < 0 || pos.toInt + 2 > (doc.size : Int)) = false := by
+    have hcond : (pos.toInt < 0 || pos.toInt > (doc.size : Int) - 2) = false := by
       simp; omega
     have hp : pos.toInt.toNat < doc.size := by omega
     have hnul_eq : findNul doc (pos.toInt.toNat + 1) ≥ doc.size := by
@@ -1240,7 +1480,7 @@ theorem bson_elem_rejects_truncation_and_unknown_kind (doc : OdinSlice U8) (pos 
     simp only [hcond, Bool.false_eq_true, ite_false, hp, dite_true, hnul_eq, ite_true]
   · intro hp hunsup
     unfold bsonElemSpec
-    by_cases hbad : (pos.toInt < 0 || pos.toInt + 2 > (doc.size : Int)) = true
+    by_cases hbad : (pos.toInt < 0 || pos.toInt > (doc.size : Int) - 2) = true
     · simp only [hbad, ite_true]
     · simp only [hbad, Bool.false_eq_true, ite_false, hp, dite_true]
       by_cases hnul : findNul doc (pos.toInt.toNat + 1) ≥ doc.size
@@ -1248,12 +1488,12 @@ theorem bson_elem_rejects_truncation_and_unknown_kind (doc : OdinSlice U8) (pos 
       · simp only [hnul, ite_false]
         unfold isSupportedBsonKind at hunsup
         simp only [Bool.or_eq_false_iff] at hunsup
-        rcases hunsup with ⟨⟨⟨⟨⟨⟨hf8, hlp⟩, h7⟩, h8⟩, h16⟩, h19⟩, hz⟩
-        simp only [hf8, hlp, h7, h8, h16, h19, hz, Bool.false_eq_true, ite_false]
+        rcases hunsup with ⟨⟨⟨⟨⟨⟨⟨hf8, hlp⟩, h11⟩, h7⟩, h8⟩, h16⟩, h19⟩, hz⟩
+        simp only [hf8, h11, hlp, h7, h8, h16, h19, hz, Bool.false_eq_true, ite_false]
 
 private theorem bsonElemSpec_encode_roundtrip (f : BsonField) (pre rest : Array U8)
     (hwf : wfBsonField f)
-    (hsz : ((pre ++ encodeBsonField f ++ rest).size : Int) ≤ bsonMaxSafeDocSize) :
+    (hsz : ((pre ++ encodeBsonField f ++ rest).size : Int) ≤ i64MaxInt) :
     bsonElemSpec (pre ++ encodeBsonField f ++ rest) (Int64.ofInt pre.size) =
       ({ kind := f.kind, name := f.name, value := f.payload },
        Int64.ofInt (pre.size + (encodeBsonField f).size),
@@ -1262,9 +1502,7 @@ private theorem bsonElemSpec_encode_roundtrip (f : BsonField) (pre rest : Array 
   let doc := pre ++ encodeBsonField f ++ rest
   have hdoc_eq : doc = pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)] ++ (f.payload ++ rest) := by
     simp only [doc, encodeBsonField, Array.append_assoc]
-  have hszMax : (doc.size : Int) ≤ i64MaxInt := by
-    change (doc.size : Int) ≤ bsonMaxSafeDocSize at hsz
-    unfold bsonMaxSafeDocSize at hsz; omega
+  have hszMax : (doc.size : Int) ≤ i64MaxInt := hsz
   have hpre_toInt : (Int64.ofInt pre.size).toInt = (pre.size : Int) :=
     i64_toInt_ofInt pre.size (by unfold i64MinInt; omega)
       (by have : pre.size ≤ doc.size := by simp only [doc, Array.size_append]; omega
@@ -1321,8 +1559,45 @@ private theorem bsonElemSpec_encode_roundtrip (f : BsonField) (pre rest : Array 
       simp [vs]; omega
     simp only [hsub]
     exact Array.getElem_append_left hj
+  have hstr_nul_ok : isStringLikeKind f.kind = true → doc[vs + f.payload.size - 1]? = some (0 : U8) := by
+    intro hsl
+    have hstr_raw : (f.kind.raw == (2 : U8) || f.kind.raw == (13 : U8) || f.kind.raw == (14 : U8)) = true := by
+      rcases f with ⟨⟨rb⟩, _, _⟩
+      unfold isStringLikeKind at hsl
+      simp [Kind.String, Kind.JS, Kind.Symbol] at hsl ⊢
+      exact hsl
+    have hwf_str : ∃ (s : OdinString), (s.size + 1 : Int) ≤ 2147483647 ∧
+        f.payload = encodeI32LE (Int32.ofInt (s.size + 1)) ++ s ++ #[(0 : U8)] := by
+      unfold wfBsonPayload at hpay
+      rcases f with ⟨⟨rb⟩, _, _⟩
+      simp only [Bool.or_eq_true, beq_iff_eq] at hstr_raw
+      rcases hstr_raw with (rfl | rfl) | rfl <;>
+        simpa [isFixed8Kind, isZeroLenKind] using hpay
+    rcases hwf_str with ⟨s, _, hpeq⟩
+    have hpsz : f.payload.size = 4 + s.size + 1 := by rw [hpeq]; simp [encodeI32LE_size]; omega
+    have hlt_doc : vs + f.payload.size - 1 < doc.size := by omega
+    rw [Array.getElem?_eq_getElem hlt_doc]
+    congr 1
+    have hget_last : doc[vs + f.payload.size - 1]'hlt_doc = doc[vs + (f.payload.size - 1)]'(by omega) := by
+      congr 1; omega
+    rw [hget_last, hget_pay (f.payload.size - 1) (by omega)]
+    have hlast : f.payload[f.payload.size - 1]'(by omega) = (0 : U8) := by
+      have heq_get : ∀ (a b : Array U8) (hab : a = b) (ha : a.size - 1 < a.size),
+          a[a.size - 1]'ha = b[b.size - 1]'(by rw [← hab]; exact ha) := by
+        intro a b hab ha; subst hab; rfl
+      rw [heq_get f.payload (encodeI32LE (Int32.ofInt (s.size + 1)) ++ s ++ #[(0 : U8)]) hpeq (by omega)]
+      rw [Array.getElem_append_right (by simp [encodeI32LE_size])]
+      simp [encodeI32LE_size]
+    exact hlast
   have hnOpt_eq :
       (if isFixed8Kind f.kind then some (8 : Int)
+       else if f.kind.raw == (11 : U8) then
+         let j1 := findNul doc vs
+         if j1 >= doc.size then none
+         else
+           let j2 := findNul doc (j1 + 1)
+           if j2 >= doc.size then none
+           else some (((j2 + 1) - vs : Nat) : Int)
        else if isLenPrefixedKind f.kind then
          if h4 : vs + 4 ≤ doc.size then
            let rawLen := decodeI32LE
@@ -1342,185 +1617,181 @@ private theorem bsonElemSpec_encode_roundtrip (f : BsonField) (pre rest : Array 
     by_cases hf8 : isFixed8Kind f.kind = true
     · simp [hf8] at hpay ⊢; omega
     · simp only [hf8, Bool.false_eq_true, ite_false] at hpay ⊢
-      by_cases h7 : (f.kind.raw == (7 : U8)) = true
-      · have hnlp : isLenPrefixedKind f.kind = false := by
-          have : f.kind.raw = 7 := by simpa using h7
-          unfold isLenPrefixedKind; rw [this]; decide
-        simp [h7, hnlp] at hpay ⊢; omega
-      · simp only [h7, Bool.false_eq_true, ite_false] at hpay ⊢
-        by_cases h8 : (f.kind.raw == (8 : U8)) = true
+      by_cases hrx : (f.kind.raw == (11 : U8)) = true
+      · have hbrx : f.kind.raw = 11 := by simpa using hrx
+        have hpay_rx : ∃ (pat opts : Array U8), noNulBytes pat ∧ noNulBytes opts ∧
+            f.payload = pat ++ #[(0 : U8)] ++ opts ++ #[(0 : U8)] := by
+          rcases f with ⟨⟨rb⟩, _, _⟩
+          dsimp only at hbrx hpay
+          subst hbrx
+          simpa [isFixed8Kind, isZeroLenKind] using hpay
+        rcases hpay_rx with ⟨pat, opts, hpat, hopts, hpeq⟩
+        have hpsz : f.payload.size = pat.size + 1 + opts.size + 1 := by rw [hpeq]; simp; omega
+        have hdoc_rx1 : doc = (pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)]) ++ pat ++ #[(0 : U8)] ++ (opts ++ #[(0 : U8)] ++ rest) := by
+          rw [hdoc_eq, hpeq]; simp only [Array.append_assoc]
+        have hsz_pre1 : (pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)]).size = vs := by simp [vs]; omega
+        have hj1 : findNul doc vs = vs + pat.size := by
+          rw [hdoc_rx1, ← hsz_pre1]
+          exact findNul_append_nul (pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)]) pat (opts ++ #[(0 : U8)] ++ rest) hpat
+        have hdoc_rx2 : doc = (pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)] ++ pat ++ #[(0 : U8)]) ++ opts ++ #[(0 : U8)] ++ rest := by
+          rw [hdoc_eq, hpeq]; simp only [Array.append_assoc]
+        have hsz_pre2 : (pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)] ++ pat ++ #[(0 : U8)]).size = vs + pat.size + 1 := by
+          simp [vs]; omega
+        have hj2 : findNul doc (vs + pat.size + 1) = vs + pat.size + 1 + opts.size := by
+          rw [hdoc_rx2, ← hsz_pre2]
+          exact findNul_append_nul (pre ++ #[f.kind.raw] ++ f.name ++ #[(0 : U8)] ++ pat ++ #[(0 : U8)]) opts rest hopts
+        have hj1_lt : ¬ (vs + pat.size ≥ doc.size) := by omega
+        have hj2_lt : ¬ (vs + pat.size + 1 + opts.size ≥ doc.size) := by omega
+        simp only [hrx, ite_true, hj1, hj1_lt, ite_false, hj2, hj2_lt]
+        congr 1; omega
+      · simp only [hrx, Bool.false_eq_true, ite_false]
+        by_cases h7 : (f.kind.raw == (7 : U8)) = true
         · have hnlp : isLenPrefixedKind f.kind = false := by
-            have : f.kind.raw = 8 := by simpa using h8
+            have : f.kind.raw = 7 := by simpa using h7
             unfold isLenPrefixedKind; rw [this]; decide
-          simp [h8, hnlp] at hpay ⊢; omega
-        · simp only [h8, Bool.false_eq_true, ite_false] at hpay ⊢
-          by_cases h16 : (f.kind.raw == (16 : U8)) = true
+          simp [h7, hnlp] at hpay ⊢; omega
+        · simp only [h7, Bool.false_eq_true, ite_false] at hpay ⊢
+          by_cases h8 : (f.kind.raw == (8 : U8)) = true
           · have hnlp : isLenPrefixedKind f.kind = false := by
-              have : f.kind.raw = 16 := by simpa using h16
+              have : f.kind.raw = 8 := by simpa using h8
               unfold isLenPrefixedKind; rw [this]; decide
-            simp [h16, hnlp] at hpay ⊢; omega
-          · simp only [h16, Bool.false_eq_true, ite_false] at hpay ⊢
-            by_cases h19 : (f.kind.raw == (19 : U8)) = true
+            simp [h8, hnlp] at hpay ⊢; omega
+          · simp only [h8, Bool.false_eq_true, ite_false] at hpay ⊢
+            by_cases h16 : (f.kind.raw == (16 : U8)) = true
             · have hnlp : isLenPrefixedKind f.kind = false := by
-                have : f.kind.raw = 19 := by simpa using h19
+                have : f.kind.raw = 16 := by simpa using h16
                 unfold isLenPrefixedKind; rw [this]; decide
-              simp [h19, hnlp] at hpay ⊢; omega
-            · simp only [h19, Bool.false_eq_true, ite_false] at hpay ⊢
-              by_cases hz : isZeroLenKind f.kind = true
+              simp [h16, hnlp] at hpay ⊢; omega
+            · simp only [h16, Bool.false_eq_true, ite_false] at hpay ⊢
+              by_cases h19 : (f.kind.raw == (19 : U8)) = true
               · have hnlp : isLenPrefixedKind f.kind = false := by
-                  unfold isZeroLenKind at hz
-                  simp only [Bool.or_eq_true, beq_iff_eq] at hz
-                  unfold isLenPrefixedKind
-                  rcases hz with ((h | h) | h) | h <;> rw [h] <;> decide
-                simp only [hz, ite_true, hnlp, Bool.false_eq_true, ite_false] at hpay ⊢
-                rw [hpay]; rfl
-              · simp only [hz, Bool.false_eq_true, ite_false] at hpay ⊢
-                by_cases hstr : (f.kind.raw == (2 : U8) || f.kind.raw == (13 : U8) || f.kind.raw == (14 : U8)) = true
-                · have hlp : isLenPrefixedKind f.kind = true := by
-                    simp only [Bool.or_eq_true, beq_iff_eq] at hstr
-                    unfold isLenPrefixedKind
-                    rcases hstr with (h | h) | h <;> rw [h] <;> decide
-                  have hlp_fn : ∀ x : Int, 1 ≤ x → lenPrefixedPayloadLen f.kind x = some (x + 4) := by
-                    intro x hx
-                    unfold lenPrefixedPayloadLen
-                    simp only [Bool.or_eq_true, beq_iff_eq] at hstr
-                    rcases f with ⟨⟨rb⟩, _, _⟩
-                    dsimp only at hstr ⊢
-                    have hbr : (({ raw := rb } == Kind.String || { raw := rb } == Kind.JS) || { raw := rb } == Kind.Symbol) = true := by
-                      rcases hstr with (rfl | rfl) | rfl <;> rfl
-                    have hnlt : ¬ (x < 1) := by omega
-                    simp only [hbr, ite_true, hnlt, ite_false]
-                  simp only [hstr, ite_true] at hpay
-                  rcases hpay with ⟨s, hslim, hpeq⟩
-                  have hpsz : f.payload.size = 4 + s.size + 1 := by
-                    rw [hpeq]; simp [encodeI32LE_size]; omega
-                  have h4 : vs + 4 ≤ doc.size := by omega
-                  simp only [hlp, ite_true, h4, dite_true]
-                  have hg0 := hget_pay 0 (by omega)
-                  have hg1 := hget_pay 1 (by omega)
-                  have hg2 := hget_pay 2 (by omega)
-                  have hg3 := hget_pay 3 (by omega)
-                  have he0 : f.payload[0]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[0]'(by rw [encodeI32LE_size]; omega) := by
-                    simp only [hpeq]
-                    rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]
-                    exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                  have he1 : f.payload[1]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[1]'(by rw [encodeI32LE_size]; omega) := by
-                    simp only [hpeq]
-                    rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]
-                    exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                  have he2 : f.payload[2]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[2]'(by rw [encodeI32LE_size]; omega) := by
-                    simp only [hpeq]
-                    rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]
-                    exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                  have he3 : f.payload[3]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[3]'(by rw [encodeI32LE_size]; omega) := by
-                    simp only [hpeq]
-                    rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]
-                    exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                  simp only [Nat.add_zero] at hg0
-                  rw [hg0, hg1, hg2, hg3, he0, he1, he2, he3, decodeI32LE_encodeI32LE]
-                  have hi32 : (Int32.ofInt (s.size + 1)).toInt = (s.size + 1 : Int) :=
-                    i32_toInt_ofInt (s.size + 1) (by omega) (by omega)
-                  rw [hi32, hlp_fn _ (by omega)]; congr 1; omega
-                · simp only [hstr, Bool.false_eq_true, ite_false] at hpay
-                  by_cases hbin : (f.kind.raw == (5 : U8)) = true
+                  have : f.kind.raw = 19 := by simpa using h19
+                  unfold isLenPrefixedKind; rw [this]; decide
+                simp [h19, hnlp] at hpay ⊢; omega
+              · simp only [h19, Bool.false_eq_true, ite_false] at hpay ⊢
+                by_cases hz : isZeroLenKind f.kind = true
+                · have hnlp : isLenPrefixedKind f.kind = false := by
+                    unfold isZeroLenKind at hz; simp only [Bool.or_eq_true, beq_iff_eq] at hz
+                    unfold isLenPrefixedKind; rcases hz with ((h | h) | h) | h <;> rw [h] <;> decide
+                  simp only [hz, ite_true, hnlp, Bool.false_eq_true, ite_false] at hpay ⊢
+                  rw [hpay]; rfl
+                · simp only [hz, Bool.false_eq_true, ite_false] at hpay ⊢
+                  by_cases hstr : (f.kind.raw == (2 : U8) || f.kind.raw == (13 : U8) || f.kind.raw == (14 : U8)) = true
                   · have hlp : isLenPrefixedKind f.kind = true := by
-                      have : f.kind.raw = 5 := by simpa using hbin
-                      unfold isLenPrefixedKind; rw [this]; decide
-                    have hlp_fn : ∀ x : Int, 0 ≤ x → lenPrefixedPayloadLen f.kind x = some (x + 5) := by
-                      intro x hx
-                      unfold lenPrefixedPayloadLen
-                      rcases f with ⟨⟨rb⟩, _, _⟩
-                      have : rb = 5 := by simpa using hbin
-                      subst this
-                      have hbr1 : (({ raw := (5 : U8) } == Kind.String || { raw := (5 : U8) } == Kind.JS) || { raw := (5 : U8) } == Kind.Symbol) = false := rfl
-                      have hbr2 : ({ raw := (5 : U8) } == Kind.Binary) = true := rfl
-                      have hnlt : ¬ (x < 0) := by omega
-                      simp only [hbr1, Bool.false_eq_true, ite_false, hbr2, ite_true, hnlt]
-                    simp only [hbin, ite_true] at hpay
-                    rcases hpay with ⟨sub, data, hdlim, hpeq⟩
-                    have hpsz : f.payload.size = 4 + 1 + data.size := by
-                      rw [hpeq]; simp [encodeI32LE_size]
+                      simp only [Bool.or_eq_true, beq_iff_eq] at hstr
+                      unfold isLenPrefixedKind; rcases hstr with (h | h) | h <;> rw [h] <;> decide
+                    have hlp_fn : ∀ x : Int, 1 ≤ x → lenPrefixedPayloadLen f.kind x = some (x + 4) := by
+                      intro x hx; unfold lenPrefixedPayloadLen
+                      simp only [Bool.or_eq_true, beq_iff_eq] at hstr
+                      rcases f with ⟨⟨rb⟩, _, _⟩; dsimp only at hstr ⊢
+                      have hbr : (({ raw := rb } == Kind.String || { raw := rb } == Kind.JS) || { raw := rb } == Kind.Symbol) = true := by
+                        rcases hstr with (rfl | rfl) | rfl <;> rfl
+                      have hnlt : ¬ (x < 1) := by omega
+                      simp only [hbr, ite_true, hnlt, ite_false]
+                    simp only [hstr, ite_true] at hpay
+                    rcases hpay with ⟨s, hslim, hpeq⟩
+                    have hpsz : f.payload.size = 4 + s.size + 1 := by rw [hpeq]; simp [encodeI32LE_size]; omega
                     have h4 : vs + 4 ≤ doc.size := by omega
                     simp only [hlp, ite_true, h4, dite_true]
-                    have hg0 := hget_pay 0 (by omega)
-                    have hg1 := hget_pay 1 (by omega)
-                    have hg2 := hget_pay 2 (by omega)
-                    have hg3 := hget_pay 3 (by omega)
-                    have he0 : f.payload[0]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[0]'(by rw [encodeI32LE_size]; omega) := by
-                      simp only [hpeq]
-                      rw [Array.getElem_append_left (by simp [encodeI32LE_size])]
-                      exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                    have he1 : f.payload[1]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[1]'(by rw [encodeI32LE_size]; omega) := by
-                      simp only [hpeq]
-                      rw [Array.getElem_append_left (by simp [encodeI32LE_size])]
-                      exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                    have he2 : f.payload[2]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[2]'(by rw [encodeI32LE_size]; omega) := by
-                      simp only [hpeq]
-                      rw [Array.getElem_append_left (by simp [encodeI32LE_size])]
-                      exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                    have he3 : f.payload[3]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[3]'(by rw [encodeI32LE_size]; omega) := by
-                      simp only [hpeq]
-                      rw [Array.getElem_append_left (by simp [encodeI32LE_size])]
-                      exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                    have hg0 := hget_pay 0 (by omega); have hg1 := hget_pay 1 (by omega)
+                    have hg2 := hget_pay 2 (by omega); have hg3 := hget_pay 3 (by omega)
+                    have he0 : f.payload[0]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[0]'(by rw [encodeI32LE_size]; omega) := by
+                      simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                    have he1 : f.payload[1]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[1]'(by rw [encodeI32LE_size]; omega) := by
+                      simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                    have he2 : f.payload[2]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[2]'(by rw [encodeI32LE_size]; omega) := by
+                      simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                    have he3 : f.payload[3]'(by omega) = (encodeI32LE (Int32.ofInt (s.size + 1)))[3]'(by rw [encodeI32LE_size]; omega) := by
+                      simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size]; omega)]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
                     simp only [Nat.add_zero] at hg0
                     rw [hg0, hg1, hg2, hg3, he0, he1, he2, he3, decodeI32LE_encodeI32LE]
-                    have hi32 : (Int32.ofInt data.size).toInt = (data.size : Int) :=
-                      i32_toInt_ofInt data.size (by omega) (by omega)
+                    have hi32 : (Int32.ofInt (s.size + 1)).toInt = (s.size + 1 : Int) := i32_toInt_ofInt (s.size + 1) (by omega) (by omega)
                     rw [hi32, hlp_fn _ (by omega)]; congr 1; omega
-                  · simp only [hbin, Bool.false_eq_true, ite_false] at hpay
-                    by_cases hda : (f.kind.raw == (3 : U8) || f.kind.raw == (4 : U8)) = true
+                  · simp only [hstr, Bool.false_eq_true, ite_false] at hpay
+                    by_cases hbin : (f.kind.raw == (5 : U8)) = true
                     · have hlp : isLenPrefixedKind f.kind = true := by
-                        simp only [Bool.or_eq_true, beq_iff_eq] at hda
-                        unfold isLenPrefixedKind
-                        rcases hda with h | h <;> rw [h] <;> decide
-                      have hlp_fn : ∀ x : Int, 5 ≤ x → lenPrefixedPayloadLen f.kind x = some x := by
-                        intro x hx
-                        unfold lenPrefixedPayloadLen
+                        have : f.kind.raw = 5 := by simpa using hbin
+                        unfold isLenPrefixedKind; rw [this]; decide
+                      have hlp_fn : ∀ x : Int, 0 ≤ x → lenPrefixedPayloadLen f.kind x = some (x + 5) := by
+                        intro x hx; unfold lenPrefixedPayloadLen
                         rcases f with ⟨⟨rb⟩, _, _⟩
-                        have : rb = 3 ∨ rb = 4 := by
-                          simp only [Bool.or_eq_true, beq_iff_eq] at hda; exact hda
-                        have hbr1 : (({ raw := rb } == Kind.String || { raw := rb } == Kind.JS) || { raw := rb } == Kind.Symbol) = false := by
-                          rcases this with rfl | rfl <;> rfl
-                        have hbr2 : ({ raw := rb } == Kind.Binary) = false := by
-                          rcases this with rfl | rfl <;> rfl
-                        have hnlt : ¬ (x < 5) := by omega
-                        simp only [hbr1, hbr2, Bool.false_eq_true, ite_false, hnlt]
-                      simp only [hda, ite_true] at hpay
-                      rcases hpay with ⟨hp5, hplim, body, hpeq⟩
+                        have : rb = 5 := by simpa using hbin
+                        subst this
+                        have hbr1 : (({ raw := (5 : U8) } == Kind.String || { raw := (5 : U8) } == Kind.JS) || { raw := (5 : U8) } == Kind.Symbol) = false := rfl
+                        have hbr2 : ({ raw := (5 : U8) } == Kind.Binary) = true := rfl
+                        have hnlt : ¬ (x < 0) := by omega
+                        simp only [hbr1, Bool.false_eq_true, ite_false, hbr2, ite_true, hnlt]
+                      simp only [hbin, ite_true] at hpay
+                      rcases hpay with ⟨sub, data, hdlim, hpeq⟩
+                      have hpsz : f.payload.size = 4 + 1 + data.size := by rw [hpeq]; simp [encodeI32LE_size]
                       have h4 : vs + 4 ≤ doc.size := by omega
                       simp only [hlp, ite_true, h4, dite_true]
-                      have hg0 := hget_pay 0 (by omega)
-                      have hg1 := hget_pay 1 (by omega)
-                      have hg2 := hget_pay 2 (by omega)
-                      have hg3 := hget_pay 3 (by omega)
-                      have hget_body : ∀ k (hk : k < 4),
-                          f.payload[k]'(by omega) = (encodeI32LE (Int32.ofInt f.payload.size))[k]'(by rw [encodeI32LE_size]; omega) := by
-                        intro k hk
-                        have heq_get : ∀ (a b : Array U8) (hab : a = b) (ha : k < a.size),
-                            a[k]'ha = b[k]'(by rw [← hab]; exact ha) := by
-                          intro a b hab ha; subst hab; rfl
-                        rw [heq_get f.payload (encodeI32LE (Int32.ofInt f.payload.size) ++ body) hpeq (by omega)]
-                        exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
-                      have he0 := hget_body 0 (by omega)
-                      have he1 := hget_body 1 (by omega)
-                      have he2 := hget_body 2 (by omega)
-                      have he3 := hget_body 3 (by omega)
+                      have hg0 := hget_pay 0 (by omega); have hg1 := hget_pay 1 (by omega)
+                      have hg2 := hget_pay 2 (by omega); have hg3 := hget_pay 3 (by omega)
+                      have he0 : f.payload[0]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[0]'(by rw [encodeI32LE_size]; omega) := by
+                        simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size])]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                      have he1 : f.payload[1]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[1]'(by rw [encodeI32LE_size]; omega) := by
+                        simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size])]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                      have he2 : f.payload[2]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[2]'(by rw [encodeI32LE_size]; omega) := by
+                        simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size])]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                      have he3 : f.payload[3]'(by omega) = (encodeI32LE (Int32.ofInt data.size))[3]'(by rw [encodeI32LE_size]; omega) := by
+                        simp only [hpeq]; rw [Array.getElem_append_left (by simp [encodeI32LE_size])]; exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
                       simp only [Nat.add_zero] at hg0
                       rw [hg0, hg1, hg2, hg3, he0, he1, he2, he3, decodeI32LE_encodeI32LE]
-                      have hi32 : (Int32.ofInt f.payload.size).toInt = (f.payload.size : Int) :=
-                        i32_toInt_ofInt f.payload.size (by omega) (by omega)
-                      rw [hi32, hlp_fn _ (by omega)]
-                    · simp [hda] at hpay
+                      have hi32 : (Int32.ofInt data.size).toInt = (data.size : Int) := i32_toInt_ofInt data.size (by omega) (by omega)
+                      rw [hi32, hlp_fn _ (by omega)]; congr 1; omega
+                    · simp only [hbin, Bool.false_eq_true, ite_false] at hpay
+                      by_cases hda : (f.kind.raw == (3 : U8) || f.kind.raw == (4 : U8)) = true
+                      · have hlp : isLenPrefixedKind f.kind = true := by
+                          simp only [Bool.or_eq_true, beq_iff_eq] at hda
+                          unfold isLenPrefixedKind; rcases hda with h | h <;> rw [h] <;> decide
+                        have hlp_fn : ∀ x : Int, 5 ≤ x → lenPrefixedPayloadLen f.kind x = some x := by
+                          intro x hx; unfold lenPrefixedPayloadLen
+                          rcases f with ⟨⟨rb⟩, _, _⟩
+                          have : rb = 3 ∨ rb = 4 := by simp only [Bool.or_eq_true, beq_iff_eq] at hda; exact hda
+                          have hbr1 : (({ raw := rb } == Kind.String || { raw := rb } == Kind.JS) || { raw := rb } == Kind.Symbol) = false := by
+                            rcases this with rfl | rfl <;> rfl
+                          have hbr2 : ({ raw := rb } == Kind.Binary) = false := by
+                            rcases this with rfl | rfl <;> rfl
+                          have hnlt : ¬ (x < 5) := by omega
+                          simp only [hbr1, hbr2, Bool.false_eq_true, ite_false, hnlt]
+                        simp only [hda, ite_true] at hpay
+                        rcases hpay with ⟨hp5, hplim, body, hpeq⟩
+                        have h4 : vs + 4 ≤ doc.size := by omega
+                        simp only [hlp, ite_true, h4, dite_true]
+                        have hg0 := hget_pay 0 (by omega); have hg1 := hget_pay 1 (by omega)
+                        have hg2 := hget_pay 2 (by omega); have hg3 := hget_pay 3 (by omega)
+                        have hget_body : ∀ k (hk : k < 4),
+                            f.payload[k]'(by omega) = (encodeI32LE (Int32.ofInt f.payload.size))[k]'(by rw [encodeI32LE_size]; omega) := by
+                          intro k hk
+                          have heq_get : ∀ (a b : Array U8) (hab : a = b) (ha : k < a.size),
+                              a[k]'ha = b[k]'(by rw [← hab]; exact ha) := by intro a b hab ha; subst hab; rfl
+                          rw [heq_get f.payload (encodeI32LE (Int32.ofInt f.payload.size) ++ body) hpeq (by omega)]
+                          exact Array.getElem_append_left (by rw [encodeI32LE_size]; omega)
+                        have he0 := hget_body 0 (by omega); have he1 := hget_body 1 (by omega)
+                        have he2 := hget_body 2 (by omega); have he3 := hget_body 3 (by omega)
+                        simp only [Nat.add_zero] at hg0
+                        rw [hg0, hg1, hg2, hg3, he0, he1, he2, he3, decodeI32LE_encodeI32LE]
+                        have hi32 : (Int32.ofInt f.payload.size).toInt = (f.payload.size : Int) := i32_toInt_ofInt f.payload.size (by omega) (by omega)
+                        rw [hi32, hlp_fn _ (by omega)]
+                      · simp [hda, hrx] at hpay
   change bsonElemSpec doc (Int64.ofInt pre.size) = _
   unfold bsonElemSpec
-  have hcond : ((Int64.ofInt pre.size).toInt < 0 || (Int64.ofInt pre.size).toInt + 2 > (doc.size : Int)) = false := by
+  have hcond : ((Int64.ofInt pre.size).toInt < 0 || (Int64.ofInt pre.size).toInt > (doc.size : Int) - 2) = false := by
     rw [hpre_toInt]; simp; omega
   have hnul_nlt : ¬ (pre.size + 1 + f.name.size ≥ doc.size) := by omega
-  have hcheck : ((f.payload.size : Int) < 0 || (vs : Int) + (f.payload.size : Int) > (doc.size : Int)) = false := by
+  have hcheck : ((f.payload.size : Int) < 0 || (f.payload.size : Int) > (doc.size : Int) - (vs : Int)) = false := by
     simp [vs]; omega
   simp only [hcond, Bool.false_eq_true, ite_false, hpre_nat, hpre_lt, dite_true,
     htag, hnul, hnul_nlt, hname_ext]
   change (match (if isFixed8Kind f.kind then some (8 : Int)
+       else if f.kind.raw == (11 : U8) then
+         let j1 := findNul doc vs
+         if j1 >= doc.size then none
+         else
+           let j2 := findNul doc (j1 + 1)
+           if j2 >= doc.size then none
+           else some (((j2 + 1) - vs : Nat) : Int)
        else if isLenPrefixedKind f.kind then
          if h4 : vs + 4 ≤ doc.size then
            let rawLen := decodeI32LE
@@ -1538,40 +1809,43 @@ private theorem bsonElemSpec_encode_roundtrip (f : BsonField) (pre rest : Array 
        else none) with
     | none => (({} : Elem), (0 : I64), false)
     | some n =>
-      if n < 0 || (vs : Int) + n > (doc.size : Int) then
+      if n < 0 || n > (doc.size : Int) - (vs : Int) then
         (({} : Elem), (0 : I64), false)
       else
         let valEnd := vs + n.toNat
-        (({ kind := f.kind, name := f.name, value := doc.extract vs valEnd } : Elem), Int64.ofInt valEnd, true)) = _
+        if isStringLikeKind f.kind && doc[valEnd - 1]? != some (0 : U8) then
+          (({} : Elem), (0 : I64), false)
+        else
+          (({ kind := f.kind, name := f.name, value := doc.extract vs valEnd } : Elem), Int64.ofInt valEnd, true)) = _
   rw [hnOpt_eq]
-  simp only [hcheck, Bool.false_eq_true, ite_false, Int.toNat_natCast]
+  have hstr_guard : (isStringLikeKind f.kind && doc[vs + f.payload.size - 1]? != some (0 : U8)) = false := by
+    cases hsl : isStringLikeKind f.kind
+    · simp
+    · simp [hstr_nul_ok hsl]
+  simp only [hcheck, Bool.false_eq_true, ite_false, Int.toNat_natCast, hstr_guard]
   rw [hval_ext]
   have hend_eq' : vs + f.payload.size = pre.size + (encodeBsonField f).size := by
     simp [vs, henc_sz]; omega
   rw [hend_eq']
   rfl
 
-/-- Full encode/decode round-trip for `bson_elem` across all 18 supported BSON wire types. -/
+/-- Full encode/decode round-trip for `bson_elem` across all 19 supported BSON wire types (including `Regex`). -/
 theorem bson_elem_encode_roundtrip (f : BsonField) (pre rest : Array U8) (fuel : Nat)
     (hwf : wfBsonField f)
-    (hsz : ((pre ++ encodeBsonField f ++ rest).size : Int) ≤ bsonMaxSafeDocSize)
+    (hsz : ((pre ++ encodeBsonField f ++ rest).size : Int) ≤ i64MaxInt)
     (hfuel : (pre ++ encodeBsonField f ++ rest).size ≤ fuel) :
     bson_elem fuel (pre ++ encodeBsonField f ++ rest) (Int64.ofInt pre.size) =
       .ok ({ kind := f.kind, name := f.name, value := f.payload },
            Int64.ofInt (pre.size + (encodeBsonField f).size),
            true) := by
-  have hpre_toInt : (Int64.ofInt pre.size).toInt = (pre.size : Int) :=
-    i64_toInt_ofInt pre.size (by unfold i64MinInt; omega) (by unfold bsonMaxSafeDocSize at hsz; simp at hsz; omega)
-  have hposOv : (Int64.ofInt pre.size).toInt + 2 ≤ i64MaxInt := by
-    rw [hpre_toInt]; unfold bsonMaxSafeDocSize at hsz; simp at hsz; omega
-  rw [bson_elem_exact _ _ fuel hsz hposOv hfuel]
+  rw [bson_elem_exact _ _ fuel hsz hfuel]
   rw [bsonElemSpec_encode_roundtrip f pre rest hwf hsz]
 
 /-! ### Group C: Document Scanner (`bson_find`) -/
 
-private theorem bsonFindSpecAux_ge (doc : OdinSlice U8) (name : OdinString)
-    (pos rem : Nat) (hge : ¬ (pos + 1 < doc.size)) :
-    bsonFindSpecAux doc name pos rem = ({}, false) := by
+private theorem bsonFindSpecAux_ge (body : OdinSlice U8) (name : OdinString)
+    (pos rem : Nat) (hge : ¬ (pos < body.size)) :
+    bsonFindSpecAux body name pos rem = ({}, false) := by
   cases rem with
   | zero => rfl
   | succ rem' =>
@@ -1579,111 +1853,96 @@ private theorem bsonFindSpecAux_ge (doc : OdinSlice U8) (name : OdinString)
     simp only [hge, ite_false]
 
 private theorem bson_find_loop_exact (doc : OdinSlice U8) (name : OdinString)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
-    (innerFuel : Nat) (hinner : doc.size ≤ innerFuel)
+    (d : Nat) (hd5 : 5 ≤ d) (hd_le : d ≤ doc.size)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
+    (innerFuel : Nat) (hinner : d - 1 ≤ innerFuel)
     (pos rem outerFuel : Nat)
-    (hpos : pos ≤ doc.size)
-    (hrem : doc.size - pos ≤ rem)
-    (houter : doc.size - pos + 1 ≤ outerFuel) :
-    (do
+    (hpos : pos ≤ d - 1)
+    (hrem : (d - 1) - pos ≤ rem)
+    (houter : (d - 1) - pos + 1 ≤ outerFuel) :
+    ((do
+      let mut doc_len : I64 := Int64.ofInt d
       let mut pos : I64 := Int64.ofInt pos
       match ← whileLoop outerFuel
-        (fun (__cst_24 : I64) => do
-          let pos : I64 := __cst_24
-          pure (pos < ((← sliceLen doc) - (1 : I64))))
-        (fun (__bst_25 : I64) => do
-          let mut pos : I64 := __bst_25
-          let __tup_26 := (← bson_elem innerFuel doc pos)
-          let mut e : Elem := __tup_26.1
-          let mut next : I64 := __tup_26.2.1
-          let mut ok : OdinBool := __tup_26.2.2
+        (fun (__cst_44 : (I64 × I64)) => do
+          let (__cst_44_doc_len, __cst_44_pos) := __cst_44
+          let doc_len : I64 := __cst_44_doc_len
+          let pos : I64 := __cst_44_pos
+          pure ((pos < (doc_len - (1 : I64))))
+        )
+        (fun (__bst_45 : (I64 × I64)) => do
+          let (__bst_45_doc_len, __bst_45_pos) := __bst_45
+          let mut doc_len : I64 := __bst_45_doc_len
+          let mut pos : I64 := __bst_45_pos
+          let __tup_46 := (← bson_elem innerFuel ((← sliceSub (doc) ((0 : I64)) ((doc_len - (1 : I64))))) (pos))
+          let mut e : Elem := __tup_46.1
+          let mut next : I64 := __tup_46.2.1
+          let mut ok : OdinBool := __tup_46.2.2
           if (!(ok)) then do
-            return LoopStep.ret (({} : Elem), false)
-          if (e.name == name) then do
-            return LoopStep.ret (e, true)
-          let __asgn_27 : I64 := next
-          pos := __asgn_27
-          return LoopStep.cont pos) pos with
-      | .ret __lret_28 => return __lret_28
-      | .done __ldone_29 => do
-        pos := __ldone_29
-      return (({} : Elem), false)) =
-    .ok (bsonFindSpecAux doc name pos rem) := by
+            return LoopStep.ret ((({} : Elem), false))
+          if ((e).name == name) then do
+            return LoopStep.ret ((e, true))
+          let __asgn_47 : I64 := next
+          pos := __asgn_47
+          return LoopStep.cont (doc_len, pos)
+        ) (doc_len, pos) with
+      | .ret __lret_48 => return __lret_48
+      | .done __ldone_49 => do
+        let (__ldone_49_doc_len, __ldone_49_pos) := __ldone_49
+        doc_len := __ldone_49_doc_len
+        pos := __ldone_49_pos
+      return (({} : Elem), false)) : Result (Elem × OdinBool)) =
+    .ok (bsonFindSpecAux (doc.extract 0 (d - 1)) name pos rem) := by
+  let body := doc.extract 0 (d - 1)
+  have hbody_sz : body.size = d - 1 := by simp [body, Array.size_extract]; omega
+  have hbody_max : (body.size : Int) ≤ i64MaxInt := by omega
+  have hd_toInt : (Int64.ofInt d).toInt = (d : Int) :=
+    i64_toInt_ofInt d (by unfold i64MinInt; omega) (by omega)
+  have hd1_toInt : (Int64.ofInt d - (1 : I64)).toInt = ((d - 1 : Nat) : Int) := by
+    rw [i64_sub_toInt, hd_toInt, i64_toInt_1]
+    · omega
+    · rw [hd_toInt, i64_toInt_1]; unfold i64MinInt; omega
+    · rw [hd_toInt, i64_toInt_1]; omega
+  have hsub_body : sliceSub doc (0 : I64) (Int64.ofInt d - (1 : I64)) = .ok body := by
+    have hs := sliceSub_ok doc (0 : I64) (Int64.ofInt d - (1 : I64))
+      (by rw [i64_toInt_0]; omega) (by rw [i64_toInt_0, hd1_toInt]; omega) (by rw [hd1_toInt]; omega)
+    have h0 : (0 : I64).toInt.toNat = 0 := by decide
+    have h1 : (Int64.ofInt d - (1 : I64)).toInt.toNat = d - 1 := by rw [hd1_toInt]; omega
+    rwa [h0, h1] at hs
   induction outerFuel generalizing pos rem with
   | zero => omega
   | succ fuel' ih =>
-    let cond : I64 → Result Bool := fun (__cst_24 : I64) => do
-      let pos : I64 := __cst_24
-      pure (pos < ((← sliceLen doc) - (1 : I64)))
-    let body : I64 → Result (LoopStep I64 (Elem × OdinBool)) := fun (__bst_25 : I64) => do
-      let mut pos : I64 := __bst_25
-      let __tup_26 := (← bson_elem innerFuel doc pos)
-      let mut e : Elem := __tup_26.1
-      let mut next : I64 := __tup_26.2.1
-      let mut ok : OdinBool := __tup_26.2.2
-      if (!(ok)) then do
-        return LoopStep.ret (({} : Elem), false)
-      if (e.name == name) then do
-        return LoopStep.ret (e, true)
-      let __asgn_27 : I64 := next
-      pos := __asgn_27
-      return LoopStep.cont pos
-    change (do
-      match ← whileLoop (fuel' + 1) cond body (Int64.ofInt pos) with
-      | .ret __lret_28 => return __lret_28
-      | .done _ => return (({} : Elem), false)) = _
-    have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold bsonMaxSafeDocSize at hsz; omega
-    have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hszMax
     have hpos_toInt : (Int64.ofInt pos).toInt = (pos : Int) :=
       i64_toInt_ofInt pos (by unfold i64MinInt; omega) (by omega)
-    have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
-      i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hszMax
-    have h1_toInt : (1 : I64).toInt = 1 := by decide
-    have hsub1_toInt : (Int64.ofInt doc.size - (1 : I64)).toInt = (doc.size : Int) - 1 := by
-      rw [i64_sub_toInt]
-      · rw [hsz_toInt, h1_toInt]
-      · rw [hsz_toInt, h1_toInt]; unfold i64MinInt; omega
-      · rw [hsz_toInt, h1_toInt]; omega
-    have hlt_iff : (Int64.ofInt pos < Int64.ofInt doc.size - (1 : I64)) ↔ pos + 1 < doc.size := by
-      rw [i64_lt_iff, hpos_toInt, hsub1_toInt]
-      omega
-    by_cases hlt : pos + 1 < doc.size
+    have hlt_iff : (Int64.ofInt pos < Int64.ofInt d - (1 : I64)) ↔ pos < body.size := by
+      rw [i64_lt_iff, hpos_toInt, hd1_toInt, hbody_sz]; omega
+    by_cases hlt : pos < body.size
     · obtain ⟨rem', rfl⟩ : ∃ rem', rem = rem' + 1 := ⟨rem - 1, by omega⟩
-      have hlt' : Int64.ofInt pos < Int64.ofInt doc.size - (1 : I64) := hlt_iff.mpr hlt
-      have hposOv : (Int64.ofInt pos).toInt + 2 ≤ i64MaxInt := by rw [hpos_toInt]; unfold bsonMaxSafeDocSize at hsz; omega
-      have helem := bson_elem_exact doc (Int64.ofInt pos) innerFuel hsz hposOv hinner
-      have hcond : cond (Int64.ofInt pos) = .ok true := by
-        simp only [cond, hlen, result_bind_ok, hlt', decide_true, result_pure_eq]
+      have hlt' : Int64.ofInt pos < Int64.ofInt d - (1 : I64) := hlt_iff.mpr hlt
+      have helem := bson_elem_exact body (Int64.ofInt pos) innerFuel hbody_max (by omega)
+      have hlt_b : pos < (doc.extract 0 (d - 1)).size := hlt
       conv => rhs; unfold bsonFindSpecAux
+      dsimp only
       rw [whileLoop.eq_def]
-      simp only [hcond, result_bind_ok, Bool.not_true, Bool.false_eq_true, ite_false, hlt, ite_true]
-      have hres : ∃ e next ok, bsonElemSpec doc (Int64.ofInt pos) = (e, next, ok) := by
-        cases bsonElemSpec doc (Int64.ofInt pos) with
-        | mk a b =>
-          cases b with
-          | mk c d => exact ⟨a, c, d, rfl⟩
+      simp only [hlt', decide_true, result_pure_eq, result_bind_ok, Bool.not_true,
+        Bool.false_eq_true, ite_false, hlt_b, ite_true, hsub_body, helem]
+      have hres : ∃ e next ok, bsonElemSpec body (Int64.ofInt pos) = (e, next, ok) := by
+        cases bsonElemSpec body (Int64.ofInt pos) with
+        | mk a b => cases b with | mk c d => exact ⟨a, c, d, rfl⟩
       rcases hres with ⟨e, next, ok, hres⟩
-      rw [hres]
+      have hres' : bsonElemSpec (doc.extract 0 (d - 1)) (Int64.ofInt pos) = (e, next, ok) := hres
+      rw [hres']
       cases ok with
       | false =>
-        have hbody : body (Int64.ofInt pos) = .ok (.ret ({}, false)) := by
-          simp only [body, helem, hres, result_bind_ok, Bool.not_false, ite_true, result_pure_eq]
-        simp only [hbody, result_bind_ok, Bool.not_false, ite_true, result_pure_eq]
+        simp only [Bool.not_false, ite_true, result_bind_ok]
       | true =>
         simp only [Bool.not_true, Bool.false_eq_true, ite_false]
         by_cases hname : (e.name == name) = true
-        · have hbody : body (Int64.ofInt pos) = .ok (.ret (e, true)) := by
-            simp only [body, helem, hres, result_bind_ok, Bool.not_true, Bool.false_eq_true,
-              ite_false, hname, ite_true, result_pure_eq]
-          simp only [hbody, result_bind_ok, hname, ite_true, result_pure_eq]
-        · have hbody : body (Int64.ofInt pos) = .ok (.cont next) := by
-            simp only [body, helem, hres, result_bind_ok, Bool.not_true, Bool.false_eq_true,
-              ite_false, hname, result_pure_eq]
-          simp only [hbody, result_bind_ok, hname, Bool.false_eq_true, ite_false]
-          have hprops := bsonElemSpec_ok_props doc (Int64.ofInt pos) hsz e next hres
-          have hnext_ge : pos + 2 ≤ next.toInt.toNat := by
-            rw [hpos_toInt] at hprops; omega
-          have hnext_le : next.toInt.toNat ≤ doc.size := by omega
+        · simp only [hname, ite_true, result_bind_ok]
+        · simp only [hname, Bool.false_eq_true, ite_false, result_bind_ok]
+          have hprops := bsonElemSpec_ok_props body (Int64.ofInt pos) hbody_max e next hres
+          have hnext_ge : pos + 2 ≤ next.toInt.toNat := by rw [hpos_toInt] at hprops; omega
+          have hnext_le : next.toInt.toNat ≤ d - 1 := by omega
           have hnext_eq : next = Int64.ofInt next.toInt.toNat := by
             apply i64_eq_of_toInt
             rw [i64_toInt_ofInt next.toInt.toNat (by unfold i64MinInt; omega) (by omega)]
@@ -1692,75 +1951,197 @@ private theorem bson_find_loop_exact (doc : OdinSlice U8) (name : OdinString)
           simp only [hprog, ite_true]
           conv => lhs; rw [hnext_eq]
           exact ih next.toInt.toNat rem' hnext_le (by omega) (by omega)
-    · have hnlt' : ¬ (Int64.ofInt pos < Int64.ofInt doc.size - (1 : I64)) := fun h => hlt (hlt_iff.mp h)
-      have hcond : cond (Int64.ofInt pos) = .ok false := by
-        simp only [cond, hlen, result_bind_ok, hnlt', decide_false, result_pure_eq]
-      rw [bsonFindSpecAux_ge doc name pos rem hlt, whileLoop.eq_def]
-      simp only [hcond, result_bind_ok, Bool.not_false, ite_true, result_pure_eq]
+    · have hnlt' : ¬ (Int64.ofInt pos < Int64.ofInt d - (1 : I64)) := fun h => hlt (hlt_iff.mp h)
+      dsimp only
+      rw [bsonFindSpecAux_ge body name pos rem hlt, whileLoop.eq_def]
+      simp only [hnlt', decide_false, result_pure_eq, result_bind_ok, Bool.not_false, ite_true]
 
-/-- Universal full functional equivalence and guaranteed termination of `bson_find`:
-    under non-overflowing document size and `fuel ≥ doc.size + 1`, `bson_find` is
-    completely UB-free and matches `bsonFindSpec` identically. -/
+private theorem bson_find_header_step (doc : OdinSlice U8)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
+    (k : I64 → Result (Elem × OdinBool)) :
+    (do
+      if ((← sliceLen doc) < (5 : I64)) then do
+        return (({} : Elem), false)
+      let __init_42 : I64 := (i32ToI64 ((← read_i32 doc)))
+      let doc_len : I64 := __init_42
+      if (← (if (← (if (doc_len < (5 : I64)) then pure true else (do pure ((doc_len > (← sliceLen doc)))))) then pure true else (do pure (((← sliceGet doc ((doc_len - (1 : I64)))) != (0 : U8)))))) then do
+        return (({} : Elem), false)
+      k doc_len) =
+    (if h5 : 5 ≤ doc.size then
+       let docLen := (decodeI32LESlice doc (by omega)).toInt
+       if docLen < 5 || docLen > (doc.size : Int) then
+         .ok (({} : Elem), false)
+       else
+         let d := docLen.toNat
+         if doc[d - 1]? != some (0 : U8) then
+           .ok (({} : Elem), false)
+         else
+           k (Int64.ofInt d)
+     else
+       .ok (({} : Elem), false)) := by
+  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hsz
+  have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
+    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hsz
+  have hlt5_iff : (Int64.ofInt doc.size < (5 : I64)) ↔ ¬ (5 ≤ doc.size) := by
+    rw [i64_lt_iff, hsz_toInt, i64_toInt_5]; omega
+  simp only [hlen, result_bind_ok]
+  by_cases h5 : 5 ≤ doc.size
+  · have hnlt5 : ¬ (Int64.ofInt doc.size < (5 : I64)) := fun hc => (hlt5_iff.mp hc) h5
+    have hread := (read_i32_exact doc).1 (by omega)
+    simp only [h5, dite_true, hnlt5, ite_false]
+    suffices haux : ∀ (rawLen : I32),
+        read_i32 doc = .ok rawLen →
+        (read_i32 doc >>= fun __do_lift =>
+          (if i32ToI64 __do_lift < (5 : I64) then pure true
+           else pure (decide (i32ToI64 __do_lift > Int64.ofInt doc.size))) >>= fun __do_lift_1 =>
+          (if __do_lift_1 = true then pure true
+           else sliceGet doc (i32ToI64 __do_lift - (1 : I64)) >>= fun __do_lift_3 =>
+             pure (__do_lift_3 != (0 : U8))) >>= fun __do_lift_2 =>
+          if __do_lift_2 = true then pure (({} : Elem), false)
+          else k (i32ToI64 __do_lift)) =
+        (let docLen := rawLen.toInt
+         if docLen < 5 || docLen > (doc.size : Int) then
+           .ok (({} : Elem), false)
+         else
+           let d := docLen.toNat
+           if doc[d - 1]? != some (0 : U8) then
+             .ok (({} : Elem), false)
+           else
+             k (Int64.ofInt d)) by
+      exact haux (decodeI32LESlice doc (by omega)) hread
+    intro rawLen hread'
+    have hdl_toInt : (i32ToI64 rawLen).toInt = rawLen.toInt := i32ToI64_toInt rawLen
+    have hdl_lt5_iff : (i32ToI64 rawLen < (5 : I64)) ↔ rawLen.toInt < 5 := by
+      rw [i64_lt_iff, hdl_toInt, i64_toInt_5]
+    have hdl_gt_iff : (i32ToI64 rawLen > Int64.ofInt doc.size) ↔ rawLen.toInt > (doc.size : Int) := by
+      change (Int64.ofInt doc.size < i32ToI64 rawLen) ↔ _
+      rw [i64_lt_iff, hsz_toInt, hdl_toInt]
+    simp only [hread', result_bind_ok]
+    by_cases hlt5_dl : rawLen.toInt < 5
+    · have h1 : i32ToI64 rawLen < (5 : I64) := hdl_lt5_iff.mpr hlt5_dl
+      simp only [h1, ite_true, result_pure_eq, result_bind_ok, hlt5_dl, decide_true, Bool.true_or]
+    · have hn1 : ¬ (i32ToI64 rawLen < (5 : I64)) := fun h => hlt5_dl (hdl_lt5_iff.mp h)
+      by_cases hgt_dl : rawLen.toInt > (doc.size : Int)
+      · have h2 : i32ToI64 rawLen > Int64.ofInt doc.size := hdl_gt_iff.mpr hgt_dl
+        simp only [hn1, ite_false, result_bind_ok, h2, decide_true, result_pure_eq, ite_true,
+          hlt5_dl, hgt_dl, Bool.or_true]
+      · have hn2 : ¬ (i32ToI64 rawLen > Int64.ofInt doc.size) := fun h => hgt_dl (hdl_gt_iff.mp h)
+        let d := rawLen.toInt.toNat
+        have hd5 : 5 ≤ d := by omega
+        have hd_le : d ≤ doc.size := by omega
+        have hdl_eq : i32ToI64 rawLen = Int64.ofInt d := by
+          apply i64_eq_of_toInt
+          rw [hdl_toInt, i64_toInt_ofInt d (by unfold i64MinInt; omega) (by omega)]; omega
+        have hd1_sub : (i32ToI64 rawLen - (1 : I64)).toInt = ((d - 1 : Nat) : Int) := by
+          rw [i64_sub_toInt, hdl_toInt, i64_toInt_1]
+          · omega
+          · rw [hdl_toInt, i64_toInt_1]; unfold i64MinInt; omega
+          · rw [hdl_toInt, i64_toInt_1]; omega
+        have heoo_lt : d - 1 < doc.size := by omega
+        have hget_eoo : sliceGet doc (i32ToI64 rawLen - (1 : I64)) = .ok (doc[d - 1]'heoo_lt) := by
+          have hg := sliceGet_ok doc (i32ToI64 rawLen - (1 : I64)) (by rw [hd1_sub]; omega) (by rw [hd1_sub]; omega)
+          have htn : (i32ToI64 rawLen - (1 : I64)).toInt.toNat = d - 1 := by rw [hd1_sub]; omega
+          simpa only [htn] using hg
+        have hopt_eoo : doc[rawLen.toInt.toNat - 1]? = some (doc[d - 1]'heoo_lt) :=
+          Array.getElem?_eq_getElem heoo_lt
+        have hbne_eoo : (some (doc[d - 1]'heoo_lt) != some (0 : U8)) = (doc[d - 1]'heoo_lt != (0 : U8)) := rfl
+        simp only [hn1, ite_false, result_bind_ok, hn2, decide_false, Bool.false_eq_true,
+          result_pure_eq, hget_eoo, hlt5_dl, hgt_dl, Bool.or_self, hopt_eoo, hbne_eoo]
+        cases (doc[d - 1]'heoo_lt != (0 : U8))
+        · simp only [Bool.false_eq_true, ite_false, hdl_eq]; rfl
+        · simp only [ite_true]
+  · have hlt5 : Int64.ofInt doc.size < (5 : I64) := hlt5_iff.mpr h5
+    simp only [h5, dite_false, hlt5, ite_true, result_pure_eq]
+
+/-- Universal full functional equivalence and guaranteed termination of patched `bson_find`:
+    for EVERY document (`doc.size ≤ i64MaxInt`) and `fuel ≥ doc.size + 1`, `bson_find` is
+    completely UB-free, validates the 4-byte length header and trailing `0x00` EOO byte,
+    and matches `bsonFindSpec` identically. -/
 theorem bson_find_exact (doc : OdinSlice U8) (name : OdinString) (fuel : Nat)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
     (hfuel : doc.size + 1 ≤ fuel) :
     bson_find fuel doc name = .ok (bsonFindSpec doc name) := by
   unfold bson_find bsonFindSpec
-  by_cases h4 : 4 ≤ doc.size
-  · have h4eq : (4 : I64) = Int64.ofInt (4 : Nat) := by decide
-    rw [h4eq]
-    exact bson_find_loop_exact doc name hsz fuel (by omega) 4 doc.size fuel h4 (by omega) (by omega)
-  · -- doc.size < 4: loop exits on first check since 4 < doc.size - 1 is false
-    obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
-    have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold bsonMaxSafeDocSize at hsz; omega
-    have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hszMax
-    have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
-      i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hszMax
-    have hsub1 : (Int64.ofInt doc.size - (1 : I64)).toInt = (doc.size : Int) - 1 := by
-      rw [i64_sub_toInt]
-      · rw [hsz_toInt, i64_toInt_1]
-      · rw [hsz_toInt, i64_toInt_1]; unfold i64MinInt; omega
-      · rw [hsz_toInt, i64_toInt_1]; omega
-    have hnlt : ¬ ((4 : I64) < Int64.ofInt doc.size - (1 : I64)) := by
-      rw [i64_lt_iff, hsub1, i64_toInt_4]
-      omega
-    have hnlt_nat : ¬ (4 + 1 < doc.size) := by omega
-    rw [bsonFindSpecAux_ge doc name 4 doc.size hnlt_nat]
+  let k : I64 → Result (Elem × OdinBool) := fun doc_len => do
+    let __init_43 : I64 := (4 : I64)
+    let mut pos : I64 := __init_43
+    let mut doc_len : I64 := doc_len
+    match ← whileLoop fuel
+      (fun (__cst_44 : (I64 × I64)) => do
+        let (__cst_44_doc_len, __cst_44_pos) := __cst_44
+        let doc_len : I64 := __cst_44_doc_len
+        let pos : I64 := __cst_44_pos
+        pure ((pos < (doc_len - (1 : I64)))))
+      (fun (__bst_45 : (I64 × I64)) => do
+        let (__bst_45_doc_len, __bst_45_pos) := __bst_45
+        let mut doc_len : I64 := __bst_45_doc_len
+        let mut pos : I64 := __bst_45_pos
+        let __tup_46 := (← bson_elem fuel ((← sliceSub (doc) ((0 : I64)) ((doc_len - (1 : I64))))) (pos))
+        let mut e : Elem := __tup_46.1
+        let mut next : I64 := __tup_46.2.1
+        let mut ok : OdinBool := __tup_46.2.2
+        if (!(ok)) then do
+          return LoopStep.ret ((({} : Elem), false))
+        if ((e).name == name) then do
+          return LoopStep.ret ((e, true))
+        let __asgn_47 : I64 := next
+        pos := __asgn_47
+        return LoopStep.cont (doc_len, pos))
+      (doc_len, pos) with
+    | .ret __lret_48 => return __lret_48
+    | .done __ldone_49 => do
+      let (__ldone_49_doc_len, __ldone_49_pos) := __ldone_49
+      doc_len := __ldone_49_doc_len
+      pos := __ldone_49_pos
+    return (({} : Elem), false)
+  refine (bson_find_header_step doc hsz k).trans ?_
+  split
+  · rename_i h5
     dsimp only
-    rw [whileLoop.eq_def]
-    simp only [hlen, result_bind_ok, hnlt, decide_false, Bool.not_false, ite_true, result_pure_eq]
+    split
+    · rfl
+    · rename_i hdl_ok
+      split
+      · rfl
+      · have hdl_bounds : 5 ≤ (decodeI32LESlice doc (by omega)).toInt ∧
+            (decodeI32LESlice doc (by omega)).toInt ≤ (doc.size : Int) := by
+          simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hdl_ok; omega
+        let d := (decodeI32LESlice doc (by omega)).toInt.toNat
+        have hd5 : 5 ≤ d := by omega
+        have hd_le : d ≤ doc.size := by omega
+        have hbody_sz : (doc.extract 0 (d - 1)).size = d - 1 := by simp [Array.size_extract]; omega
+        exact bson_find_loop_exact doc name d hd5 hd_le hsz fuel (by omega) 4 (doc.extract 0 (d - 1)).size fuel
+          (by omega) (by omega) (by omega)
+  · rfl
 
 private theorem bsonFindSpecAux_wellformed (fs : List BsonField) (pre : Array U8) (target : OdinString)
     (rem : Nat)
     (hwf : ∀ f ∈ fs, wfBsonField f)
-    (hsz : ((pre ++ encodeBsonFields fs ++ #[(0 : U8)]).size : Int) ≤ bsonMaxSafeDocSize)
-    (hrem : (pre ++ encodeBsonFields fs ++ #[(0 : U8)]).size - pre.size ≤ rem) :
-    bsonFindSpecAux (pre ++ encodeBsonFields fs ++ #[(0 : U8)]) target pre.size rem =
+    (hsz : ((pre ++ encodeBsonFields fs).size : Int) ≤ i64MaxInt)
+    (hrem : (pre ++ encodeBsonFields fs).size - pre.size ≤ rem) :
+    bsonFindSpecAux (pre ++ encodeBsonFields fs) target pre.size rem =
       match lookupBsonField fs target with
       | some f => ({ kind := f.kind, name := f.name, value := f.payload }, true)
       | none => ({}, false) := by
   induction fs generalizing pre rem with
   | nil =>
     unfold lookupBsonField encodeBsonFields
-    have hnlt : ¬ (pre.size + 1 < (pre ++ #[] ++ #[(0 : U8)]).size) := by simp
+    have hnlt : ¬ (pre.size < (pre ++ #[]).size) := by simp
     exact bsonFindSpecAux_ge _ target pre.size rem hnlt
   | cons f rest ih =>
     have hf : wfBsonField f := hwf f (by simp)
     have hrest : ∀ g ∈ rest, wfBsonField g := fun g hg => hwf g (by simp [hg])
-    let doc := pre ++ encodeBsonFields (f :: rest) ++ #[(0 : U8)]
-    have hdoc_eq : doc = pre ++ encodeBsonField f ++ (encodeBsonFields rest ++ #[(0 : U8)]) := by
-      simp only [doc, encodeBsonFields, Array.append_assoc]
-    have henc_ge : 2 ≤ (encodeBsonField f).size := by
-      unfold encodeBsonField; simp; omega
-    have hlt : pre.size + 1 < doc.size := by
-      rw [hdoc_eq]; simp; omega
-    obtain ⟨rem', rfl⟩ : ∃ rem', rem = rem' + 1 := ⟨rem - 1, by
-      change doc.size - pre.size ≤ rem at hrem; omega⟩
-    have hsz' : ((pre ++ encodeBsonField f ++ (encodeBsonFields rest ++ #[(0 : U8)])).size : Int) ≤ bsonMaxSafeDocSize := by
-      rw [← hdoc_eq]; exact hsz
-    have helem := bsonElemSpec_encode_roundtrip f pre (encodeBsonFields rest ++ #[(0 : U8)]) hf hsz'
-    rw [← hdoc_eq] at helem
-    change bsonFindSpecAux doc target pre.size (rem' + 1) = _
+    let body := pre ++ encodeBsonFields (f :: rest)
+    have hbody_eq : body = pre ++ encodeBsonField f ++ encodeBsonFields rest := by
+      simp only [body, encodeBsonFields, Array.append_assoc]
+    have henc_ge : 2 ≤ (encodeBsonField f).size := by unfold encodeBsonField; simp; omega
+    have hlt : pre.size < body.size := by rw [hbody_eq]; simp; omega
+    obtain ⟨rem', rfl⟩ : ∃ rem', rem = rem' + 1 := ⟨rem - 1, by change body.size - pre.size ≤ rem at hrem; omega⟩
+    have hsz' : ((pre ++ encodeBsonField f ++ encodeBsonFields rest).size : Int) ≤ i64MaxInt := by
+      rw [← hbody_eq]; exact hsz
+    have helem := bsonElemSpec_encode_roundtrip f pre (encodeBsonFields rest) hf hsz'
+    rw [← hbody_eq] at helem
+    change bsonFindSpecAux body target pre.size (rem' + 1) = _
     conv => lhs; unfold bsonFindSpecAux
     simp only [hlt, ite_true, helem, Bool.not_true, Bool.false_eq_true, ite_false]
     unfold lookupBsonField
@@ -1769,85 +2150,163 @@ private theorem bsonFindSpecAux_wellformed (fs : List BsonField) (pre : Array U8
     · simp only [hnm, Bool.false_eq_true, ite_false]
       have hnext_toInt : (Int64.ofInt (pre.size + (encodeBsonField f).size)).toInt =
           (pre.size + (encodeBsonField f).size : Int) :=
-        i64_toInt_ofInt _ (by unfold i64MinInt; omega)
-          (by unfold bsonMaxSafeDocSize at hsz'; simp at hsz'; omega)
+        i64_toInt_ofInt _ (by unfold i64MinInt; omega) (by simp at hsz'; omega)
       have hnext_nat : (Int64.ofInt (pre.size + (encodeBsonField f).size)).toInt.toNat =
           pre.size + (encodeBsonField f).size := by rw [hnext_toInt]; omega
       have hprog : pre.size < pre.size + (encodeBsonField f).size := by omega
       simp only [hnext_nat, hprog, ite_true]
-      have hdoc_next : doc = (pre ++ encodeBsonField f) ++ encodeBsonFields rest ++ #[(0 : U8)] := by
-        simp only [doc, encodeBsonFields, Array.append_assoc]
+      have hbody_next : body = (pre ++ encodeBsonField f) ++ encodeBsonFields rest := by
+        simp only [body, encodeBsonFields, Array.append_assoc]
       have hpre_sz : (pre ++ encodeBsonField f).size = pre.size + (encodeBsonField f).size := by simp
       rw [← hpre_sz]
-      have hsz_next : (((pre ++ encodeBsonField f) ++ encodeBsonFields rest ++ #[(0 : U8)]).size : Int) ≤ bsonMaxSafeDocSize := by
-        rw [← hdoc_next]; exact hsz
-      have hrem_next : ((pre ++ encodeBsonField f) ++ encodeBsonFields rest ++ #[(0 : U8)]).size - (pre ++ encodeBsonField f).size ≤ rem' := by
-        rw [← hdoc_next, hpre_sz]
-        change doc.size - pre.size ≤ rem' + 1 at hrem
-        omega
-      simpa only [← hdoc_next] using ih (pre ++ encodeBsonField f) rem' hrest hsz_next hrem_next
+      have hsz_next : (((pre ++ encodeBsonField f) ++ encodeBsonFields rest).size : Int) ≤ i64MaxInt := by
+        rw [← hbody_next]; exact hsz
+      have hrem_next : ((pre ++ encodeBsonField f) ++ encodeBsonFields rest).size - (pre ++ encodeBsonField f).size ≤ rem' := by
+        rw [← hbody_next, hpre_sz]; change body.size - pre.size ≤ rem' + 1 at hrem; omega
+      simpa only [← hbody_next] using ih (pre ++ encodeBsonField f) rem' hrest hsz_next hrem_next
 
 /-- End-to-end well-formed BSON document lookup round-trip: `bson_find` on
-    `encodeBsonDoc fs` returns the exact first field matching `target` (or `({}, false)`). -/
+    `encodeBsonDoc fs` validates the BSON length header and trailing `0x00` EOO byte,
+    and returns the exact first field matching `target` (or `({}, false)`). -/
 theorem bson_find_wellformed_doc_lookup (fs : List BsonField) (target : OdinString) (fuel : Nat)
     (hwf : ∀ f ∈ fs, wfBsonField f)
-    (hsz : ((encodeBsonDoc fs).size : Int) ≤ bsonMaxSafeDocSize)
+    (hsz : ((encodeBsonDoc fs).size : Int) ≤ bsonMaxDocSize)
     (hfuel : (encodeBsonDoc fs).size + 1 ≤ fuel) :
     bson_find fuel (encodeBsonDoc fs) target = .ok (expectedFindField fs target) := by
-  rw [bson_find_exact _ _ fuel hsz hfuel]
+  have hsz64 : ((encodeBsonDoc fs).size : Int) ≤ i64MaxInt := by
+    unfold bsonMaxDocSize at hsz; unfold i64MaxInt; omega
+  rw [bson_find_exact _ _ fuel hsz64 hfuel]
+  congr 1
   unfold bsonFindSpec encodeBsonDoc expectedFindField
-  have hpre_sz : (encodeI32LE (Int32.ofInt (4 + (encodeBsonFields fs).size + 1))).size = 4 :=
-    encodeI32LE_size _
-  dsimp only
-  conv => lhs; arg 1; arg 3; rw [← hpre_sz]
-  exact congrArg Result.ok (bsonFindSpecAux_wellformed fs
-    (encodeI32LE (Int32.ofInt (4 + (encodeBsonFields fs).size + 1))) target
-    (encodeI32LE (Int32.ofInt (4 + (encodeBsonFields fs).size + 1)) ++ encodeBsonFields fs ++ #[(0 : U8)]).size
-    hwf hsz (by omega))
+  let body := encodeBsonFields fs
+  let hdr := encodeI32LE (Int32.ofInt (4 + body.size + 1))
+  let doc := hdr ++ body ++ #[(0 : U8)]
+  have hhdr_sz : hdr.size = 4 := encodeI32LE_size _
+  have hdoc_sz : doc.size = 4 + body.size + 1 := by simp [doc, hhdr_sz]; omega
+  have h5 : 5 ≤ doc.size := by omega
+  have hlim : (4 + body.size + 1 : Int) ≤ 2147483647 := by
+    unfold encodeBsonDoc bsonMaxDocSize at hsz
+    have : (hdr ++ body ++ #[(0 : U8)]).size = 4 + body.size + 1 := hdoc_sz
+    change ((hdr ++ body ++ #[(0 : U8)]).size : Int) ≤ 2147483647 at hsz; omega
+  have hdec : decodeI32LESlice doc (by omega) = Int32.ofInt (4 + body.size + 1) := by
+    unfold decodeI32LESlice
+    have hg : ∀ k (hk : k < 4), doc[k]'(by omega) = hdr[k]'(by rw [hhdr_sz]; omega) := by
+      intro k hk
+      simp only [doc]
+      rw [Array.getElem_append_left (by simp [hhdr_sz]; omega)]
+      exact Array.getElem_append_left (by rw [hhdr_sz]; omega)
+    rw [hg 0 (by omega), hg 1 (by omega), hg 2 (by omega), hg 3 (by omega)]
+    exact decodeI32LE_encodeI32LE _
+  have hdl_toInt : (decodeI32LESlice doc (by omega)).toInt = (doc.size : Int) := by
+    rw [hdec, i32_toInt_ofInt (4 + body.size + 1) (by omega) hlim]; omega
+  have heoo : doc[doc.size - 1]? = some (0 : U8) := by
+    rw [Array.getElem?_eq_getElem (by omega)]
+    congr 1
+    simp only [doc]
+    rw [Array.getElem_append_right (by simp [hhdr_sz])]
+    simp [hhdr_sz]
+  have hext : doc.extract 0 (doc.size - 1) = hdr ++ body := by
+    apply Array.ext
+    · simp [hdoc_sz, hhdr_sz]
+    · intro j hj1 hj2
+      simp only [Array.getElem_extract, Nat.zero_add, doc]
+      exact Array.getElem_append_left hj2
+  have hcond_dl : ((decodeI32LESlice doc (by omega)).toInt < 5 || (decodeI32LESlice doc (by omega)).toInt > (doc.size : Int)) = false := by
+    rw [hdl_toInt]; simp; omega
+  have htn : (decodeI32LESlice doc (by omega)).toInt.toNat = doc.size := by rw [hdl_toInt]; omega
+  change (if h5' : 5 ≤ doc.size then
+    let docLen := (decodeI32LESlice doc (by omega)).toInt
+    if docLen < 5 || docLen > (doc.size : Int) then ({}, false)
+    else
+      let d := docLen.toNat
+      if doc[d - 1]? != some (0 : U8) then ({}, false)
+      else bsonFindSpecAux (doc.extract 0 (d - 1)) target 4 (doc.extract 0 (d - 1)).size
+    else ({}, false)) = _
+  simp only [h5, dite_true, hcond_dl, Bool.false_eq_true, ite_false, htn, heoo, bne_self_eq_false, hext]
+  conv => lhs; arg 3; rw [← hhdr_sz]
+  exact bsonFindSpecAux_wellformed fs hdr target (hdr ++ body).size hwf
+    (by have hhb : (hdr ++ encodeBsonFields fs).size = 4 + body.size := by simp [hhdr_sz, body]
+        unfold i64MaxInt; omega)
+    (by have hhb : (hdr ++ encodeBsonFields fs).size = (hdr ++ body).size := rfl
+        omega)
 
 /-- Any buffer of length `≤ 5` (including empty `#[]` and an empty 5-byte BSON document)
     exits `bson_find` immediately with `.ok ({}, false)` on `fuel ≥ 1`. -/
 theorem bson_find_short_doc_false (doc : OdinSlice U8) (name : OdinString) (fuel : Nat)
     (hshort : doc.size ≤ 5) (hfuel : 1 ≤ fuel) :
     bson_find fuel doc name = .ok ({}, false) := by
-  obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
-  unfold bson_find whileLoop
-  have hszMax : (doc.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
-  have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hszMax
-  have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
-    i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hszMax
-  have hsub1 : (Int64.ofInt doc.size - (1 : I64)).toInt = (doc.size : Int) - 1 := by
-    rw [i64_sub_toInt]
-    · rw [hsz_toInt, i64_toInt_1]
-    · rw [hsz_toInt, i64_toInt_1]; unfold i64MinInt; omega
-    · rw [hsz_toInt, i64_toInt_1]; omega
-  have hnlt : ¬ ((4 : I64) < Int64.ofInt doc.size - (1 : I64)) := by
-    rw [i64_lt_iff, hsub1, i64_toInt_4]
-    omega
-  simp [hlen, hnlt]
+  have hsz : (doc.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+  unfold bson_find
+  let k : I64 → Result (Elem × OdinBool) := fun doc_len => do
+    let __init_43 : I64 := (4 : I64)
+    let mut pos : I64 := __init_43
+    let mut doc_len : I64 := doc_len
+    match ← whileLoop fuel
+      (fun (__cst_44 : (I64 × I64)) => do
+        let (__cst_44_doc_len, __cst_44_pos) := __cst_44
+        let doc_len : I64 := __cst_44_doc_len
+        let pos : I64 := __cst_44_pos
+        pure ((pos < (doc_len - (1 : I64)))))
+      (fun (__bst_45 : (I64 × I64)) => do
+        let (__bst_45_doc_len, __bst_45_pos) := __bst_45
+        let mut doc_len : I64 := __bst_45_doc_len
+        let mut pos : I64 := __bst_45_pos
+        let __tup_46 := (← bson_elem fuel ((← sliceSub (doc) ((0 : I64)) ((doc_len - (1 : I64))))) (pos))
+        let mut e : Elem := __tup_46.1
+        let mut next : I64 := __tup_46.2.1
+        let mut ok : OdinBool := __tup_46.2.2
+        if (!(ok)) then do
+          return LoopStep.ret ((({} : Elem), false))
+        if ((e).name == name) then do
+          return LoopStep.ret ((e, true))
+        let __asgn_47 : I64 := next
+        pos := __asgn_47
+        return LoopStep.cont (doc_len, pos))
+      (doc_len, pos) with
+    | .ret __lret_48 => return __lret_48
+    | .done __ldone_49 => do
+      let (__ldone_49_doc_len, __ldone_49_pos) := __ldone_49
+      doc_len := __ldone_49_doc_len
+      pos := __ldone_49_pos
+    return (({} : Elem), false)
+  refine (bson_find_header_step doc hsz k).trans ?_
+  split
+  · rename_i h5
+    dsimp only
+    split
+    · rfl
+    · rename_i hdl_ok
+      split
+      · rfl
+      · have hdl_bounds : 5 ≤ (decodeI32LESlice doc (by omega)).toInt ∧
+            (decodeI32LESlice doc (by omega)).toInt ≤ (doc.size : Int) := by
+          simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hdl_ok; omega
+        have hd5 : (decodeI32LESlice doc (by omega)).toInt.toNat = 5 := by omega
+        rw [hd5]
+        obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
+        dsimp only [k]
+        rw [whileLoop.eq_def]
+        simp
+  · rfl
 
 /-! ### Group D: Typed Accessors (`bson_int`, `bson_text`) -/
 
-private theorem bsonFindSpecAux_ok_sizes (doc : OdinSlice U8) (name : OdinString)
+private theorem bsonFindSpecAux_ok_sizes (body : OdinSlice U8) (name : OdinString)
     (pos rem : Nat) (e : Elem)
-    (hsz : (doc.size : Int) ≤ bsonMaxSafeDocSize)
-    (hok : bsonFindSpecAux doc name pos rem = (e, true)) :
+    (hsz : (body.size : Int) ≤ i64MaxInt)
+    (hok : bsonFindSpecAux body name pos rem = (e, true)) :
     (∀ kLen, fixedKindPayloadLen e.kind = some kLen → e.value.size = kLen) ∧
     (isLenPrefixedKind e.kind = true → 5 ≤ e.value.size) ∧
-    (e.value.size : Int) ≤ (doc.size : Int) := by
+    (e.value.size : Int) ≤ (body.size : Int) := by
   induction rem generalizing pos with
-  | zero =>
-    unfold bsonFindSpecAux at hok
-    simp at hok
+  | zero => unfold bsonFindSpecAux at hok; simp at hok
   | succ rem' ih =>
     unfold bsonFindSpecAux at hok
-    by_cases hlt : pos + 1 < doc.size
+    by_cases hlt : pos < body.size
     · simp only [hlt, ite_true] at hok
-      have hres : ∃ e0 next ok, bsonElemSpec doc (Int64.ofInt pos) = (e0, next, ok) := by
-        cases bsonElemSpec doc (Int64.ofInt pos) with
-        | mk a b =>
-          cases b with
-          | mk c d => exact ⟨a, c, d, rfl⟩
+      have hres : ∃ e0 next ok, bsonElemSpec body (Int64.ofInt pos) = (e0, next, ok) := by
+        cases bsonElemSpec body (Int64.ofInt pos) with
+        | mk a b => cases b with | mk c d => exact ⟨a, c, d, rfl⟩
       rcases hres with ⟨e0, next, ok, hres⟩
       rw [hres] at hok
       cases ok with
@@ -1858,33 +2317,50 @@ private theorem bsonFindSpecAux_ok_sizes (doc : OdinSlice U8) (name : OdinString
         · simp only [hnm, ite_true] at hok
           have heq := (Prod.mk.inj hok).1
           subst heq
-          have hp := bsonElemSpec_ok_props doc (Int64.ofInt pos) hsz e0 next hres
-          refine ⟨hp.2.2.2.2.2.2.1, hp.2.2.2.2.2.2.2, ?_⟩
+          have hp := bsonElemSpec_ok_props body (Int64.ofInt pos) hsz e0 next hres
+          refine ⟨hp.2.2.2.2.2.2.1, hp.2.2.2.2.2.2.2.1, ?_⟩
           omega
         · simp only [hnm, Bool.false_eq_true, ite_false] at hok
           by_cases hprog : pos < next.toInt.toNat
-          · simp only [hprog, ite_true] at hok
-            exact ih next.toInt.toNat hok
-          · simp only [hprog, ite_false] at hok
-            simp at hok
-    · simp only [hlt, ite_false] at hok
-      simp at hok
+          · simp only [hprog, ite_true] at hok; exact ih next.toInt.toNat hok
+          · simp only [hprog, ite_false] at hok; simp at hok
+    · simp only [hlt, ite_false] at hok; simp at hok
+
+private theorem bsonFindSpec_ok_sizes (doc : OdinSlice U8) (name : OdinString) (e : Elem)
+    (hsz : (doc.size : Int) ≤ i64MaxInt)
+    (hok : bsonFindSpec doc name = (e, true)) :
+    (∀ kLen, fixedKindPayloadLen e.kind = some kLen → e.value.size = kLen) ∧
+    (isLenPrefixedKind e.kind = true → 5 ≤ e.value.size) ∧
+    (e.value.size : Int) ≤ (doc.size : Int) := by
+  unfold bsonFindSpec at hok
+  split at hok
+  · rename_i h5
+    dsimp only at hok
+    split at hok
+    · simp at hok
+    · split at hok
+      · simp at hok
+      · have hbody_le : (doc.extract 0 ((decodeI32LESlice doc (by omega)).toInt.toNat - 1)).size ≤ doc.size := by
+          simp only [Array.size_extract]; omega
+        have hs := bsonFindSpecAux_ok_sizes _ name 4 _ e (by omega) hok
+        exact ⟨hs.1, hs.2.1, by omega⟩
+  · simp at hok
 
 /-- Exact UB-free characterization of `bson_int` across all `Int32`, `Int64`, `Double`,
     and non-numeric fields, plus encode/decode round-trip for `Int32` and `Int64` fields. -/
 theorem bson_int_exact_and_roundtrip :
     (∀ (doc : OdinSlice U8) (name : OdinString) (fuel : Nat),
-      (doc.size : Int) ≤ bsonMaxSafeDocSize →
+      (doc.size : Int) ≤ i64MaxInt →
       doc.size + 1 ≤ fuel →
       bson_int fuel doc name = .ok (bsonIntSpec doc name)) ∧
     (∀ (name : OdinString) (v : I32) (fuel : Nat),
       noNulBytes name →
-      ((encodeBsonDoc [mkInt32Field name v]).size : Int) ≤ bsonMaxSafeDocSize →
+      ((encodeBsonDoc [mkInt32Field name v]).size : Int) ≤ bsonMaxDocSize →
       (encodeBsonDoc [mkInt32Field name v]).size + 1 ≤ fuel →
       bson_int fuel (encodeBsonDoc [mkInt32Field name v]) name = .ok (i32ToI64 v, true)) ∧
     (∀ (name : OdinString) (v : I64) (fuel : Nat),
       noNulBytes name →
-      ((encodeBsonDoc [mkInt64Field name v]).size : Int) ≤ bsonMaxSafeDocSize →
+      ((encodeBsonDoc [mkInt64Field name v]).size : Int) ≤ bsonMaxDocSize →
       (encodeBsonDoc [mkInt64Field name v]).size + 1 ≤ fuel →
       bson_int fuel (encodeBsonDoc [mkInt64Field name v]) name = .ok (v, true)) := by
   have hbody : ∀ (e : Elem) (ok : OdinBool),
@@ -1892,12 +2368,12 @@ theorem bson_int_exact_and_roundtrip :
       (do
         if (!(ok)) then do
           return ((0 : I64), false)
-        let __sw_31 : Kind := e.kind
-        if (__sw_31.raw == (Kind.Int32).raw) then do
+        let __sw_51 : Kind := e.kind
+        if (__sw_51.raw == (Kind.Int32).raw) then do
           return (i32ToI64 (← read_i32 e.value), true)
-        else if (__sw_31.raw == (Kind.Int64).raw) then do
+        else if (__sw_51.raw == (Kind.Int64).raw) then do
           return (← read_i64 e.value, true)
-        else if (__sw_31.raw == (Kind.Double).raw) then do
+        else if (__sw_51.raw == (Kind.Double).raw) then do
           return (f64ToI64 (← read_f64 e.value), true)
         else pure ()
         return ((0 : I64), false)) =
@@ -1943,39 +2419,30 @@ theorem bson_int_exact_and_roundtrip :
       have hfixed' := hfixed rfl
       by_cases h16 : (e.kind.raw == (16 : U8)) = true
       · have hev : e.value.size = 4 := hfixed' 4 (by
-          unfold fixedKindPayloadLen isFixed8Kind
-          have : e.kind.raw = 16 := by simpa using h16
+          unfold fixedKindPayloadLen isFixed8Kind; have : e.kind.raw = 16 := by simpa using h16
           simp [this])
         have h4 : 4 ≤ e.value.size := by omega
         simp only [Kind.Int32, h16, ite_true, h4, dite_true]
-        rw [(read_i32_exact e.value).1 h4]
-        unfold decodeI32LESlice
-        simp only [result_bind_ok, result_pure_eq]
+        rw [(read_i32_exact e.value).1 h4]; unfold decodeI32LESlice; simp only [result_bind_ok, result_pure_eq]
       · simp only [Kind.Int32, h16, Bool.false_eq_true, ite_false]
         by_cases h18 : (e.kind.raw == (18 : U8)) = true
         · have hev : e.value.size = 8 := hfixed' 8 (by
-            unfold fixedKindPayloadLen isFixed8Kind
-            have : e.kind.raw = 18 := by simpa using h18
+            unfold fixedKindPayloadLen isFixed8Kind; have : e.kind.raw = 18 := by simpa using h18
             simp [this])
           have h8 : 8 ≤ e.value.size := by omega
           simp only [Kind.Int64, h18, ite_true, h8, dite_true]
-          rw [(read_i64_exact e.value).1 h8]
-          unfold decodeI64LESlice
-          simp only [result_bind_ok, result_pure_eq]
+          rw [(read_i64_exact e.value).1 h8]; unfold decodeI64LESlice; simp only [result_bind_ok, result_pure_eq]
         · simp only [Kind.Int64, h18, Bool.false_eq_true, ite_false]
           by_cases h1 : (e.kind.raw == (1 : U8)) = true
           · have hev : e.value.size = 8 := hfixed' 8 (by
-              unfold fixedKindPayloadLen isFixed8Kind
-              have : e.kind.raw = 1 := by simpa using h1
+              unfold fixedKindPayloadLen isFixed8Kind; have : e.kind.raw = 1 := by simpa using h1
               simp [this])
             have h8 : 8 ≤ e.value.size := by omega
             simp only [Kind.Double, h1, ite_true, h8, dite_true]
-            rw [(read_f64_exact e.value).1 h8]
-            unfold decodeU64LESlice
-            simp only [result_bind_ok, result_pure_eq]
+            rw [(read_f64_exact e.value).1 h8]; unfold decodeU64LESlice; simp only [result_bind_ok, result_pure_eq]
           · simp only [Kind.Double, h1, Bool.false_eq_true, ite_false, result_pure_eq]
   have hexact : ∀ (doc : OdinSlice U8) (name : OdinString) (fuel : Nat),
-      (doc.size : Int) ≤ bsonMaxSafeDocSize →
+      (doc.size : Int) ≤ i64MaxInt →
       doc.size + 1 ≤ fuel →
       bson_int fuel doc name = .ok (bsonIntSpec doc name) := by
     intro doc name fuel hsz hfuel
@@ -1983,10 +2450,9 @@ theorem bson_int_exact_and_roundtrip :
     rw [bson_find_exact doc name fuel hsz hfuel]
     simp only [result_bind_ok]
     exact hbody (bsonFindSpec doc name).1 (bsonFindSpec doc name).2 (fun hok =>
-      (bsonFindSpecAux_ok_sizes doc name 4 doc.size (bsonFindSpec doc name).1 hsz
+      (bsonFindSpec_ok_sizes doc name (bsonFindSpec doc name).1 hsz
         (by cases h : bsonFindSpec doc name with
-            | mk e b =>
-              rw [h] at hok; dsimp only at hok; subst hok; exact h)).1)
+            | mk e b => rw [h] at hok; dsimp only at hok; subst hok; rfl)).1)
   refine ⟨hexact, ?_, ?_⟩
   · intro name v fuel hnn hsz hfuel
     have hwf : ∀ f ∈ [mkInt32Field name v], wfBsonField f := by
@@ -1998,8 +2464,7 @@ theorem bson_int_exact_and_roundtrip :
     rw [bson_find_wellformed_doc_lookup [mkInt32Field name v] name fuel hwf hsz hfuel]
     simp only [expectedFindField, lookupBsonField, mkInt32Field, beq_self_eq_true, ite_true, result_bind_ok,
       Bool.not_true, Bool.false_eq_true, ite_false, Kind.Int32]
-    have hrt : read_i32 (encodeI32LE v) = .ok v := by
-      simpa using read_i32_encode_roundtrip v #[]
+    have hrt : read_i32 (encodeI32LE v) = .ok v := by simpa using read_i32_encode_roundtrip v #[]
     simp [hrt]
   · intro name v fuel hnn hsz hfuel
     have hwf : ∀ f ∈ [mkInt64Field name v], wfBsonField f := by
@@ -2011,24 +2476,22 @@ theorem bson_int_exact_and_roundtrip :
     rw [bson_find_wellformed_doc_lookup [mkInt64Field name v] name fuel hwf hsz hfuel]
     simp only [expectedFindField, lookupBsonField, mkInt64Field, beq_self_eq_true, ite_true, result_bind_ok,
       Bool.not_true, Bool.false_eq_true, ite_false, Kind.Int32, Kind.Int64]
-    have hrt : read_i64 (encodeI64LE v) = .ok v := by
-      simpa using read_i64_encode_roundtrip v #[]
+    have hrt : read_i64 (encodeI64LE v) = .ok v := by simpa using read_i64_encode_roundtrip v #[]
     simp [hrt]
 
 /-- Universal UB-free exact equivalence and encode/decode round-trip for `bson_text`:
-    because `bson_elem` enforces `raw_n ≥ 1` on String fields (`e.value.size ≥ 5`),
-    `bson_text` NEVER panics on `e.value[4 : len(e.value) - 1]` for any non-overflowing
-    document and matches `bsonTextSpec` identically; encoding `mkStringField name s`
-    round-trips to `s`. -/
+    because `bson_elem` enforces `raw_n ≥ 1` and trailing `0x00` NUL on String fields,
+    `bson_text` NEVER panics on `e.value[4 : len(e.value) - 1]` and never truncates
+    non-NUL strings; encoding `mkStringField name s` round-trips to `s`. -/
 theorem bson_text_exact_and_roundtrip :
     (∀ (doc : OdinSlice U8) (name : OdinString) (fuel : Nat),
-      (doc.size : Int) ≤ bsonMaxSafeDocSize →
+      (doc.size : Int) ≤ i64MaxInt →
       doc.size + 1 ≤ fuel →
       bson_text fuel doc name = .ok (bsonTextSpec doc name)) ∧
     (∀ (name s : OdinString) (fuel : Nat),
       noNulBytes name →
       (s.size + 1 : Int) ≤ 2147483647 →
-      ((encodeBsonDoc [mkStringField name s]).size : Int) ≤ bsonMaxSafeDocSize →
+      ((encodeBsonDoc [mkStringField name s]).size : Int) ≤ bsonMaxDocSize →
       (encodeBsonDoc [mkStringField name s]).size + 1 ≤ fuel →
       bson_text fuel (encodeBsonDoc [mkStringField name s]) name = .ok (s, true)) := by
   refine ⟨?_, ?_⟩
@@ -2039,20 +2502,17 @@ theorem bson_text_exact_and_roundtrip :
     by_cases hbad : ((!(bsonFindSpec doc name).2) || ((bsonFindSpec doc name).1.kind != Kind.String)) = true
     · simp only [hbad, ite_true, result_pure_eq]
     · simp only [hbad, Bool.false_eq_true, ite_false]
-      have hok : (bsonFindSpec doc name).2 = true := by
-        cases h : (bsonFindSpec doc name).2 <;> simp_all
+      have hok : (bsonFindSpec doc name).2 = true := by cases h : (bsonFindSpec doc name).2 <;> simp_all
       have hkind : (bsonFindSpec doc name).1.kind = Kind.String := by
         have hne : ((bsonFindSpec doc name).1.kind != Kind.String) = false := by
           cases h : ((bsonFindSpec doc name).1.kind != Kind.String) <;> simp_all
         simpa [bne_eq_false_iff_eq] using hne
-      have hsizes := bsonFindSpecAux_ok_sizes doc name 4 doc.size (bsonFindSpec doc name).1 hsz
+      have hsizes := bsonFindSpec_ok_sizes doc name (bsonFindSpec doc name).1 hsz
         (by cases h : bsonFindSpec doc name with
-            | mk e b => rw [h] at hok; dsimp only at hok; subst hok; exact h)
+            | mk e b => rw [h] at hok; dsimp only at hok; subst hok; rfl)
       let ev := (bsonFindSpec doc name).1.value
       have h5 : 5 ≤ ev.size := hsizes.2.1 (by rw [hkind]; decide)
-      have hvalMax : (ev.size : Int) ≤ i64MaxInt := by
-        have hle : (ev.size : Int) ≤ (doc.size : Int) := hsizes.2.2
-        unfold bsonMaxSafeDocSize at hsz; omega
+      have hvalMax : (ev.size : Int) ≤ i64MaxInt := by have hle : (ev.size : Int) ≤ (doc.size : Int) := hsizes.2.2; omega
       have hlen : sliceLen ev = .ok (Int64.ofInt ev.size) := sliceLen_ok ev hvalMax
       have hsz_toInt : (Int64.ofInt ev.size).toInt = (ev.size : Int) :=
         i64_toInt_ofInt ev.size (by unfold i64MinInt; omega) hvalMax
@@ -2066,8 +2526,7 @@ theorem bson_text_exact_and_roundtrip :
         have hs := sliceSub_ok ev (4 : I64) (Int64.ofInt ev.size - (1 : I64))
           (by rw [i64_toInt_4]; omega) (by rw [i64_toInt_4, hsub1]; omega) (by rw [hsub1]; omega)
         have hn1 : (4 : I64).toInt.toNat = 4 := by decide
-        have hn2 : (Int64.ofInt ev.size - (1 : I64)).toInt.toNat = ev.size - 1 := by
-          rw [hsub1]; omega
+        have hn2 : (Int64.ofInt ev.size - (1 : I64)).toInt.toNat = ev.size - 1 := by rw [hsub1]; omega
         rwa [hn1, hn2] at hs
       simp only [ev] at hlen hsub
       simp only [hlen, result_bind_ok, hsub, result_pure_eq]
@@ -2083,8 +2542,7 @@ theorem bson_text_exact_and_roundtrip :
     simp only [expectedFindField, lookupBsonField, mkStringField, beq_self_eq_true, ite_true, result_bind_ok,
       Bool.not_true, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ite_false]
     let pay := encodeI32LE (Int32.ofInt (s.size + 1)) ++ s ++ #[(0 : U8)]
-    have hpsz : pay.size = 4 + s.size + 1 := by
-      simp [pay, encodeI32LE_size]; omega
+    have hpsz : pay.size = 4 + s.size + 1 := by simp [pay, encodeI32LE_size]; omega
     have hpMax : (pay.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
     have hlen : sliceLen pay = .ok (Int64.ofInt pay.size) := sliceLen_ok pay hpMax
     have hsz_toInt : (Int64.ofInt pay.size).toInt = (pay.size : Int) :=
@@ -2099,8 +2557,7 @@ theorem bson_text_exact_and_roundtrip :
       have hs := sliceSub_ok pay (4 : I64) (Int64.ofInt pay.size - (1 : I64))
         (by rw [i64_toInt_4]; omega) (by rw [i64_toInt_4, hsub1]; omega) (by rw [hsub1]; omega)
       have hn1 : (4 : I64).toInt.toNat = 4 := by decide
-      have hn2 : (Int64.ofInt pay.size - (1 : I64)).toInt.toNat = pay.size - 1 := by
-        rw [hsub1]; omega
+      have hn2 : (Int64.ofInt pay.size - (1 : I64)).toInt.toNat = pay.size - 1 := by rw [hsub1]; omega
       rwa [hn1, hn2] at hs
     have hext : pay.extract 4 (pay.size - 1) = s := by
       apply Array.ext
@@ -2113,10 +2570,9 @@ theorem bson_text_exact_and_roundtrip :
     simp only [pay] at hlen hsub hext
     simp only [hlen, result_bind_ok, hsub, hext, result_pure_eq]
 
-/-- Under-length & negative-length payload rejection (`bson.odin:53-62`):
+/-- Under-length & negative-length payload rejection (`bson.odin`):
     `bson_elem`, `bson_find`, and `bson_text` cleanly reject String/JS/Symbol lengths `< 1`,
-    Binary lengths `< 0`, and Document/Array lengths `< 5` (blocking `bson_text` inverted-slice
-    OOB panics and sub-header phantom-element smuggling). Proved across all 5 crafted witnesses. -/
+    Binary lengths `< 0`, and Document/Array lengths `< 5`. -/
 theorem bson_elem_rejects_underlength_payloads :
     bson_elem 16 docStringLenZero (4 : I64) = .ok ({}, (0 : I64), false) ∧
     bson_text 16 docStringLenZero #[(0x61 : U8)] = .ok (#[], false) ∧
@@ -2127,85 +2583,107 @@ theorem bson_elem_rejects_underlength_payloads :
     bson_elem 16 docBinaryLenNeg5 (4 : I64) = .ok ({}, (0 : I64), false) ∧
     bson_elem 16 docEmbeddedZeroLen (4 : I64) = .ok ({}, (0 : I64), false) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [bson_elem_exact _ _ 16 (by decide) (by decide) (by decide)]; decide
+  · rw [bson_elem_exact _ _ 16 (by decide) (by decide)]; decide
   · rw [bson_text_exact_and_roundtrip.1 _ _ 16 (by decide) (by decide)]; decide
-  · rw [bson_elem_exact _ _ 16 (by decide) (by decide) (by decide)]; decide
+  · rw [bson_elem_exact _ _ 16 (by decide) (by decide)]; decide
   · rw [bson_text_exact_and_roundtrip.1 _ _ 16 (by decide) (by decide)]; decide
-  · rw [bson_elem_exact _ _ 16 (by decide) (by decide) (by decide)]; decide
+  · rw [bson_elem_exact _ _ 16 (by decide) (by decide)]; decide
   · rw [bson_find_exact _ _ 16 (by decide) (by decide)]; decide
-  · rw [bson_elem_exact _ _ 16 (by decide) (by decide) (by decide)]; decide
-  · rw [bson_elem_exact _ _ 16 (by decide) (by decide) (by decide)]; decide
+  · rw [bson_elem_exact _ _ 16 (by decide) (by decide)]; decide
+  · rw [bson_elem_exact _ _ 16 (by decide) (by decide)]; decide
 
-/-! ### Group E: Machine-Checked Active Real Bugs in Unmodified `bson.odin` -/
+/-! ### Group E: Machine-Checked Fix-Correctness Theorems for Patched `bson.odin` -/
 
-/-- **REAL BUG 1 (Universal Signed Overflow OOB Panic, `bson.odin:40`)**:
-    `if pos < 0 || pos + 2 > len(doc)` overflows signed 64-bit `pos + 2` whenever
-    `pos ∈ {max(i64) - 1, max(i64)}`: `pos + 2` wraps to negative (`≤ len(doc)`),
-    bypassing the bounds guard on EVERY slice `doc` (even empty `#[]`), and `doc[pos]`
-    crashes with `.ub "slice index out of bounds"`. -/
-theorem bug_bson_elem_pos_signed_overflow_ub (doc : OdinSlice U8) (fuel : Nat)
+/-- **FIX 1 (Signed Overflow OOB Eliminated in `bson_elem`)**:
+    `pos > len(doc) - 2` never overflows signed 64-bit arithmetic: for EVERY slice `doc`
+    (`doc.size ≤ i64MaxInt`) and EVERY `fuel`, `pos = i64Max` and `pos = i64Max - 1` cleanly
+    return `.ok ({}, 0, false)` with zero UB! -/
+theorem bson_elem_pos_signed_overflow_fixed (doc : OdinSlice U8) (fuel : Nat)
     (hsz : (doc.size : Int) ≤ i64MaxInt) :
-    bson_elem fuel doc (Int64.ofInt i64MaxInt) = .ub "slice index out of bounds" ∧
-    ((doc.size : Int) ≤ i64MaxInt - 1 →
-      bson_elem fuel doc (Int64.ofInt (i64MaxInt - 1)) = .ub "slice index out of bounds") := by
+    bson_elem fuel doc (Int64.ofInt i64MaxInt) = .ok ({}, (0 : I64), false) ∧
+    bson_elem fuel doc (Int64.ofInt (i64MaxInt - 1)) = .ok ({}, (0 : I64), false) := by
   have hlen : sliceLen doc = .ok (Int64.ofInt doc.size) := sliceLen_ok doc hsz
   have hsz_toInt : (Int64.ofInt doc.size).toInt = (doc.size : Int) :=
     i64_toInt_ofInt doc.size (by unfold i64MinInt; omega) hsz
+  have hsub2_toInt : (Int64.ofInt doc.size - (2 : I64)).toInt = (doc.size : Int) - 2 := by
+    rw [i64_sub_toInt, hsz_toInt, i64_toInt_2]
+    · rw [hsz_toInt, i64_toInt_2]; unfold i64MinInt; omega
+    · rw [hsz_toInt, i64_toInt_2]; omega
   constructor
   · unfold bson_elem
     have hnotneg : ¬ (Int64.ofInt i64MaxInt < (0 : I64)) := by decide
-    have hwrap : (Int64.ofInt i64MaxInt + (2 : I64)).toInt = -9223372036854775807 := by decide
-    have hngt : ¬ (Int64.ofInt i64MaxInt + (2 : I64) > Int64.ofInt doc.size) := by
-      change ¬ (Int64.ofInt doc.size < Int64.ofInt i64MaxInt + (2 : I64))
-      rw [i64_lt_iff, hsz_toInt, hwrap]; omega
-    have hget_ub : sliceGet doc (Int64.ofInt i64MaxInt) = .ub "slice index out of bounds" := by
-      unfold sliceGet
-      have h0 : ¬ ((Int64.ofInt i64MaxInt).toInt < 0) := by decide
-      have htoNat : (Int64.ofInt i64MaxInt).toInt.toNat = 9223372036854775807 := by decide
-      have hnlt : ¬ (9223372036854775807 < doc.size) := by unfold i64MaxInt at hsz; omega
-      simp only [h0, dite_false, htoNat, hnlt]
-    simp only [hnotneg, ite_false, hlen, result_bind_ok, hngt, decide_false, Bool.false_eq_true,
-      result_pure_eq, hget_ub, result_bind_ub]
-  · intro hsz1
-    unfold bson_elem
+    have hmax_toInt : (Int64.ofInt i64MaxInt).toInt = i64MaxInt := by decide
+    have hgt : Int64.ofInt i64MaxInt > Int64.ofInt doc.size - (2 : I64) := by
+      change Int64.ofInt doc.size - (2 : I64) < Int64.ofInt i64MaxInt
+      rw [i64_lt_iff, hsub2_toInt, hmax_toInt]; omega
+    simp only [hnotneg, ite_false, hlen, result_bind_ok, hgt, decide_true, ite_true, result_pure_eq]
+  · unfold bson_elem
     have hnotneg : ¬ (Int64.ofInt (i64MaxInt - 1) < (0 : I64)) := by decide
-    have hwrap : (Int64.ofInt (i64MaxInt - 1) + (2 : I64)).toInt = -9223372036854775808 := by decide
-    have hngt : ¬ (Int64.ofInt (i64MaxInt - 1) + (2 : I64) > Int64.ofInt doc.size) := by
-      change ¬ (Int64.ofInt doc.size < Int64.ofInt (i64MaxInt - 1) + (2 : I64))
-      rw [i64_lt_iff, hsz_toInt, hwrap]; omega
-    have hget_ub : sliceGet doc (Int64.ofInt (i64MaxInt - 1)) = .ub "slice index out of bounds" := by
-      unfold sliceGet
-      have h0 : ¬ ((Int64.ofInt (i64MaxInt - 1)).toInt < 0) := by decide
-      have htoNat : (Int64.ofInt (i64MaxInt - 1)).toInt.toNat = 9223372036854775806 := by decide
-      have hnlt : ¬ (9223372036854775806 < doc.size) := by unfold i64MaxInt at hsz1; omega
-      simp only [h0, dite_false, htoNat, hnlt]
-    simp only [hnotneg, ite_false, hlen, result_bind_ok, hngt, decide_false, Bool.false_eq_true,
-      result_pure_eq, hget_ub, result_bind_ub]
+    have hm1_toInt : (Int64.ofInt (i64MaxInt - 1)).toInt = i64MaxInt - 1 := by decide
+    have hgt : Int64.ofInt (i64MaxInt - 1) > Int64.ofInt doc.size - (2 : I64) := by
+      change Int64.ofInt doc.size - (2 : I64) < Int64.ofInt (i64MaxInt - 1)
+      rw [i64_lt_iff, hsub2_toInt, hm1_toInt]; omega
+    simp only [hnotneg, ite_false, hlen, result_bind_ok, hgt, decide_true, ite_true, result_pure_eq]
 
-/-- **REAL BUG 2 (Missing String NUL-Terminator Check & Silent Truncation, `bson.odin:53-55, 99`)**:
-    BSON strings require the last byte to be `0x00`, but neither `bson_elem` nor `bson_text`
-    validates it: `docStringMissingNul` (`"s"`, `L = 2`, bytes `'a', 'b'`) silently returns `"a"`. -/
-theorem bug_bson_text_missing_nul_silent_truncation :
-    bson_text 16 docStringMissingNul #[(0x73 : U8)] = .ok (#[(0x61 : U8)], true) := by
-  rw [bson_text_exact_and_roundtrip.1 _ _ 16 (by decide) (by decide)]; decide
+/-- **FIX 2 (String Trailing-NUL Enforcement in `bson_elem` & `bson_text`)**:
+    `docStringMissingNul` (`"s"`, `L = 2`, bytes `'a', 'b'`) is now cleanly rejected by both
+    `bson_elem` and `bson_text` (no silent truncation!). -/
+theorem bson_text_missing_nul_rejected :
+    bson_elem 16 docStringMissingNul (4 : I64) = .ok ({}, (0 : I64), false) ∧
+    bson_text 16 docStringMissingNul #[(0x73 : U8)] = .ok (#[], false) := by
+  refine ⟨?_, ?_⟩
+  · rw [bson_elem_exact _ _ 16 (by decide) (by decide)]; decide
+  · rw [bson_text_exact_and_roundtrip.1 _ _ 16 (by decide) (by decide)]; decide
 
-/-- **REAL BUG 3 (`bson_find` Ignores Document Length Header & Trailing `0x00` EOO, `bson.odin:76`)**:
-    `docBogusHeaderAndEoo` has bogus length header `0xdeadbeef` and final byte `0xff`
-    (no BSON EOO `0x00`), yet `bson_int` silently returns `(7, true)`. -/
-theorem bug_bson_find_ignores_doc_header_and_eoo :
-    bson_int 16 docBogusHeaderAndEoo #[(0x78 : U8)] = .ok ((7 : I64), true) := by
-  rw [bson_int_exact_and_roundtrip.1 _ _ 16 (by decide) (by decide)]; decide
-
-/-- **REAL BUG 4 (`bson_elem`/`bson_find` Aborts on Spec-Valid `Regex` `0x0b`, `bson.odin:48-68`)**:
-    `docRegexBeforeInt32` is a spec-valid 18-byte BSON document with `Kind.Regex` `"r"`
-    followed by `Kind.Int32` `"x" = 42`, yet `bson_elem`, `bson_find`, and `bson_int` all
-    abort on `"r"` and report `"x"` absent. -/
-theorem bug_bson_find_aborts_on_valid_regex_elem :
-    bson_elem 20 docRegexBeforeInt32 (4 : I64) = .ok ({}, (0 : I64), false) ∧
-    bson_find 20 docRegexBeforeInt32 #[(0x78 : U8)] = .ok ({}, false) ∧
-    bson_int 20 docRegexBeforeInt32 #[(0x78 : U8)] = .ok ((0 : I64), false) := by
+/-- **FIX 3 (Document Length Header & EOO Validation in `bson_find`)**:
+    `docBogusHeaderAndEoo` (bogus header `0xdeadbeef`, final byte `0xff`) is now cleanly rejected,
+    and universally every successful `bson_find` guarantees `5 ≤ doc.size`, `5 ≤ docLen ≤ doc.size`,
+    and `doc[docLen - 1] = 0x00`. -/
+theorem bson_find_validates_doc_header_and_eoo :
+    bson_find 16 docBogusHeaderAndEoo #[(0x78 : U8)] = .ok ({}, false) ∧
+    bson_int 16 docBogusHeaderAndEoo #[(0x78 : U8)] = .ok ((0 : I64), false) ∧
+    (∀ (doc : OdinSlice U8) (name : OdinString) (fuel : Nat) (e : Elem),
+      (doc.size : Int) ≤ i64MaxInt →
+      doc.size + 1 ≤ fuel →
+      bson_find fuel doc name = .ok (e, true) →
+      ∃ h5 : 5 ≤ doc.size,
+        let d := (decodeI32LESlice doc (Nat.le_of_succ_le h5)).toInt
+        5 ≤ d ∧ d ≤ (doc.size : Int) ∧ doc[d.toNat - 1]? = some (0 : U8)) := by
   refine ⟨?_, ?_, ?_⟩
-  · rw [bson_elem_exact _ _ 20 (by decide) (by decide) (by decide)]; decide
+  · rw [bson_find_exact _ _ 16 (by decide) (by decide)]; decide
+  · rw [bson_int_exact_and_roundtrip.1 _ _ 16 (by decide) (by decide)]; decide
+  · intro doc name fuel e hsz hfuel hok
+    rw [bson_find_exact doc name fuel hsz hfuel, result_ok_inj] at hok
+    unfold bsonFindSpec at hok
+    split at hok
+    · rename_i h5
+      refine ⟨h5, ?_⟩
+      dsimp only at hok
+      split at hok
+      · simp at hok
+      · rename_i hdl_ok
+        split at hok
+        · simp at hok
+        · rename_i heoo_ok
+          have h1 : 5 ≤ (decodeI32LESlice doc (by omega)).toInt ∧
+              (decodeI32LESlice doc (by omega)).toInt ≤ (doc.size : Int) := by
+            simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hdl_ok; omega
+          have h2 : doc[(decodeI32LESlice doc (by omega)).toInt.toNat - 1]? = some (0 : U8) := by
+            simp only [bne_iff_ne, ne_eq, Classical.not_not] at heoo_ok; exact heoo_ok
+          exact ⟨h1.1, h1.2, h2⟩
+    · simp at hok
+
+/-- **FIX 4 (Spec-Valid `Kind.Regex` `0x0b` Supported in `bson_elem` & `bson_find`)**:
+    `docRegexBeforeInt32` (19 bytes: `Regex` `"r"` = `"a\0i\0"` followed by `Int32` `"x" = 42`)
+    parses `"r"` cleanly (`next = 11`) and `bson_find`/`bson_int` decode `"x" = 42`. -/
+theorem bson_find_supports_regex_elem :
+    bson_elem 20 docRegexBeforeInt32 (4 : I64) =
+      .ok ({ kind := Kind.Regex, name := #[(0x72 : U8)], value := #[(0x61 : U8), 0, (0x69 : U8), 0] }, (11 : I64), true) ∧
+    bson_find 20 docRegexBeforeInt32 #[(0x78 : U8)] =
+      .ok ({ kind := Kind.Int32, name := #[(0x78 : U8)], value := #[(0x2a : U8), 0, 0, 0] }, true) ∧
+    bson_int 20 docRegexBeforeInt32 #[(0x78 : U8)] = .ok ((42 : I64), true) := by
+  refine ⟨?_, ?_, ?_⟩
+  · rw [bson_elem_exact _ _ 20 (by decide) (by decide)]; decide
   · rw [bson_find_exact _ _ 20 (by decide) (by decide)]; decide
   · rw [bson_int_exact_and_roundtrip.1 _ _ 20 (by decide) (by decide)]; decide
 

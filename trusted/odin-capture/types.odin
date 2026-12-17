@@ -162,11 +162,21 @@ Enum_Table_Info :: struct {
 	comp_lit:   ^ast.Comp_Lit,
 }
 
+Ro_String_Global_Info :: struct {
+	pkg:       string,
+	odin_name: string,
+	lean_name: string,
+	type:      Odin_Type, // .STRING or .SLICE of .STRING
+	lean_val:  string,
+	init_expr: ^ast.Expr,
+}
+
 Proc_Param :: struct {
 	name:         string,
 	type:         Odin_Type,
 	default_nil:  bool,
 	default_expr: ^ast.Expr,
+	is_variadic:  bool,
 }
 
 Proc_Info :: struct {
@@ -204,6 +214,8 @@ Proc_Info :: struct {
 	ir_lean:               string,
 	inline_spec_defs:      [dynamic]string,
 	local_procs:           map[string]^ast.Proc_Lit,
+	local_pure_procs:      map[string]^Proc_Info,
+	emitted_mut_locals:    map[string]bool,
 	inlining_procs:        map[string]bool,
 	local_inline_ret_expr: string,
 	cur_loop_post:         ^ast.Stmt,
@@ -229,8 +241,9 @@ Sym_Key :: struct {
 }
 
 Local_Info :: struct {
-	type:   Odin_Type,
-	is_mut: bool,
+	type:      Odin_Type,
+	is_mut:    bool,
+	lean_name: string,
 }
 
 Capture_Ctx :: struct {
@@ -245,22 +258,25 @@ Capture_Ctx :: struct {
 	type_defs:             map[Sym_Key]^ast.Expr,
 	ro_arrays:             map[Sym_Key]^Ro_Array_Info,
 	ro_structs:            map[Sym_Key]^Ro_Struct_Info,
-	enum_tables:           map[Sym_Key]^Enum_Table_Info,
-	aliases:               map[Sym_Key]Alias_Info,
-	procs:                 map[Sym_Key]^Proc_Info,
-	ordered_enums:         [dynamic]^Enum_Info,
-	ordered_structs:       [dynamic]^Struct_Info,
-	ordered_consts:        [dynamic]^Const_Info,
-	ordered_ro_arrays:     [dynamic]^Ro_Array_Info,
-	ordered_enum_tables:   [dynamic]^Enum_Table_Info,
-	ordered_procs:         [dynamic]^Proc_Info,
-	visited_enums:         map[Sym_Key]bool,
-	visiting_structs:      map[Sym_Key]bool,
-	visited_structs:       map[Sym_Key]bool,
-	visited_consts:        map[Sym_Key]bool,
-	visited_ro_arrays:     map[Sym_Key]bool,
-	visited_ro_structs:    map[Sym_Key]bool,
-	visited_enum_tables:   map[Sym_Key]bool,
+	enum_tables:               map[Sym_Key]^Enum_Table_Info,
+	ro_string_globals:         map[Sym_Key]^Ro_String_Global_Info,
+	aliases:                   map[Sym_Key]Alias_Info,
+	procs:                     map[Sym_Key]^Proc_Info,
+	ordered_enums:             [dynamic]^Enum_Info,
+	ordered_structs:           [dynamic]^Struct_Info,
+	ordered_consts:            [dynamic]^Const_Info,
+	ordered_ro_arrays:         [dynamic]^Ro_Array_Info,
+	ordered_enum_tables:       [dynamic]^Enum_Table_Info,
+	ordered_ro_string_globals: [dynamic]^Ro_String_Global_Info,
+	ordered_procs:             [dynamic]^Proc_Info,
+	visited_enums:             map[Sym_Key]bool,
+	visiting_structs:          map[Sym_Key]bool,
+	visited_structs:           map[Sym_Key]bool,
+	visited_consts:            map[Sym_Key]bool,
+	visited_ro_arrays:         map[Sym_Key]bool,
+	visited_ro_structs:        map[Sym_Key]bool,
+	visited_enum_tables:       map[Sym_Key]bool,
+	visited_ro_string_globals: map[Sym_Key]bool,
 	visiting_procs:        map[Sym_Key]bool,
 	visited_procs:         map[Sym_Key]bool,
 	no_bounds_check_sites: [dynamic]string,

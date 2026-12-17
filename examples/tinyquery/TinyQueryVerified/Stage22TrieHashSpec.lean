@@ -54,8 +54,9 @@ def ykHash1Inv (h : U64) : I64 :=
 def ykHashnList (ks : List I64) : U64 :=
   ks.foldl (fun h k => ykHash1Spec (u64ToI64 (h ^^^ i64ToU64 k))) ykSeed
 
-/-- Exact power-of-two capacity specification for safe `n ≤ 2^61`:
-    smallest `2^k ≥ 8` with `2^k ≥ 2 * n`. -/
+/-- Exact total power-of-two capacity specification for ALL signed `i64` inputs:
+    returns `8` for `n ≤ 4`, saturates to `2^62` for `n ≥ 2^61`, and otherwise
+    returns the smallest power of two `2^k ≥ max(8, 2 * n)`. -/
 def pow2CapNatAux : Nat → Nat → Nat → Nat
   | 0, cap, _ => cap
   | fuel + 1, cap, target =>
@@ -63,6 +64,7 @@ def pow2CapNatAux : Nat → Nat → Nat → Nat
 
 def pow2CapSpec (n : Int) : Nat :=
   if n ≤ 4 then 8
+  else if (2 ^ 61 : Int) ≤ n then 2 ^ 62
   else pow2CapNatAux 60 8 (2 * n.toNat)
 
 /-- Predicate that `m` is an exact power of two `2^k` with `k ≥ 3`. -/

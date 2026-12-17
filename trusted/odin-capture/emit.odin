@@ -233,6 +233,10 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		}
 	}
 
+	for rsg in ctx.ordered_ro_string_globals {
+		fmt.sbprintf(&sb, "def %s : %s := %s\n\n", rsg.lean_name, lean_type_name(rsg.type), rsg.lean_val)
+	}
+
 	for pinfo in ctx.ordered_procs {
 		fmt.sbprintf(&sb, "def %s", pinfo.lean_name)
 		if pinfo.needs_fuel {

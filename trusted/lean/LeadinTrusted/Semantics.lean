@@ -1048,4 +1048,76 @@ def u128ToI128 (x : U128) : I128 := ⟨x.toBitVec⟩
 def u32ToU128 (x : UInt32) : U128 := U128.ofNat x.toNat
 def u8ToU128 (x : UInt8) : U128 := U128.ofNat x.toNat
 
+-- Stage 23: pure `strings.trim_right_space`, `strings.replace_all`, `strings.trim_left`,
+-- and `slice.binary_search` over `[]string`.
+
+def odinStringTrimRightSpace (s : OdinString) : OdinString :=
+  let hi := odinTrimRightSpaceAux s 0 s.size s.size
+  s.extract 0 hi
+
+def odinStringReplaceAllLoop (s old new_ : Array UInt8) (i : Nat) (acc : Array UInt8) (changed : Bool) :
+    Nat → Array UInt8 × Bool
+  | 0 => (acc, changed)
+  | rem + 1 =>
+    if h : i < s.size then
+      if i + old.size ≤ s.size && odinStringMatchAt s old i old.size then
+        odinStringReplaceAllLoop s old new_ (i + old.size) (acc ++ new_) true rem
+      else
+        odinStringReplaceAllLoop s old new_ (i + 1) (acc.push (s[i]'h)) changed rem
+    else
+      (acc, changed)
+
+def odinStringReplaceAll (s old new_ : OdinString) : Result (OdinString × Bool) :=
+  if old.size == 0 then
+    .ub "strings.replace_all: empty old substring unsupported"
+  else if (s.size : Int) > i64MaxInt || (old.size : Int) > i64MaxInt || (new_.size : Int) > i64MaxInt then
+    .ub "strings.replace_all: string length overflows i64"
+  else if old == new_ then
+    .ok (s, false)
+  else
+    let (res, changed) := odinStringReplaceAllLoop s old new_ 0 #[] false s.size
+    if (res.size : Int) > i64MaxInt then
+      .ub "strings.replace_all: result length overflows i64"
+    else
+      .ok (res, changed)
+
+def odinStringTrimLeftAux (s cutset : Array UInt8) (i : Nat) : Nat → Array UInt8
+  | 0 => s.extract i s.size
+  | rem + 1 =>
+    if h : i < s.size then
+      if cutset.contains s[i] then odinStringTrimLeftAux s cutset (i + 1) rem
+      else s.extract i s.size
+    else #[]
+
+def odinStringTrimLeft (s cutset : OdinString) : Result OdinString :=
+  if cutset.any (fun b => b >= (128 : UInt8)) then
+    .ub "strings.trim_left: non-ASCII cutset unsupported"
+  else
+    .ok (odinStringTrimLeftAux s cutset 0 s.size)
+
+def odinBinarySearchStringLoop (arr : Array OdinString) (key : OdinString)
+    (left right : Nat) : Nat → Int64 × Bool
+  | 0 =>
+    let found := if h : left < arr.size then odinStringCompare arr[left] key == (0 : Int64) else false
+    (Int64.ofNat left, found)
+  | fuel + 1 =>
+    if left < right then
+      let mid := (left + right) / 2
+      if h : mid < arr.size then
+        if odinStringCompare arr[mid] key < (0 : Int64) then
+          odinBinarySearchStringLoop arr key (mid + 1) right fuel
+        else
+          odinBinarySearchStringLoop arr key left mid fuel
+      else
+        (Int64.ofNat left, false)
+    else
+      let found := if h : left < arr.size then odinStringCompare arr[left] key == (0 : Int64) else false
+      (Int64.ofNat left, found)
+
+def odinSliceBinarySearchString (arr : OdinSlice OdinString) (key : OdinString) : Result (I64 × OdinBool) :=
+  if (arr.size : Int) > i64MaxInt then
+    .ub "slice.binary_search: slice length overflows i64"
+  else
+    .ok (odinBinarySearchStringLoop arr key 0 arr.size arr.size)
+
 end LeadinTrusted

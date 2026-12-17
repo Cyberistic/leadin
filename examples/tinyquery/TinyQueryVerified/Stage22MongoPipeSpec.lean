@@ -16,7 +16,15 @@ def sAS         : OdinString := #[32, 65, 83, 32]
 def sLParen     : OdinString := #[40]
 def sRParen     : OdinString := #[41]
 def sStar       : OdinString := #[42]
-def sDistinctSp : OdinString := #[68, 73, 83, 84, 73, 78, 67, 84, 32]
+def sDistinct   : OdinString := #[68, 73, 83, 84, 73, 78, 67, 84]
+
+/-- Whitespace separator accepted after `DISTINCT` (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
+def isDistinctSep (b : U8) : Bool :=
+  b == (32 : U8) || b == (9 : U8) || b == (10 : U8) || b == (13 : U8)
+
+/-- True when `s` starts or ends with `'.'` (`46 : U8`). -/
+def hasEdgeDot (s : OdinString) : Bool :=
+  s[0]? == some (46 : U8) || s[s.size - 1]? == some (46 : U8)
 
 /-- ASCII-only byte-string predicate (`< 128`). -/
 def isAsciiStr (s : OdinString) : Prop :=
@@ -58,19 +66,28 @@ def qualifierSpec (name : OdinString) : OdinString :=
   | some i => name.extract 0 i
   | none => #[]
 
-/-- Pure specification of `mongo_pipeline.odin:correlation_sides`. -/
+/-- Pure ASCII case-insensitive equality. -/
+def asciiEqualFold (u v : OdinString) : Bool :=
+  u.size == v.size && odinAsciiEqualFoldAux u v 0 u.size
+
+/-- Pure specification of `mongo_pipeline.odin:correlation_sides` on ASCII inputs. -/
 def correlationSidesSpec (lc rc sub_alias : OdinString) : OdinString × OdinString × Bool :=
-  let ql := qualifierSpec lc
-  let qr := qualifierSpec rc
-  let ls := ql == sub_alias
-  let rs := qr == sub_alias
-  if ls && !rs then (lc, rc, true)
-  else if rs && !ls then (rc, lc, true)
-  else if !ls && !rs then
-    if ql == #[] && qr != #[] then (lc, rc, true)
-    else if qr == #[] && ql != #[] then (rc, lc, true)
+  if sub_alias == #[] || lc == #[] || rc == #[] then
+    (#[], #[], false)
+  else if hasEdgeDot lc || hasEdgeDot rc then
+    (#[], #[], false)
+  else
+    let ql := qualifierSpec lc
+    let qr := qualifierSpec rc
+    let ls := asciiEqualFold ql sub_alias
+    let rs := asciiEqualFold qr sub_alias
+    if ls && !rs then (lc, rc, true)
+    else if rs && !ls then (rc, lc, true)
+    else if !ls && !rs then
+      if ql == #[] && qr != #[] then (lc, rc, true)
+      else if qr == #[] && ql != #[] then (rc, lc, true)
+      else (#[], #[], false)
     else (#[], #[], false)
-  else (#[], #[], false)
 
 /-- Pure specification of `parse_subquery.odin:col_key`. -/
 def colKeySpec (name : OdinString) : OdinString :=
@@ -91,10 +108,6 @@ def splitAliasSpec (name : OdinString) : OdinString × OdinString :=
   | some idx => (name.extract 0 idx, name.extract (idx + 4) name.size)
   | none => (name, #[])
 
-/-- Pure ASCII case-insensitive equality. -/
-def asciiEqualFold (u v : OdinString) : Bool :=
-  u.size == v.size && odinAsciiEqualFoldAux u v 0 u.size
-
 /-- Pure ASCII uppercase conversion (kernel-reducible). -/
 def asciiToUpperStr (s : OdinString) : OdinString :=
   (s.toList.map odinAsciiToUpper).toArray
@@ -105,13 +118,32 @@ def isAggregateNameSpec (name : OdinString) : Bool :=
   asciiEqualFold name sMIN || asciiEqualFold name sMAX ||
   asciiEqualFold name sAVG
 
+/-- Pure specification of the `DISTINCT` prefix check inside `parse_agg`. -/
+def parseDistinctSpec (inner0 : OdinString) : Option (OdinString × Bool) :=
+  if hge8 : 8 ≤ inner0.size then
+    if asciiEqualFold (inner0.extract 0 8) sDistinct then
+      if heq8 : inner0.size = 8 then
+        none
+      else
+        let sep := inner0[8]'(by omega)
+        if isDistinctSep sep then
+          some (odinStringTrimSpace (inner0.extract 9 inner0.size), true)
+        else
+          some (inner0, false)
+    else
+      some (inner0, false)
+  else
+    some (inner0, false)
+
 /-- Pure specification of `parse_agg`. -/
 def parseAggSpec (spec : OdinString) : Agg × Bool :=
-  let (expr, alias) := splitAliasSpec spec
+  let (expr0, alias0) := splitAliasSpec spec
+  let expr := odinStringTrimSpace expr0
+  let alias := odinStringTrimSpace alias0
   match firstSubIndex expr sLParen with
   | none => ({}, false)
   | some lp =>
-    if lp == 0 || !hasSuffixSpec expr sRParen then
+    if lp == 0 || !hasSuffixSpec expr sRParen || firstSubIndex expr sRParen != some (expr.size - 1) then
       ({}, false)
     else
       let fn := asciiToUpperStr (odinStringTrimSpace (expr.extract 0 lp))
@@ -119,14 +151,18 @@ def parseAggSpec (spec : OdinString) : Agg × Bool :=
         ({}, false)
       else
         let inner0 := odinStringTrimSpace (expr.extract (lp + 1) (expr.size - 1))
-        let isDistinct := inner0.size ≥ 9 && asciiEqualFold (inner0.extract 0 9) sDistinctSp
-        let inner := if isDistinct then odinStringTrimSpace (inner0.extract 9 inner0.size) else inner0
-        ({ fn := fn
-           col := inner
-           expr := expr
-           name := if alias != #[] then alias else expr
-           star := inner == sStar
-           dedupe := isDistinct }, true)
+        match parseDistinctSpec inner0 with
+        | none => ({}, false)
+        | some (inner, isDistinct) =>
+          if inner == #[] then
+            ({}, false)
+          else
+            ({ fn := fn
+               col := inner
+               expr := expr
+               name := if alias != #[] then alias else expr
+               star := inner == sStar
+               dedupe := isDistinct }, true)
 
 /-- Pure specification of `mongo_pipeline.odin:projected_name`. -/
 def projectedNameSpec (c : OdinString) : OdinString :=

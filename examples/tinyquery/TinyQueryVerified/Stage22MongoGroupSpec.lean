@@ -16,7 +16,11 @@ def sAS         : OdinString := #[32, 65, 83, 32]
 def sLParen     : OdinString := #[40]
 def sRParen     : OdinString := #[41]
 def sStar       : OdinString := #[42]
-def sDistinctSp : OdinString := #[68, 73, 83, 84, 73, 78, 67, 84, 32]
+def sDistinct   : OdinString := #[68, 73, 83, 84, 73, 78, 67, 84]
+
+/-- Whitespace separator accepted after `DISTINCT` (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
+def isDistinctSep (b : U8) : Bool :=
+  b == (32 : U8) || b == (9 : U8) || b == (10 : U8) || b == (13 : U8)
 
 /-- ASCII-only byte-string predicate (`< 128`). -/
 def isAsciiStr (s : OdinString) : Prop :=
@@ -69,13 +73,32 @@ def isCallTextSpec (name : OdinString) : Bool :=
   | some i => i > 0
   | none => false
 
+/-- Pure specification of the `DISTINCT` prefix check inside `parse_agg`. -/
+def parseDistinctSpec (inner0 : OdinString) : Option (OdinString × Bool) :=
+  if hge8 : 8 ≤ inner0.size then
+    if asciiEqualFold (inner0.extract 0 8) sDistinct then
+      if heq8 : inner0.size = 8 then
+        none
+      else
+        let sep := inner0[8]'(by omega)
+        if isDistinctSep sep then
+          some (odinStringTrimSpace (inner0.extract 9 inner0.size), true)
+        else
+          some (inner0, false)
+    else
+      some (inner0, false)
+  else
+    some (inner0, false)
+
 /-- Pure specification of `mongo_group.odin:parse_agg` on ASCII inputs. -/
 def parseAggSpec (spec : OdinString) : Agg × Bool :=
-  let (expr, alias) := splitAliasSpec spec
+  let (expr0, alias0) := splitAliasSpec spec
+  let expr := odinStringTrimSpace expr0
+  let alias := odinStringTrimSpace alias0
   match firstSubIndex expr sLParen with
   | none => ({}, false)
   | some lp =>
-    if lp == 0 || !hasSuffixSpec expr sRParen then
+    if lp == 0 || !hasSuffixSpec expr sRParen || firstSubIndex expr sRParen != some (expr.size - 1) then
       ({}, false)
     else
       let fn := asciiToUpperStr (odinStringTrimSpace (expr.extract 0 lp))
@@ -83,14 +106,18 @@ def parseAggSpec (spec : OdinString) : Agg × Bool :=
         ({}, false)
       else
         let inner0 := odinStringTrimSpace (expr.extract (lp + 1) (expr.size - 1))
-        let isDistinct := inner0.size ≥ 9 && asciiEqualFold (inner0.extract 0 9) sDistinctSp
-        let inner := if isDistinct then odinStringTrimSpace (inner0.extract 9 inner0.size) else inner0
-        ({ fn := fn
-           col := inner
-           expr := expr
-           name := if alias != #[] then alias else expr
-           star := inner == sStar
-           dedupe := isDistinct }, true)
+        match parseDistinctSpec inner0 with
+        | none => ({}, false)
+        | some (inner, isDistinct) =>
+          if inner == #[] then
+            ({}, false)
+          else
+            ({ fn := fn
+               col := inner
+               expr := expr
+               name := if alias != #[] then alias else expr
+               star := inner == sStar
+               dedupe := isDistinct }, true)
 
 /-- Canonical uppercase aggregate name predicate. -/
 def isCanonicalAggFn (fn : OdinString) : Prop :=
@@ -116,18 +143,14 @@ def strReversedParens   : OdinString := #[67, 79, 85, 78, 84, 41, 120, 40]      
 def strCoalesce         : OdinString := #[67, 79, 65, 76, 69, 83, 67, 69, 40, 97, 44, 98, 41]                                   -- "COALESCE(a,b)"
 def strLowerAs          : OdinString := #[67, 79, 85, 78, 84, 40, 120, 41, 32, 97, 115, 32, 99]                                 -- "COUNT(x) as c"
 
--- Bug witnesses.
+-- Fix-verification witnesses (former Stage 22 bug witnesses).
 def strCompoundAgg      : OdinString := #[67, 79, 85, 78, 84, 40, 97, 41, 32, 43, 32, 83, 85, 77, 40, 98, 41]                   -- "COUNT(a) + SUM(b)"
-def strCompoundCol      : OdinString := #[97, 41, 32, 43, 32, 83, 85, 77, 40, 98]                                               -- "a) + SUM(b"
 def strSumPlusParen     : OdinString := #[83, 85, 77, 40, 97, 41, 32, 43, 32, 40, 98, 41]                                       -- "SUM(a) + (b)"
-def strSumPlusCol       : OdinString := #[97, 41, 32, 43, 32, 40, 98]                                                           -- "a) + (b"
 def strLeadSpaceCount   : OdinString := #[32, 67, 79, 85, 78, 84, 40, 42, 41]                                                   -- " COUNT(*)"
 def strTrailSpaceCount  : OdinString := #[67, 79, 85, 78, 84, 40, 42, 41, 32]                                                   -- "COUNT(*) "
 def strDoubleSpaceAs    : OdinString := #[67, 79, 85, 78, 84, 40, 42, 41, 32, 32, 65, 83, 32, 99]                               -- "COUNT(*)  AS c"
 def strDistinctTab      : OdinString := #[67, 79, 85, 78, 84, 40, 68, 73, 83, 84, 73, 78, 67, 84, 9, 120, 41]                   -- "COUNT(DISTINCT\tx)"
-def strDistinctTabCol   : OdinString := #[68, 73, 83, 84, 73, 78, 67, 84, 9, 120]                                               -- "DISTINCT\tx"
 def strEmptyArgCount    : OdinString := #[67, 79, 85, 78, 84, 40, 41]                                                           -- "COUNT()"
 def strDistinctEmpty    : OdinString := #[67, 79, 85, 78, 84, 40, 68, 73, 83, 84, 73, 78, 67, 84, 32, 41]                       -- "COUNT(DISTINCT )"
-def strDistinctWord     : OdinString := #[68, 73, 83, 84, 73, 78, 67, 84]                                                       -- "DISTINCT"
 
 end TinyQueryVerified.Stage22MongoGroupSpec
