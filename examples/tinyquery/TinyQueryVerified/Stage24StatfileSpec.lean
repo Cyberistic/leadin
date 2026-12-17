@@ -38,21 +38,36 @@ def sDotStats : OdinString := #[46, 115, 116, 97, 116, 115]
 def isLowerHexByte (b : U8) : Prop :=
   ((48 : U8) ≤ b ∧ b ≤ (57 : U8)) ∨ ((97 : U8) ≤ b ∧ b ≤ (102 : U8))
 
-/-- Pure reference specification for `statfile.sidecar_path`. -/
-def sidecarPathSpec (dir path : OdinString) : OdinString :=
-  dir ++ sSlash ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path) ++ sDotStats
-
-/-- Pure reference specification for `statfile.unique_columns`. -/
-def uniqueColumnsSpec (f : File) (rows : I64) : OdinSlice OdinString :=
-  if !f.exact then
+/-- Directory prefix emitted by `statfile.sidecar_path` before the 16-hex-digit hash:
+    empty for `dir == ""`, `"/"` for slash-only `dir`, and `trim_right(dir, "/") ++ "/"` otherwise. -/
+def sidecarDirPrefix (dir : OdinString) : OdinString :=
+  if dir == #[] then
     #[]
   else
-    ((f.columns.toList.filter (fun c => c.ndv == rows && c.nulls == (0 : I64))).map (·.name)).toArray
+    let d := odinStringTrimRightAux dir sSlash dir.size
+    if d == #[] then sSlash else d ++ sSlash
 
-/-! ## Concrete Witnesses & Real-Bug Inputs -/
+/-- Pure reference specification for `statfile.sidecar_path`. -/
+def sidecarPathSpec (dir path : OdinString) : OdinString :=
+  sidecarDirPrefix dir ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path) ++ sDotStats
+
+/-- Column uniqueness predicate enforced by patched `statfile.unique_columns`. -/
+def isUniqueCol (rows : I64) (c : Column) : Bool :=
+  c.name != #[] && c.ndv == rows && c.nulls == (0 : I64) &&
+    c.max_freq >= (0 : I64) && c.max_freq <= (1 : I64)
+
+/-- Pure reference specification for patched `statfile.unique_columns`. -/
+def uniqueColumnsSpec (f : File) (rows : I64) : OdinSlice OdinString :=
+  if !f.exact || rows <= (0 : I64) then
+    #[]
+  else
+    ((f.columns.toList.filter (isUniqueCol rows)).map (·.name)).toArray
+
+/-! ## Concrete Witnesses & Regression Inputs -/
 
 def wDir         : OdinString := #[47, 116, 109, 112, 47, 115, 116, 97, 116, 115]             -- "/tmp/stats"
 def wDirSlash    : OdinString := #[47, 116, 109, 112, 47, 115, 116, 97, 116, 115, 47]         -- "/tmp/stats/"
+def wRootDouble  : OdinString := #[47, 47]                                                    -- "//"
 def wDataCsv     : OdinString := #[100, 97, 116, 97, 46, 99, 115, 118]                        -- "data.csv"
 def wDotDataCsv  : OdinString := #[46, 47, 100, 97, 116, 97, 46, 99, 115, 118]                -- "./data.csv"
 def wColId       : OdinString := #[105, 100]                                                  -- "id"
@@ -68,15 +83,19 @@ def wExactMixedFile : File :=
   { exact := true,
     columns := #[mkCol wColId 10 1 0, mkCol wColName 10 1 1, mkCol wDataCsv 5 2 0] }
 
-/-- Bug witness: exact file with negative sentinel `ndv = -1, nulls = 0`. -/
+/-- Regression witness: exact file with negative sentinel `ndv = -1, nulls = 0`. -/
 def wBugNegRowsFile : File :=
   { exact := true, columns := #[mkCol wColId (-1 : I64) 0 0] }
 
-/-- Bug witness: exact file with inconsistent `max_freq = 5` while `ndv = 10, nulls = 0`. -/
+/-- Regression witness: exact file with inconsistent `max_freq = 5` while `ndv = 10, nulls = 0`. -/
 def wBugMaxFreqFile : File :=
   { exact := true, columns := #[mkCol wColId 10 5 0] }
 
-/-- Bug witness: exact file with empty column name and duplicate column names. -/
+/-- Regression witness: exact file with negative `max_freq = -1` while `ndv = 10, nulls = 0`. -/
+def wBugNegMaxFreqFile : File :=
+  { exact := true, columns := #[mkCol wColId 10 (-1 : I64) 0] }
+
+/-- Regression witness: exact file with empty column name and duplicate column names. -/
 def wBugEmptyDupFile : File :=
   { exact := true, columns := #[mkCol #[] 10 1 0, mkCol wColId 10 1 0, mkCol wColId 10 1 0] }
 

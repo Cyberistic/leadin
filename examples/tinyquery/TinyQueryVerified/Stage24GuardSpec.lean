@@ -19,11 +19,11 @@ def defaultGuardPolicySpec : Guard_Policy :=
 /-- Reference specification of `guard.odin:normalize_guard_policy`. -/
 def normalizeGuardPolicySpec (p : Guard_Policy) : Guard_Policy :=
   let topk := if p.topk ≤ (0 : I64) then (3 : I64) else p.topk
-  let m0 := if p.margin ≤ (0.0 : OdinFloat64) then (0.15 : OdinFloat64) else p.margin
-  let margin := if m0 ≥ (1.0 : OdinFloat64) then (0.95 : OdinFloat64) else m0
-  let min_seconds := if p.min_seconds < (0.0 : OdinFloat64) then (0.0 : OdinFloat64) else p.min_seconds
-  let budget_mult := if p.budget_mult ≤ (0.0 : OdinFloat64) then (2.0 : OdinFloat64) else p.budget_mult
-  let drift_mult := if p.drift_mult ≤ (1.0 : OdinFloat64) then (1.5 : OdinFloat64) else p.drift_mult
+  let m0 := if !(decide (p.margin > (0.0 : OdinFloat64))) then (0.15 : OdinFloat64) else p.margin
+  let margin := if !(decide (m0 < (1.0 : OdinFloat64))) then (0.95 : OdinFloat64) else m0
+  let min_seconds := if !(decide (p.min_seconds ≥ (0.0 : OdinFloat64)) && decide (p.min_seconds ≤ (1e18 : OdinFloat64))) then (0.0 : OdinFloat64) else p.min_seconds
+  let budget_mult := if !(decide (p.budget_mult > (0.0 : OdinFloat64)) && decide (p.budget_mult ≤ (1e18 : OdinFloat64))) then (2.0 : OdinFloat64) else p.budget_mult
+  let drift_mult := if !(decide (p.drift_mult > (1.0 : OdinFloat64)) && decide (p.drift_mult ≤ (1e18 : OdinFloat64))) then (1.5 : OdinFloat64) else p.drift_mult
   let drift_limit := if p.drift_limit ≤ (0 : I64) then (3 : I64) else p.drift_limit
   { enabled := p.enabled
   , topk := topk
@@ -35,28 +35,34 @@ def normalizeGuardPolicySpec (p : Guard_Policy) : Guard_Policy :=
 
 /-- Standard IEEE-754 ordering facts for the numeric constants used by `guard.odin`. -/
 def StandardGuardFloatOrder : Prop :=
-  ¬((0.15 : OdinFloat64) ≤ (0.0 : OdinFloat64)) ∧
-  ¬((0.15 : OdinFloat64) ≥ (1.0 : OdinFloat64)) ∧
-  ¬((0.95 : OdinFloat64) ≤ (0.0 : OdinFloat64)) ∧
-  ¬((0.95 : OdinFloat64) ≥ (1.0 : OdinFloat64)) ∧
-  ¬((0.0 : OdinFloat64) < (0.0 : OdinFloat64)) ∧
-  ¬((0.20 : OdinFloat64) < (0.0 : OdinFloat64)) ∧
-  ¬((2.0 : OdinFloat64) ≤ (0.0 : OdinFloat64)) ∧
-  ¬((1.5 : OdinFloat64) ≤ (1.0 : OdinFloat64))
+  ((0.15 : OdinFloat64) > (0.0 : OdinFloat64)) ∧
+  ((0.15 : OdinFloat64) < (1.0 : OdinFloat64)) ∧
+  ((0.95 : OdinFloat64) > (0.0 : OdinFloat64)) ∧
+  ((0.95 : OdinFloat64) < (1.0 : OdinFloat64)) ∧
+  ((0.0 : OdinFloat64) ≥ (0.0 : OdinFloat64)) ∧
+  ((0.0 : OdinFloat64) ≤ (1e18 : OdinFloat64)) ∧
+  ((0.20 : OdinFloat64) ≥ (0.0 : OdinFloat64)) ∧
+  ((0.20 : OdinFloat64) ≤ (1e18 : OdinFloat64)) ∧
+  ((2.0 : OdinFloat64) > (0.0 : OdinFloat64)) ∧
+  ((2.0 : OdinFloat64) ≤ (1e18 : OdinFloat64)) ∧
+  ((1.5 : OdinFloat64) > (1.0 : OdinFloat64)) ∧
+  ((1.5 : OdinFloat64) ≤ (1e18 : OdinFloat64))
 
 /-- IEEE-754 NaN unorderedness property against the guard clamp thresholds. -/
 def isNanLike (x : OdinFloat64) : Prop :=
-  ¬(x ≤ (0.0 : OdinFloat64)) ∧
-  ¬(x ≥ (1.0 : OdinFloat64)) ∧
-  ¬(x < (0.0 : OdinFloat64)) ∧
-  ¬(x ≤ (1.0 : OdinFloat64))
+  ¬(x > (0.0 : OdinFloat64)) ∧
+  ¬(x < (1.0 : OdinFloat64)) ∧
+  ¬(x ≥ (0.0 : OdinFloat64)) ∧
+  ¬(x > (1.0 : OdinFloat64)) ∧
+  ¬(x ≤ (1e18 : OdinFloat64))
 
 /-- IEEE-754 `+Inf` ordering property against the guard clamp thresholds. -/
 def isPosInfLike (x : OdinFloat64) : Prop :=
-  ¬(x ≤ (0.0 : OdinFloat64)) ∧
-  (x ≥ (1.0 : OdinFloat64)) ∧
-  ¬(x < (0.0 : OdinFloat64)) ∧
-  ¬(x ≤ (1.0 : OdinFloat64))
+  (x > (0.0 : OdinFloat64)) ∧
+  ¬(x < (1.0 : OdinFloat64)) ∧
+  (x ≥ (0.0 : OdinFloat64)) ∧
+  (x > (1.0 : OdinFloat64)) ∧
+  ¬(x ≤ (1e18 : OdinFloat64))
 
 /-- Exact substring match at byte offset `i`. -/
 def matchAtProp (s sub : OdinString) (i : Nat) : Prop :=
@@ -106,16 +112,26 @@ def wTitleMaxExec : OdinString := #[77, 97, 120, 105, 109, 117, 109, 32, 83, 116
 def wTitleExecExceeded : OdinString := #[69, 120, 101, 99, 117, 116, 105, 111, 110, 32, 84, 105, 109, 101, 32, 69, 120, 99, 101, 101, 100, 101, 100]
 def wSyntaxMentionTimeout : OdinString := #[115, 121, 110, 116, 97, 120, 32, 101, 114, 114, 111, 114, 32, 110, 101, 97, 114, 32, 115, 116, 97, 116, 101, 109, 101, 110, 116, 32, 116, 105, 109, 101, 111, 117, 116]
 
-/-- Reference specification of `guard.odin:is_timeout_error` (boolean). -/
-def isTimeoutErrorSpec (err : OdinString) : Bool :=
-  containsSubstrBool err sMarkerStmtTimeout ||
-  containsSubstrBool err sMarkerMaxExec ||
-  containsSubstrBool err sMarkerExecExceeded
+/-- Pure ASCII predicate for strings accepted by `strings.to_lower`. -/
+def isAsciiStr (s : OdinString) : Prop :=
+  ∀ i (hi : i < s.size), s[i]'hi < (128 : U8)
 
-/-- Propositional specification of `guard.odin:is_timeout_error`. -/
+/-- Pure ASCII lowercase mapping matching `odinStringToLower`. -/
+def asciiToLowerStr (s : OdinString) : OdinString :=
+  (s.toList.map odinAsciiToLower).toArray
+
+/-- Reference specification of `guard.odin:is_timeout_error` (boolean, ASCII case-insensitive). -/
+def isTimeoutErrorSpec (err : OdinString) : Bool :=
+  let low := asciiToLowerStr err
+  containsSubstrBool low sMarkerStmtTimeout ||
+  containsSubstrBool low sMarkerMaxExec ||
+  containsSubstrBool low sMarkerExecExceeded
+
+/-- Propositional specification of `guard.odin:is_timeout_error` (ASCII case-insensitive). -/
 def isTimeoutErrorProp (err : OdinString) : Prop :=
-  containsSubstrProp err sMarkerStmtTimeout ∨
-  containsSubstrProp err sMarkerMaxExec ∨
-  containsSubstrProp err sMarkerExecExceeded
+  let low := asciiToLowerStr err
+  containsSubstrProp low sMarkerStmtTimeout ∨
+  containsSubstrProp low sMarkerMaxExec ∨
+  containsSubstrProp low sMarkerExecExceeded
 
 end TinyQueryVerified.Stage24GuardSpec

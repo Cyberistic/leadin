@@ -828,10 +828,12 @@ private theorem pow2CapNatAux_mono (rem k t1 t2 : Nat) (h12 : t1 ≤ t2) :
         omega
       · simp [h2]
 
-private theorem i64_shl_1_61 : i64Shl (1 : I64) (61 : I64) = .ok (Int64.ofInt (2 ^ 61 : Int)) := by
+private theorem i64_shr_maxcap_1 :
+    i64Shr (4611686018427387904 : I64) (1 : I64) = .ok (Int64.ofInt (2 ^ 61 : Int)) := by
   decide
 
-private theorem i64_shl_1_62 : i64Shl (1 : I64) (62 : I64) = .ok (Int64.ofInt (2 ^ 62 : Int)) := by
+private theorem i64_maxcap_eq :
+    (4611686018427387904 : I64) = Int64.ofInt (2 ^ 62 : Int) := by
   decide
 
 /-- Universal exactness of patched `pow2_cap` across the ENTIRE signed `I64` domain (no overflow precondition). -/
@@ -847,13 +849,13 @@ theorem pow2_cap_exact_all (fuel : Nat) (n : I64) (hfuel : fuel ≥ 60) :
       have : ¬ (n.toInt ≤ 4) := fun h => hle4 (Int64.le_iff_toInt_le.mpr h)
       omega
     have hnot_le4 : ¬ (n.toInt ≤ 4) := by omega
-    simp only [hle4, ↓reduceIte, i64_shl_1_61, bind, pure]
+    simp only [hle4, ↓reduceIte, i64_shr_maxcap_1, bind, pure]
     have h61i : (Int64.ofInt (2 ^ 61 : Int)).toInt = (2 ^ 61 : Int) :=
       i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
     by_cases hge61 : n ≥ Int64.ofInt (2 ^ 61 : Int)
     · have hge61_int : (2 ^ 61 : Int) ≤ n.toInt := by
         have := Int64.le_iff_toInt_le.mp hge61; rw [h61i] at this; exact this
-      simp only [hge61, ↓reduceIte, i64_shl_1_62, pow2CapSpec, hnot_le4, hge61_int]
+      simp only [hge61, ↓reduceIte, i64_maxcap_eq, pow2CapSpec, hnot_le4, hge61_int]
       rfl
     · have hlt61 : n.toInt < (2 ^ 61 : Int) := by
         have : ¬ ((2 ^ 61 : Int) ≤ n.toInt) := fun h =>
@@ -1019,6 +1021,7 @@ theorem pow2_cap_overflow_and_negative_fixed (fuel : Nat) :
     i64_toInt_ofInt_eq (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
   have hge61 : n ≥ Int64.ofInt (2 ^ 61 : Int) :=
     Int64.le_iff_toInt_le.mpr (by rw [h61i]; exact hge)
-  simp only [hnot4, ↓reduceIte, i64_shl_1_61, bind, pure, hge61, i64_shl_1_62]
+  simp only [hnot4, ↓reduceIte, i64_shr_maxcap_1, bind, pure, hge61]
+  exact congrArg Result.ok i64_maxcap_eq
 
 end TinyQueryVerified.Stage22TrieHashProof

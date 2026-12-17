@@ -39,6 +39,60 @@ private theorem sliceSub_full {α : Type} (s : Array α) (hmax : (s.size : Int) 
   simp only [h1, h2, Int.toNat_natCast, h3, ↓reduceIte]
   exact congrArg Result.ok (Array.extract_eq_self_iff.mpr (Or.inr ⟨rfl, Nat.le_refl _⟩))
 
+private theorem odinStringConcatenate_two (a b : OdinString)
+    (hmax : ((a.size + b.size : Nat) : Int) ≤ i64MaxInt) :
+    odinStringConcatenate #[a, b] = Result.ok (a ++ b) := by
+  unfold odinStringConcatenate odinStringJoin
+  have hsz : (#[a, b] : OdinSlice OdinString).size = 2 := rfl
+  have h1 : (decide (((#[a, b] : OdinSlice OdinString).size : Int) > i64MaxInt) ||
+      decide (((#[] : OdinString).size : Int) > i64MaxInt)) = false := by
+    rw [hsz]; decide
+  have h2 : (#[a, b] : OdinSlice OdinString).size ≠ 0 := by omega
+  simp only [h1, Bool.false_eq_true, ↓reduceIte, h2, ↓reduceDIte]
+  have hloop : odinStringJoinLoop #[a, b] #[] 1 ((#[a, b] : OdinSlice OdinString)[0]'(by omega)) =
+      a ++ b := by
+    have h0 : ((#[a, b] : OdinSlice OdinString)[0]'(by omega)) = a := rfl
+    rw [h0, odinStringJoinLoop]
+    have hlt1 : (1 : Nat) < (#[a, b] : OdinSlice OdinString).size := by omega
+    simp only [hlt1, ↓reduceDIte, Array.append_empty]
+    have hg1 : ((#[a, b] : OdinSlice OdinString)[1]'hlt1) = b := rfl
+    rw [hg1, odinStringJoinLoop]
+    have hlt2 : ¬ ((2 : Nat) < (#[a, b] : OdinSlice OdinString).size) := by omega
+    simp only [hlt2, ↓reduceDIte]
+  rw [hloop]
+  have hres : ¬ (((a ++ b).size : Int) > i64MaxInt) := by
+    simp only [Array.size_append]; omega
+  simp only [hres, ↓reduceIte]
+
+private theorem odinStringConcatenate_three (a b c : OdinString)
+    (hmax : ((a.size + b.size + c.size : Nat) : Int) ≤ i64MaxInt) :
+    odinStringConcatenate #[a, b, c] = Result.ok (a ++ b ++ c) := by
+  unfold odinStringConcatenate odinStringJoin
+  have hsz : (#[a, b, c] : OdinSlice OdinString).size = 3 := rfl
+  have h1 : (decide (((#[a, b, c] : OdinSlice OdinString).size : Int) > i64MaxInt) ||
+      decide (((#[] : OdinString).size : Int) > i64MaxInt)) = false := by
+    rw [hsz]; decide
+  have h2 : (#[a, b, c] : OdinSlice OdinString).size ≠ 0 := by omega
+  simp only [h1, Bool.false_eq_true, ↓reduceIte, h2, ↓reduceDIte]
+  have hloop : odinStringJoinLoop #[a, b, c] #[] 1 ((#[a, b, c] : OdinSlice OdinString)[0]'(by omega)) =
+      a ++ b ++ c := by
+    have h0 : ((#[a, b, c] : OdinSlice OdinString)[0]'(by omega)) = a := rfl
+    rw [h0, odinStringJoinLoop]
+    have hlt1 : (1 : Nat) < (#[a, b, c] : OdinSlice OdinString).size := by omega
+    simp only [hlt1, ↓reduceDIte, Array.append_empty]
+    have hg1 : ((#[a, b, c] : OdinSlice OdinString)[1]'hlt1) = b := rfl
+    rw [hg1, odinStringJoinLoop]
+    have hlt2 : (2 : Nat) < (#[a, b, c] : OdinSlice OdinString).size := by omega
+    simp only [hlt2, ↓reduceDIte, Array.append_empty]
+    have hg2 : ((#[a, b, c] : OdinSlice OdinString)[2]'hlt2) = c := rfl
+    rw [hg2, odinStringJoinLoop]
+    have hlt3 : ¬ ((3 : Nat) < (#[a, b, c] : OdinSlice OdinString).size) := by omega
+    simp only [hlt3, ↓reduceDIte]
+  rw [hloop]
+  have hres : ¬ (((a ++ b ++ c).size : Int) > i64MaxInt) := by
+    simp only [Array.size_append]; omega
+  simp only [hres, ↓reduceIte]
+
 private theorem odinStringConcatenate_four (a b c d : OdinString)
     (hmax : ((a.size + b.size + c.size + d.size : Nat) : Int) ≤ i64MaxInt) :
     odinStringConcatenate #[a, b, c, d] = Result.ok (a ++ b ++ c ++ d) := by
@@ -75,7 +129,7 @@ private theorem odinStringConcatenate_four (a b c d : OdinString)
 /-! ## 1. `hash_fnv64a` and `uop_hash_str` Exactness -/
 
 private theorem fnv64a_loop_exact (data : OdinSlice U8) :
-    ∀ (k : Nat) (hk : k ≤ data.size) (acc : U64),
+    ∀ (k : Nat) (_hk : k ≤ data.size) (acc : U64),
       @sliceLoopAux U8 U64 U64 data k acc
         (fun (b : U8) (__idx_4 : I64) (__bst_5 : U64) => do
           let mut h : U64 := __bst_5
@@ -159,6 +213,13 @@ private theorem odinHexDigitLower_valid (n : Nat) : isLowerHexByte (odinHexDigit
     constructor
     · exact UInt8.le_iff_toNat_le.mpr (by rw [u8_toNat_ofNat_lt (by omega)]; have : (97 : U8).toNat = 97 := rfl; omega)
     · exact UInt8.le_iff_toNat_le.mpr (by rw [u8_toNat_ofNat_lt (by omega)]; have : (102 : U8).toNat = 102 := rfl; omega)
+
+private theorem isLowerHexByte_ne_slash {b : U8} (hb : isLowerHexByte b) : b ≠ (47 : U8) := by
+  intro heq
+  subst heq
+  rcases hb with ⟨hlo, _⟩ | ⟨hlo, _⟩
+  · exact absurd hlo (by decide)
+  · exact absurd hlo (by decide)
 
 private theorem odinHexDigitLower_inj {a b : Nat} (ha : a < 16) (hb : b < 16)
     (heq : odinHexDigitLower a = odinHexDigitLower b) : a = b := by
@@ -284,18 +345,136 @@ private theorem odinU64ToHexLower16_all_hex (x : U64) (j : Nat) (hj : j < 16) :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     exact odinHexDigitLower_valid _
 
+private theorem trimRightAux_size_le (s cutset : Array U8) :
+    ∀ n, n ≤ s.size → (odinStringTrimRightAux s cutset n).size ≤ n := by
+  intro n
+  induction n with
+  | zero => intro _; simp [odinStringTrimRightAux]
+  | succ n ih =>
+    intro hle
+    unfold odinStringTrimRightAux
+    have hlt : n < s.size := by omega
+    simp only [hlt, ↓reduceDIte]
+    split
+    · have := ih (by omega); omega
+    · simp only [Array.size_extract]; omega
+
+private theorem trimRightAux_append_slash (dir : OdinString) :
+    ∀ k, k ≤ dir.size →
+      odinStringTrimRightAux (dir ++ sSlash) sSlash k = odinStringTrimRightAux dir sSlash k := by
+  intro k
+  induction k with
+  | zero => intro _; rfl
+  | succ k ih =>
+    intro hle
+    unfold odinStringTrimRightAux
+    have hk1 : k < dir.size := by omega
+    have hk2 : k < (dir ++ sSlash).size := by simp only [Array.size_append, sSlash]; omega
+    simp only [hk1, hk2, ↓reduceDIte]
+    rw [Array.getElem_append_left hk1]
+    split
+    · exact ih (by omega)
+    · apply Array.ext
+      · simp only [Array.size_extract, Array.size_append, sSlash]; omega
+      · intro i hi1 hi2
+        rw [Array.getElem_extract, Array.getElem_extract]
+        simp only [Nat.zero_add]
+        simp only [Array.size_extract] at hi2
+        exact Array.getElem_append_left (by omega)
+
+private theorem sSlash_contains_slash : sSlash.contains (47 : U8) = true := by
+  simp [sSlash]
+
+private theorem trimRightAux_slash_last_ne (dir : OdinString) :
+    ∀ k, k ≤ dir.size →
+      ∀ (hpos : 0 < (odinStringTrimRightAux dir sSlash k).size),
+        (odinStringTrimRightAux dir sSlash k)[(odinStringTrimRightAux dir sSlash k).size - 1]'(by omega) ≠ (47 : U8) := by
+  intro k
+  induction k with
+  | zero =>
+    intro _ hpos
+    simp [odinStringTrimRightAux] at hpos
+  | succ k ih =>
+    intro hle
+    unfold odinStringTrimRightAux
+    have hk : k < dir.size := by omega
+    simp only [hk, ↓reduceDIte]
+    split
+    · exact ih (by omega)
+    · rename_i hnc
+      intro hpos
+      have hsz : (dir.extract 0 (k + 1)).size = k + 1 := by simp only [Array.size_extract]; omega
+      have hidx : (dir.extract 0 (k + 1))[(dir.extract 0 (k + 1)).size - 1]'(by omega) = dir[k]'hk := by
+        rw [Array.getElem_extract]
+        congr 1; omega
+      rw [hidx]
+      intro heq
+      rw [heq] at hnc
+      exact hnc sSlash_contains_slash
+
+private theorem trimRightAux_append_slash_full (dir : OdinString) :
+    odinStringTrimRightAux (dir ++ sSlash) sSlash (dir ++ sSlash).size =
+      odinStringTrimRightAux dir sSlash dir.size := by
+  have hsz : (dir ++ sSlash).size = dir.size + 1 := by simp [sSlash]
+  rw [hsz, odinStringTrimRightAux]
+  have hlt : dir.size < (dir ++ sSlash).size := by omega
+  simp only [hlt, ↓reduceDIte]
+  have hlast : (dir ++ sSlash)[dir.size]'hlt = (47 : U8) := by
+    rw [Array.getElem_append_right (Nat.le_refl _)]
+    have : dir.size - dir.size = 0 := Nat.sub_self _
+    simp only [this]; rfl
+  rw [hlast, sSlash_contains_slash]
+  simp only [↓reduceIte]
+  exact trimRightAux_append_slash dir dir.size (Nat.le_refl _)
+
+private theorem sidecarDirPrefix_append_slash (dir : OdinString) (hne : dir ≠ #[]) :
+    sidecarDirPrefix (dir ++ sSlash) = sidecarDirPrefix dir := by
+  unfold sidecarDirPrefix
+  have h1 : (dir == #[]) = false := beq_false_of_ne hne
+  have h2 : ((dir ++ sSlash) == #[]) = false := by
+    apply beq_false_of_ne
+    intro heq
+    have := congrArg Array.size heq
+    simp [sSlash] at this
+  simp only [h1, h2, Bool.false_eq_true, ↓reduceIte, trimRightAux_append_slash_full]
+
 private theorem sidecar_path_ok_exact (dir path : OdinString)
     (hpath : (path.size : Int) ≤ i64MaxInt)
     (hdir : ((dir.size + 23 : Nat) : Int) ≤ i64MaxInt) :
     sidecar_path dir path = Result.ok (sidecarPathSpec dir path) := by
-  unfold sidecar_path sidecarPathSpec
+  unfold sidecar_path sidecarPathSpec sidecarDirPrefix
   have hoff : ((-3750763034362895579 : U64)) = fnvOffsetBasis := rfl
   rw [hoff, uop_hash_str_ok_exact fnvOffsetBasis path hpath, result_bind_ok]
-  exact odinStringConcatenate_four dir sSlash (odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)) sDotStats (by
-    have h1 : sSlash.size = 1 := rfl
-    have h2 : (odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size = 16 := rfl
-    have h3 : sDotStats.size = 6 := rfl
-    omega)
+  dsimp only
+  let hex := odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)
+  have hhex : hex.size = 16 := rfl
+  have hs1 : sSlash.size = 1 := rfl
+  have hs6 : sDotStats.size = 6 := rfl
+  cases hde : (dir == (#[] : OdinString))
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    have htrim : odinStringTrimRight dir sSlash =
+        Result.ok (odinStringTrimRightAux dir sSlash dir.size) := by
+      unfold odinStringTrimRight
+      have hnon : sSlash.any (fun b => b >= (128 : U8)) = false := by simp [sSlash]
+      simp [hnon]
+    change (do
+      let __init_10 ← odinStringTrimRight dir sSlash
+      let mut d := __init_10
+      if (d == #[]) = true then do
+        odinStringConcatenate #[sSlash, hex, sDotStats]
+      else
+        odinStringConcatenate #[d, sSlash, hex, sDotStats]) = _
+    rw [htrim, result_bind_ok]
+    dsimp only
+    let d := odinStringTrimRightAux dir sSlash dir.size
+    have hdle : d.size ≤ dir.size := trimRightAux_size_le dir sSlash dir.size (Nat.le_refl _)
+    cases hde2 : (d == (#[] : OdinString))
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      exact odinStringConcatenate_four d sSlash hex sDotStats (by omega)
+    · simp only [↓reduceIte]
+      exact odinStringConcatenate_three sSlash hex sDotStats (by omega)
+  · simp only [↓reduceIte, Array.empty_append]
+    exact odinStringConcatenate_two hex sDotStats (by omega)
 
 theorem sidecar_path_exact_and_invariants :
     (∀ (dir path : OdinString),
@@ -303,35 +482,37 @@ theorem sidecar_path_exact_and_invariants :
       ((dir.size + 23 : Nat) : Int) ≤ i64MaxInt →
       sidecar_path dir path = Result.ok (sidecarPathSpec dir path)) ∧
     (∀ (dir path : OdinString),
-      (sidecarPathSpec dir path).size = dir.size + 23) ∧
+      (sidecarPathSpec dir path).size = (sidecarDirPrefix dir).size + 22) ∧
     (∀ (dir path : OdinString),
-      (sidecarPathSpec dir path).extract 0 (dir.size + 1) = dir ++ sSlash) ∧
+      (sidecarPathSpec dir path).extract 0 (sidecarDirPrefix dir).size = sidecarDirPrefix dir) ∧
     (∀ (dir path : OdinString),
-      (sidecarPathSpec dir path).extract (dir.size + 17) (dir.size + 23) = sDotStats) ∧
+      (sidecarPathSpec dir path).extract ((sidecarDirPrefix dir).size + 16)
+        ((sidecarDirPrefix dir).size + 22) = sDotStats) ∧
     (∀ (dir path s : OdinString), s = sidecarPathSpec dir path →
       ∀ (j : Nat) (hidx : j < s.size),
-      dir.size + 1 ≤ j → j < dir.size + 17 →
+      (sidecarDirPrefix dir).size ≤ j → j < (sidecarDirPrefix dir).size + 16 →
       isLowerHexByte (s[j]'hidx)) ∧
+    (∀ (dir path : OdinString), dir ≠ #[] →
+      sidecarPathSpec (dir ++ sSlash) path = sidecarPathSpec dir path) ∧
     (∀ (x y : U64), odinU64ToHexLower16 x = odinU64ToHexLower16 y → x = y) := by
-  have hsz : ∀ (dir path : OdinString), (sidecarPathSpec dir path).size = dir.size + 23 := by
+  have hsz : ∀ (dir path : OdinString),
+      (sidecarPathSpec dir path).size = (sidecarDirPrefix dir).size + 22 := by
     intro dir path
     unfold sidecarPathSpec
-    simp [Array.size_append, sSlash, sDotStats, odinU64ToHexLower16_size]
-  refine ⟨sidecar_path_ok_exact, hsz, ?_, ?_, ?_, fun _ _ h => odinU64ToHexLower16_inj h⟩
+    simp [Array.size_append, sDotStats, odinU64ToHexLower16_size]
+  refine ⟨sidecar_path_ok_exact, hsz, ?_, ?_, ?_, ?_, fun _ _ h => odinU64ToHexLower16_inj h⟩
   · intro dir path
-    have hs1 : sSlash.size = 1 := rfl
     apply Array.ext
-    · simp only [Array.size_extract, hsz, Array.size_append, hs1]
+    · simp only [Array.size_extract, hsz]
       omega
     · intro i hi1 hi2
       rw [Array.getElem_extract]
       simp only [Nat.zero_add]
       unfold sidecarPathSpec
       simp only [Array.size_extract, hsz] at hi1
-      have h1 : i < (dir ++ sSlash).size := by
-        simp only [Array.size_append, hs1]; omega
-      have h2 : i < (dir ++ sSlash ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size := by
-        simp only [Array.size_append, hs1, odinU64ToHexLower16_size]; omega
+      have h1 : i < (sidecarDirPrefix dir).size := by omega
+      have h2 : i < (sidecarDirPrefix dir ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size := by
+        simp only [Array.size_append, odinU64ToHexLower16_size]; omega
       rw [Array.getElem_append_left h2, Array.getElem_append_left h1]
   · intro dir path
     have hs6 : sDotStats.size = 6 := rfl
@@ -341,33 +522,39 @@ theorem sidecar_path_exact_and_invariants :
     · intro i hi1 hi2
       rw [Array.getElem_extract]
       unfold sidecarPathSpec
-      have hpre : (dir ++ sSlash ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size = dir.size + 17 := by
-        simp [Array.size_append, sSlash, odinU64ToHexLower16_size]
+      have hpre : (sidecarDirPrefix dir ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size =
+          (sidecarDirPrefix dir).size + 16 := by
+        simp [Array.size_append, odinU64ToHexLower16_size]
       rw [Array.getElem_append_right (by omega)]
-      have hidx : dir.size + 17 + i - (dir ++ sSlash ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size = i := by
+      have hidx : (sidecarDirPrefix dir).size + 16 + i -
+          (sidecarDirPrefix dir ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size = i := by
         rw [hpre]; omega
       simp only [hidx]
   · intro dir path s hs j hidx hlo hhi
     subst hs
     unfold sidecarPathSpec at hidx ⊢
-    have h1 : (dir ++ sSlash).size = dir.size + 1 := by simp [sSlash]
-    have h2 : (dir ++ sSlash ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size = dir.size + 17 := by
-      simp [Array.size_append, sSlash, odinU64ToHexLower16_size]
+    have h2 : (sidecarDirPrefix dir ++ odinU64ToHexLower16 (expectedHashStr fnvOffsetBasis path)).size =
+        (sidecarDirPrefix dir).size + 16 := by
+      simp [Array.size_append, odinU64ToHexLower16_size]
     rw [Array.getElem_append_left (by omega), Array.getElem_append_right (by omega)]
-    exact odinU64ToHexLower16_all_hex _ (j - (dir ++ sSlash).size) (by omega)
+    exact odinU64ToHexLower16_all_hex _ (j - (sidecarDirPrefix dir).size) (by omega)
+  · intro dir path hne
+    unfold sidecarPathSpec
+    rw [sidecarDirPrefix_append_slash dir hne]
 
 /-! ## 3. `unique_columns` Exactness & Invariants -/
 
 private theorem unique_columns_loop_exact (cols : OdinSlice Column) (rows : I64) :
-    ∀ (k : Nat) (hk : k ≤ cols.size) (acc : OdinSlice OdinString),
+    ∀ (k : Nat) (_hk : k ≤ cols.size) (acc : OdinSlice OdinString),
       @sliceLoopAux Column (OdinSlice OdinString) (OdinSlice OdinString) cols k acc
-        (fun (c : Column) (__idx_10 : I64) (__bst_11 : OdinSlice OdinString) => do
-          let mut out : OdinSlice OdinString := __bst_11
-          if (c.ndv == rows && c.nulls == (0 : I64)) then do
+        (fun (c : Column) (__idx_12 : I64) (__bst_13 : OdinSlice OdinString) => do
+          let mut out : OdinSlice OdinString := __bst_13
+          if ((((((c).name != (#[] : OdinString)) && ((c).ndv == rows)) && ((c).nulls == (0 : I64))) &&
+               ((c).max_freq >= (0 : I64))) && ((c).max_freq <= (1 : I64))) then do
             out := out.push c.name
           return LoopStep.cont out) =
       Result.ok (LoopOut.done (acc ++
-        (((cols.toList.drop k).filter (fun c => c.ndv == rows && c.nulls == (0 : I64))).map (·.name)).toArray)) := by
+        (((cols.toList.drop k).filter (isUniqueCol rows)).map (·.name)).toArray)) := by
   intro k hk
   induction hrem : cols.size - k generalizing k with
   | zero =>
@@ -390,25 +577,30 @@ private theorem unique_columns_loop_exact (cols : OdinSlice Column) (rows : I64)
       rw [← Array.getElem_toList hklt]
       exact List.drop_eq_getElem_cons (by simpa [Array.length_toList] using hklt)
     rw [hdrop, List.filter_cons]
-    cases hcond : (cols[k].ndv == rows && cols[k].nulls == (0 : I64))
-    · simp only [Bool.false_eq_true, ↓reduceIte]
+    cases hcond : isUniqueCol rows cols[k]
+    · have hcond' : (((((cols[k].name != #[]) && (cols[k].ndv == rows)) &&
+          (cols[k].nulls == (0 : I64))) && (cols[k].max_freq >= (0 : I64))) &&
+          (cols[k].max_freq <= (1 : I64))) = false := hcond
+      simp only [hcond', Bool.false_eq_true, ↓reduceIte]
       rw [result_pure, result_bind_ok]
       exact ih (k + 1) (by omega) (by omega) acc
-    · simp only [↓reduceIte, List.map_cons]
+    · have hcond' : (((((cols[k].name != #[]) && (cols[k].ndv == rows)) &&
+          (cols[k].nulls == (0 : I64))) && (cols[k].max_freq >= (0 : I64))) &&
+          (cols[k].max_freq <= (1 : I64))) = true := hcond
+      simp only [hcond', ↓reduceIte, List.map_cons]
       rw [result_pure, result_bind_ok]
       dsimp only
       rw [ih (k + 1) (by omega) (by omega) (acc.push cols[k].name)]
       congr 2
       apply Array.toList_inj.mp
-      simp [Array.toList_append, Array.toList_push, List.append_assoc]
+      simp [Array.toList_append]
 
 private theorem unique_columns_ok_exact (f : File) (rows : I64)
     (hmax : (f.columns.size : Int) ≤ i64MaxInt) :
     unique_columns f rows = Result.ok (uniqueColumnsSpec f rows) := by
   unfold unique_columns uniqueColumnsSpec
-  cases hex : f.exact
-  · simp [result_pure]
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  cases hskip : ((!f.exact) || (rows <= (0 : I64)))
+  · simp only [Bool.false_eq_true, ↓reduceIte]
     unfold sliceLoop
     have hgt : ¬ ((f.columns.size : Int) > i64MaxInt) := by omega
     simp only [hgt, ↓reduceIte]
@@ -417,15 +609,16 @@ private theorem unique_columns_ok_exact (f : File) (rows : I64)
     rw [hloop, result_bind_ok]
     dsimp only
     simp only [Array.empty_append]
-    let res := ((f.columns.toList.filter (fun c => c.ndv == rows && c.nulls == (0 : I64))).map (·.name)).toArray
+    let res := ((f.columns.toList.filter (isUniqueCol rows)).map (·.name)).toArray
     have hres_le : res.size ≤ f.columns.size := by
-      have h1 : res.size = (f.columns.toList.filter (fun c => c.ndv == rows && c.nulls == (0 : I64))).length := by
+      have h1 : res.size = (f.columns.toList.filter (isUniqueCol rows)).length := by
         simp [res]
-      have h2 := List.length_filter_le (fun c : Column => c.ndv == rows && c.nulls == (0 : I64)) f.columns.toList
+      have h2 := List.length_filter_le (isUniqueCol rows) f.columns.toList
       have h3 : f.columns.toList.length = f.columns.size := Array.length_toList
       omega
     rw [sliceLen_ok res (by omega), result_bind_ok]
     exact sliceSub_full res (by omega)
+  · simp [result_pure]
 
 theorem unique_columns_exact_and_invariants :
     (∀ (f : File) (rows : I64),
@@ -435,69 +628,137 @@ theorem unique_columns_exact_and_invariants :
       f.exact = false →
       unique_columns f rows = Result.ok #[]) ∧
     (∀ (f : File) (rows : I64),
+      rows ≤ (0 : I64) →
+      unique_columns f rows = Result.ok #[]) ∧
+    (∀ (f : File) (rows : I64),
       (uniqueColumnsSpec f rows).size ≤ f.columns.size) ∧
     (∀ (f : File) (rows : I64) (nm : OdinString),
       nm ∈ (uniqueColumnsSpec f rows).toList ↔
-      f.exact = true ∧ ∃ c ∈ f.columns.toList, c.name = nm ∧ c.ndv = rows ∧ c.nulls = (0 : I64)) ∧
+      f.exact = true ∧ ¬(rows ≤ (0 : I64)) ∧
+        ∃ c ∈ f.columns.toList, c.name = nm ∧ c.name ≠ #[] ∧
+          c.ndv = rows ∧ c.nulls = (0 : I64) ∧
+          (0 : I64) ≤ c.max_freq ∧ c.max_freq ≤ (1 : I64)) ∧
     (unique_columns wSampledFile 10 = Result.ok #[]) ∧
     (unique_columns wExactMixedFile 10 = Result.ok #[wColId]) := by
-  refine ⟨unique_columns_ok_exact, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨unique_columns_ok_exact, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro f rows hf
     unfold unique_columns
     simp [hf, result_pure]
+  · intro f rows hle
+    unfold unique_columns
+    have hdec : decide (rows ≤ (0 : I64)) = true := decide_eq_true hle
+    simp [hdec, result_pure]
   · intro f rows
     unfold uniqueColumnsSpec
-    cases f.exact
-    · simp
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.size_toArray, List.length_map]
-      have h := List.length_filter_le (fun c : Column => c.ndv == rows && c.nulls == (0 : I64)) f.columns.toList
+    cases hskip : ((!f.exact) || (rows <= (0 : I64)))
+    · simp only [Bool.false_eq_true, ↓reduceIte, List.size_toArray, List.length_map]
+      have h := List.length_filter_le (isUniqueCol rows) f.columns.toList
       rw [Array.length_toList] at h
       exact h
+    · simp
   · intro f rows nm
     unfold uniqueColumnsSpec
-    cases hf : f.exact
-    · simp
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.toList_toArray,
-        List.mem_map, List.mem_filter, Bool.and_eq_true, beq_iff_eq, true_and]
+    cases hskip : ((!f.exact) || (rows <= (0 : I64)))
+    · simp only [Bool.false_eq_true, ↓reduceIte, List.toList_toArray, List.mem_map, List.mem_filter]
+      have hf : f.exact = true := by
+        cases hfx : f.exact
+        · simp [hfx] at hskip
+        · rfl
+      have hpos : ¬(rows ≤ (0 : I64)) := by
+        intro hle
+        have hdec : decide (rows ≤ (0 : I64)) = true := decide_eq_true hle
+        simp [hdec] at hskip
+      simp only [hf, hpos, not_false_eq_true, true_and]
       constructor
-      · rintro ⟨c, ⟨hmem, hndv, hnulls⟩, hnm⟩
-        exact ⟨c, hmem, hnm, hndv, hnulls⟩
-      · rintro ⟨c, hmem, hnm, hndv, hnulls⟩
-        exact ⟨c, ⟨hmem, hndv, hnulls⟩, hnm⟩
+      · rintro ⟨c, ⟨hmem, hu⟩, hnm⟩
+        unfold isUniqueCol at hu
+        simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at hu
+        obtain ⟨⟨⟨⟨hne, hndv⟩, hnulls⟩, hmf0⟩, hmf1⟩ := hu
+        exact ⟨c, hmem, hnm, hne, hndv, hnulls, hmf0, hmf1⟩
+      · rintro ⟨c, hmem, hnm, hne, hndv, hnulls, hmf0, hmf1⟩
+        refine ⟨c, ⟨hmem, ?_⟩, hnm⟩
+        unfold isUniqueCol
+        simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq]
+        exact ⟨⟨⟨⟨hne, hndv⟩, hnulls⟩, hmf0⟩, hmf1⟩
+    · simp only [↓reduceIte, List.toList_toArray, List.not_mem_nil, false_iff]
+      rintro ⟨hf, hpos, _⟩
+      simp only [hf, Bool.not_true, Bool.false_or, decide_eq_true_eq] at hskip
+      exact hpos hskip
   · unfold unique_columns; rfl
   · rw [unique_columns_ok_exact wExactMixedFile 10 (by decide)]
     exact congrArg Result.ok (by decide +kernel)
 
-/-! ## 4. Machine-Checked Real Bugs in Unmodified `statfile/catalog.odin` -/
+/-! ## 4. Machine-Checked Fix-Correctness & Universal Safety Theorems for `statfile/catalog.odin` -/
 
-theorem statfile_real_bugs :
-    -- Bug 1: Empty `dir = ""` produces `"/<16hex>.stats"`, writing directly into filesystem root `/`!
-    (∃ out, sidecar_path #[] wDataCsv = Result.ok out ∧ out.size = 23 ∧ out.extract 0 1 = sSlash) ∧
-    -- Bug 2: Trailing slash in `dir = "/tmp/stats/"` produces double slash `"//"`
-    (∃ out, sidecar_path wDirSlash wDataCsv = Result.ok out ∧ out.extract 10 12 = #[47, 47]) ∧
-    -- Bug 3: Relative vs canonical path aliasing (`"./data.csv"` vs `"data.csv"`) produces distinct sidecar paths
-    (sidecar_path wDir wDotDataCsv ≠ sidecar_path wDir wDataCsv) ∧
-    -- Bug 4: `unique_columns` accepts negative `rows = -1` when a column has sentinel `ndv = -1, nulls = 0`
-    (unique_columns wBugNegRowsFile (-1 : I64) = Result.ok #[wColId]) ∧
-    -- Bug 5: `unique_columns` ignores `max_freq = 5 > 1` (reports non-injective column as unique)
-    (unique_columns wBugMaxFreqFile 10 = Result.ok #[wColId]) ∧
-    -- Bug 6: `unique_columns` emits empty column names and duplicate column names verbatim
-    (unique_columns wBugEmptyDupFile 10 = Result.ok #[#[], wColId, wColId]) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · refine ⟨sidecarPathSpec #[] wDataCsv, sidecar_path_ok_exact #[] wDataCsv (by decide) (by decide), ?_, ?_⟩
-    · exact sidecar_path_exact_and_invariants.2.1 #[] wDataCsv
-    · exact sidecar_path_exact_and_invariants.2.2.1 #[] wDataCsv
-  · refine ⟨sidecarPathSpec wDirSlash wDataCsv, sidecar_path_ok_exact wDirSlash wDataCsv (by decide) (by decide), ?_⟩
-    decide +kernel
-  · rw [sidecar_path_ok_exact wDir wDotDataCsv (by decide) (by decide),
-        sidecar_path_ok_exact wDir wDataCsv (by decide) (by decide)]
-    intro heq
-    have hsp := Result.ok.inj heq
-    exact absurd hsp (by decide +kernel)
-  · rw [unique_columns_ok_exact wBugNegRowsFile (-1 : I64) (by decide)]
-    exact congrArg Result.ok (by decide +kernel)
-  · rw [unique_columns_ok_exact wBugMaxFreqFile 10 (by decide)]
-    exact congrArg Result.ok (by decide +kernel)
+theorem statfile_bugfixes :
+    -- Fix 1 (Universal + Concrete): Empty `dir = ""` produces 22-byte `<16hex>.stats` with no leading `'/'`
+    (∀ (path : OdinString), (path.size : Int) ≤ i64MaxInt →
+      ∃ out, sidecar_path #[] path = Result.ok out ∧ out.size = 22 ∧
+        ∀ (h0 : 0 < out.size), out[0]'h0 ≠ (47 : U8)) ∧
+    -- Fix 2 (Universal + Concrete): Trailing `'/'` on any non-empty `dir` is normalized (no `"//"`),
+    -- and root `"/"` / `"//"` normalize cleanly to 23-byte `"/<16hex>.stats"` without `"//"`
+    (∀ (dir path : OdinString), dir ≠ #[] →
+      (path.size : Int) ≤ i64MaxInt → ((dir.size + 24 : Nat) : Int) ≤ i64MaxInt →
+      sidecar_path (dir ++ sSlash) path = sidecar_path dir path) ∧
+    (sidecar_path wDirSlash wDataCsv = sidecar_path wDir wDataCsv) ∧
+    (sidecar_path wRootDouble wDataCsv = sidecar_path sSlash wDataCsv ∧
+      (sidecarPathSpec sSlash wDataCsv).size = 23 ∧
+      (sidecarPathSpec sSlash wDataCsv).extract 0 2 ≠ wRootDouble) ∧
+    -- Fix 3 (Universal): If `dir` trims to a non-empty prefix, its last byte is never `'/'` (no `"//"` join)
+    (∀ (dir : OdinString),
+      let d := odinStringTrimRightAux dir sSlash dir.size
+      ∀ (hpos : 0 < d.size), d[d.size - 1]'(Nat.sub_lt hpos Nat.zero_lt_one) ≠ (47 : U8)) ∧
+    -- Fix 4 (Universal + Concrete): Non-positive `rows ≤ 0` unconditionally returns `#[]`
+    (∀ (f : File) (rows : I64), rows ≤ (0 : I64) → unique_columns f rows = Result.ok #[]) ∧
+    (unique_columns wBugNegRowsFile (-1 : I64) = Result.ok #[]) ∧
+    -- Fix 5 (Concrete + Universal invariant in `unique_columns_exact_and_invariants`):
+    -- Invalid `max_freq > 1` or `max_freq < 0` columns are rejected
+    (unique_columns wBugMaxFreqFile 10 = Result.ok #[] ∧
+      unique_columns wBugNegMaxFreqFile 10 = Result.ok #[]) ∧
+    -- Fix 6 (Universal + Concrete): Empty column names are never emitted
+    (∀ (f : File) (rows : I64), (#[] : OdinString) ∉ (uniqueColumnsSpec f rows).toList) ∧
+    (unique_columns wBugEmptyDupFile 10 = Result.ok #[wColId, wColId]) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro path hpath
+    refine ⟨sidecarPathSpec #[] path, sidecar_path_ok_exact #[] path hpath (by decide), ?_, ?_⟩
+    · have hsz := sidecar_path_exact_and_invariants.2.1 #[] path
+      simpa [sidecarDirPrefix] using hsz
+    · intro h0
+      have hhex := sidecar_path_exact_and_invariants.2.2.2.2.1 #[] path (sidecarPathSpec #[] path) rfl 0 h0
+        (by simp [sidecarDirPrefix]) (by simp [sidecarDirPrefix])
+      exact isLowerHexByte_ne_slash hhex
+  · intro dir path hne hpath hdir
+    have hdir1 : ((dir.size + 23 : Nat) : Int) ≤ i64MaxInt := by omega
+    have hdir2 : (((dir ++ sSlash).size + 23 : Nat) : Int) ≤ i64MaxInt := by
+      simp only [Array.size_append, sSlash]; omega
+    rw [sidecar_path_ok_exact (dir ++ sSlash) path hpath hdir2,
+        sidecar_path_ok_exact dir path hpath hdir1,
+        sidecar_path_exact_and_invariants.2.2.2.2.2.1 dir path hne]
+  · have hEq : wDirSlash = wDir ++ sSlash := by decide
+    rw [hEq]
+    have hdir1 : ((wDir.size + 23 : Nat) : Int) ≤ i64MaxInt := by decide
+    have hdir2 : (((wDir ++ sSlash).size + 23 : Nat) : Int) ≤ i64MaxInt := by decide
+    rw [sidecar_path_ok_exact (wDir ++ sSlash) wDataCsv (by decide) hdir2,
+        sidecar_path_ok_exact wDir wDataCsv (by decide) hdir1,
+        sidecar_path_exact_and_invariants.2.2.2.2.2.1 wDir wDataCsv (by decide)]
+  · refine ⟨?_, by decide +kernel, by decide +kernel⟩
+    have hEq : wRootDouble = sSlash ++ sSlash := by decide
+    rw [hEq,
+        sidecar_path_ok_exact (sSlash ++ sSlash) wDataCsv (by decide) (by decide),
+        sidecar_path_ok_exact sSlash wDataCsv (by decide) (by decide),
+        sidecar_path_exact_and_invariants.2.2.2.2.2.1 sSlash wDataCsv (by decide)]
+  · intro dir
+    exact trimRightAux_slash_last_ne dir dir.size (Nat.le_refl _)
+  · exact unique_columns_exact_and_invariants.2.2.1
+  · exact unique_columns_exact_and_invariants.2.2.1 wBugNegRowsFile (-1 : I64) (by decide)
+  · constructor
+    · rw [unique_columns_ok_exact wBugMaxFreqFile 10 (by decide)]
+      exact congrArg Result.ok (by decide +kernel)
+    · rw [unique_columns_ok_exact wBugNegMaxFreqFile 10 (by decide)]
+      exact congrArg Result.ok (by decide +kernel)
+  · intro f rows hmem
+    have ⟨_, _, c, _, hnm, hne, _⟩ := (unique_columns_exact_and_invariants.2.2.2.2.1 f rows #[]).mp hmem
+    exact hne hnm
   · rw [unique_columns_ok_exact wBugEmptyDupFile 10 (by decide)]
     exact congrArg Result.ok (by decide +kernel)
 

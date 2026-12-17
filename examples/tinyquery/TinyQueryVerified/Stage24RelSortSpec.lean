@@ -129,6 +129,19 @@ def findUniqueBareAux (names : OdinSlice OdinString) (bare : OdinString) (i : Na
       else findUniqueBareAux names bare (i + 1) found rem
     else found
 
+/-- Pure check that every byte in `s[i ..< i + rem]` is an ASCII decimal digit `'0'..'9'`. -/
+def isAllAsciiDigitsAux (s : OdinString) (i : Nat) : Nat → Bool
+  | 0 => true
+  | rem + 1 =>
+    if h : i < s.size then
+      if s[i]'h < (48 : U8) || s[i]'h > (57 : U8) then false
+      else isAllAsciiDigitsAux s (i + 1) rem
+    else true
+
+/-- Pure check that `s` is non-empty and consists solely of ASCII decimal digits `'0'..'9'`. -/
+def isAllAsciiDigits (s : OdinString) : Bool :=
+  decide (s.size > 0) && isAllAsciiDigitsAux s 0 s.size
+
 /-- Pure decimal parse specification matching `odinStrconvParseInt name 10`. -/
 def parsePos10 (name : OdinString) : I64 × Bool :=
   if name.size == 0 then ((0 : I64), false)
@@ -151,11 +164,12 @@ def findColOrPosSpec (names : OdinSlice OdinString) (name : OdinString) : I64 :=
       if bare != name then findUniqueBareAux names bare 0 (-1 : I64) names.size
       else (-1 : I64)
     if bareFound >= (0 : I64) then bareFound
-    else
+    else if isAllAsciiDigits name then
       let (pos, ok) := parsePos10 name
       if ok && pos >= (1 : I64) && pos.toInt ≤ (names.size : Int) then
         pos - (1 : I64)
       else (-1 : I64)
+    else (-1 : I64)
 
 /-- Concrete witnesses for bug proofs in `rel_sort.odin` / `eval.odin`. -/
 def wA : OdinString := #[97] -- "a"

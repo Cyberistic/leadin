@@ -32,45 +32,46 @@ def isCanonicalDecimalStr (d : OdinString) (v : U64) : Prop :=
   (∀ i (hi : i < d.size), (48 : U8) ≤ d[i]'hi ∧ d[i]'hi ≤ (57 : U8)) ∧
   decimalVal d = v.toNat
 
-/-- Pure `parse_u64` (base 0 / maybe-prefixed) value & validity specification. -/
-def parseU64MaybePrefixedSpec (s : OdinString) : U64 × Bool :=
-  if s.size == 0 then ((0 : U64), false)
-  else
-    let idx0 : Nat :=
-      if h : 1 < s.size then
-        if s[0]' (by omega) == (43 : U8) then 1 else 0
-      else 0
-    let (base, idx1) : Nat × Nat :=
-      if h : idx0 + 2 < s.size then
-        if s[idx0]'(by omega) == (48 : U8) then
-          let p := s[idx0 + 1]'(by omega)
-          if p == (98 : U8) then (2, idx0 + 2)
-          else if p == (111 : U8) then (8, idx0 + 2)
-          else if p == (100 : U8) then (10, idx0 + 2)
-          else if p == (122 : U8) then (12, idx0 + 2)
-          else if p == (120 : U8) then (16, idx0 + 2)
-          else (10, idx0)
-        else (10, idx0)
-      else (10, idx0)
-    odinParseU64Loop s base idx1 0 0 (s.size - idx1)
+/-- Pure check that every byte in `s[i ..< i + rem]` is an ASCII decimal digit `'0'..'9'`. -/
+def isAllAsciiDigitsAux (s : OdinString) (i : Nat) : Nat → Bool
+  | 0 => true
+  | rem + 1 =>
+    if h : i < s.size then
+      if s[i]'h < (48 : U8) || s[i]'h > (57 : U8) then false
+      else isAllAsciiDigitsAux s (i + 1) rem
+    else true
 
-/-- Reference specification of `plan_cache.odin:parse_table_hash`. -/
+/-- Pure strict base-10 `parse_decimal_u64` specification: non-empty ASCII `'0'..'9'` digits only,
+    explicit base 10, zeroed output on any failure (no radix prefix, `+`, `_`, or overflow leak). -/
+def parseDecimalU64Spec (s : OdinString) : U64 × Bool :=
+  if s.size == 0 || !isAllAsciiDigitsAux s 0 s.size then ((0 : U64), false)
+  else
+    let (v, ok) := odinParseU64Loop s 10 0 0 0 s.size
+    if ok then (v, true) else ((0 : U64), false)
+
+/-- Reference specification of `plan_cache.odin:parse_table_hash` (strict base-10, zeroed on failure). -/
 def parseTableHashSpec (rest : OdinString) : OdinString × U64 × Bool :=
-  let (table, _, s1) := odinStringFieldsIterator rest
+  let (t, _, s1) := odinStringFieldsIterator rest
   let (hv, _, s2) := odinStringFieldsIterator s1
   let (_, extra, _) := odinStringFieldsIterator s2
-  let (v, vok) := parseU64MaybePrefixedSpec hv
-  (table, v, (table != (#[] : OdinString)) && vok && (!extra))
+  if (t == (#[] : OdinString)) || extra then (#[], (0 : U64), false)
+  else
+    let (v, vok) := parseDecimalU64Spec hv
+    if !vok then (#[], (0 : U64), false)
+    else (t, v, true)
 
-/-- Reference specification of `plan_cache.odin:parse_flag_hash`. -/
+/-- Reference specification of `plan_cache.odin:parse_flag_hash` (strict base-10, zeroed on failure). -/
 def parseFlagHashSpec (rest : OdinString) : Bool × U64 × Bool :=
   let (f, _, s1) := odinStringFieldsIterator rest
   let (hv, _, s2) := odinStringFieldsIterator s1
   let (_, extra, _) := odinStringFieldsIterator s2
-  let (v, vok) := parseU64MaybePrefixedSpec hv
   let s0 : OdinString := #[(48 : U8)]
   let s1b : OdinString := #[(49 : U8)]
-  (f == s1b, v, (f == s0 || f == s1b) && vok && (!extra))
+  if ((f != s0) && (f != s1b)) || extra then (false, (0 : U64), false)
+  else
+    let (v, vok) := parseDecimalU64Spec hv
+    if !vok then (false, (0 : U64), false)
+    else (f == s1b, v, true)
 
 def sZero : OdinString := #[48]
 def sOne : OdinString := #[49]

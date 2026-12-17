@@ -313,44 +313,52 @@ theorem verify_claim_exact (claim : uop_Claim) (row_count : I64)
     verify_claim claim row_count = .ok (verifyClaimSpec claim row_count) := by
   have hfsz : (odinFormatI64 row_count).size ≤ 21 := formatI64_size_le row_count
   unfold verify_claim verifyClaimSpec
-  cases hp : claim.proof
-  · -- UNKNOWN
-    simp only [beq_self_eq_true, ↓reduceIte]
-    have hcat := concat2_ok sUncheckedPrefix claim.reason (by simp [sUncheckedPrefix]; omega)
+  by_cases hneg : row_count < (0 : I64)
+  · simp only [hneg, ↓reduceIte]
+    have hcat := concat3_ok claim.reason sNegRowCount (odinFormatI64 row_count) (by simp [sNegRowCount]; omega)
     change (do
-      let __do_lift ← odinStringConcatenate #[sUncheckedPrefix, claim.reason]
-      pure ({ status := Status.UNCHECKED, message := __do_lift } : Check)) = _
+      let __do_lift ← odinStringConcatenate #[claim.reason, sNegRowCount, odinFormatI64 row_count]
+      pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
     rw [hcat, result_bind_ok, result_pure_eq]
-  · -- NONE
-    simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte]
-    by_cases h0 : row_count = (0 : I64)
-    · simp [h0, result_pure_eq]
-    · simp only [h0, ↓reduceIte]
-      have hcat := concat3_ok claim.reason sExp0 (odinFormatI64 row_count) (by simp [sExp0]; omega)
+  · simp only [hneg, ↓reduceIte]
+    cases hp : claim.proof
+    · -- UNKNOWN
+      simp only [beq_self_eq_true, ↓reduceIte]
+      have hcat := concat2_ok sUncheckedPrefix claim.reason (by simp [sUncheckedPrefix]; omega)
       change (do
-        let __do_lift ← odinStringConcatenate #[claim.reason, sExp0, odinFormatI64 row_count]
-        pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
+        let __do_lift ← odinStringConcatenate #[sUncheckedPrefix, claim.reason]
+        pure ({ status := Status.UNCHECKED, message := __do_lift } : Check)) = _
       rw [hcat, result_bind_ok, result_pure_eq]
-  · -- AT_MOST_ONE
-    simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte]
-    by_cases h1 : row_count ≤ (1 : I64)
-    · simp [h1, result_pure_eq]
-    · simp only [h1, ↓reduceIte]
-      have hcat := concat3_ok claim.reason sExpAtMost1 (odinFormatI64 row_count) (by simp [sExpAtMost1]; omega)
-      change (do
-        let __do_lift ← odinStringConcatenate #[claim.reason, sExpAtMost1, odinFormatI64 row_count]
-        pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
-      rw [hcat, result_bind_ok, result_pure_eq]
-  · -- EXACTLY_ONE
-    simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte]
-    by_cases h1 : row_count = (1 : I64)
-    · simp [h1, result_pure_eq]
-    · simp only [h1, ↓reduceIte]
-      have hcat := concat3_ok claim.reason sExpExactly1 (odinFormatI64 row_count) (by simp [sExpExactly1]; omega)
-      change (do
-        let __do_lift ← odinStringConcatenate #[claim.reason, sExpExactly1, odinFormatI64 row_count]
-        pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
-      rw [hcat, result_bind_ok, result_pure_eq]
+    · -- NONE
+      simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte]
+      by_cases h0 : row_count = (0 : I64)
+      · simp [h0, result_pure_eq]
+      · simp only [h0, ↓reduceIte]
+        have hcat := concat3_ok claim.reason sExp0 (odinFormatI64 row_count) (by simp [sExp0]; omega)
+        change (do
+          let __do_lift ← odinStringConcatenate #[claim.reason, sExp0, odinFormatI64 row_count]
+          pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
+        rw [hcat, result_bind_ok, result_pure_eq]
+    · -- AT_MOST_ONE
+      simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte]
+      by_cases h1 : row_count ≤ (1 : I64)
+      · simp [h1, result_pure_eq]
+      · simp only [h1, ↓reduceIte]
+        have hcat := concat3_ok claim.reason sExpAtMost1 (odinFormatI64 row_count) (by simp [sExpAtMost1]; omega)
+        change (do
+          let __do_lift ← odinStringConcatenate #[claim.reason, sExpAtMost1, odinFormatI64 row_count]
+          pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
+        rw [hcat, result_bind_ok, result_pure_eq]
+    · -- EXACTLY_ONE
+      simp only [reduceCtorEq, beq_iff_eq, ↓reduceIte]
+      by_cases h1 : row_count = (1 : I64)
+      · simp [h1, result_pure_eq]
+      · simp only [h1, ↓reduceIte]
+        have hcat := concat3_ok claim.reason sExpExactly1 (odinFormatI64 row_count) (by simp [sExpExactly1]; omega)
+        change (do
+          let __do_lift ← odinStringConcatenate #[claim.reason, sExpExactly1, odinFormatI64 row_count]
+          pure ({ status := Status.FAIL, message := __do_lift } : Check)) = _
+        rw [hcat, result_bind_ok, result_pure_eq]
 
 theorem verify_claim_soundness_and_completeness (claim : uop_Claim) (row_count : I64)
     (hsz : ((claim.reason.size + 52 : Nat) : Int) ≤ i64MaxInt)
@@ -369,28 +377,33 @@ theorem verify_claim_soundness_and_completeness (claim : uop_Claim) (row_count :
       (res.status = .PASS ↔ row_count.toInt = 1) ∧
       (res.status = .FAIL ↔ row_count.toInt ≠ 1)) := by
   have hExact := verify_claim_exact claim row_count hsz
+  have hnotneg : ¬ (row_count < (0 : I64)) := by
+    intro hlt
+    have := Int64.lt_iff_toInt_lt.mp hlt
+    have h0 : (0 : I64).toInt = 0 := rfl
+    omega
   have h0_iff : (row_count == (0 : I64)) = true ↔ row_count.toInt = 0 := by
     rw [beq_iff_eq, ← Int64.toInt_inj]; rfl
   have h1_iff : (row_count == (1 : I64)) = true ↔ row_count.toInt = 1 := by
     rw [beq_iff_eq, ← Int64.toInt_inj]; rfl
   have hle1_iff : row_count ≤ (1 : I64) ↔ row_count.toInt ≤ 1 := Int64.le_iff_toInt_le
   refine ⟨hExact, ?_, ?_, ?_, ?_, ?_⟩
-  · intro hp; simp [verifyClaimSpec, hp]
+  · intro hp; simp [verifyClaimSpec, hnotneg, hp]
   · intro hne
     cases hp : claim.proof
     · exact absurd hp hne
-    · unfold verifyClaimSpec; rw [hp]; dsimp only; split <;> simp
-    · unfold verifyClaimSpec; rw [hp]; dsimp only; split <;> simp
-    · unfold verifyClaimSpec; rw [hp]; dsimp only; split <;> simp
+    · unfold verifyClaimSpec; simp only [hnotneg, ↓reduceIte, hp]; split <;> simp
+    · unfold verifyClaimSpec; simp only [hnotneg, ↓reduceIte, hp]; split <;> simp
+    · unfold verifyClaimSpec; simp only [hnotneg, ↓reduceIte, hp]; split <;> simp
   · intro hp
-    unfold verifyClaimSpec; rw [hp]
+    unfold verifyClaimSpec; simp only [hnotneg, ↓reduceIte, hp]
     by_cases h0 : row_count == (0 : I64)
     · have hz : row_count.toInt = 0 := h0_iff.mp h0
       simp [h0, hz]
     · have hnz : row_count.toInt ≠ 0 := fun h => h0 (h0_iff.mpr h)
       simp [h0, hnz]
   · intro hp
-    unfold verifyClaimSpec; rw [hp]
+    unfold verifyClaimSpec; simp only [hnotneg, ↓reduceIte, hp]
     by_cases h1 : row_count ≤ (1 : I64)
     · have hle : row_count.toInt ≤ 1 := hle1_iff.mp h1
       simp only [h1, ↓reduceIte, true_iff, reduceCtorEq, false_iff]
@@ -399,7 +412,7 @@ theorem verify_claim_soundness_and_completeness (claim : uop_Claim) (row_count :
       simp only [h1, ↓reduceIte, reduceCtorEq, false_iff, true_iff]
       omega
   · intro hp
-    unfold verifyClaimSpec; rw [hp]
+    unfold verifyClaimSpec; simp only [hnotneg, ↓reduceIte, hp]
     by_cases h1 : row_count == (1 : I64)
     · have ho : row_count.toInt = 1 := h1_iff.mp h1
       simp [h1, ho]
@@ -437,38 +450,74 @@ private theorem int64_add_one_toInt {x : I64} (h : x.toInt < i64MaxInt) :
   unfold i64MaxInt at h
   exact Int.bmod_eq_of_le (by omega) (by omega)
 
+private theorem i64Max_toInt : (Int64.ofInt i64MaxInt).toInt = i64MaxInt := by
+  unfold i64MaxInt; decide
+
+private theorem satInc_ge (x : I64) : x.toInt ≤ (satInc x).toInt := by
+  unfold satInc
+  by_cases hlt : x < Int64.ofInt i64MaxInt
+  · simp only [hlt, ↓reduceIte]
+    have hx : x.toInt < i64MaxInt := by
+      have := Int64.lt_iff_toInt_lt.mp hlt; rw [i64Max_toInt] at this; exact this
+    rw [int64_add_one_toInt hx]; omega
+  · simp [hlt]
+
+private theorem satInc_lt_eq {x : I64} (h : x.toInt < i64MaxInt) :
+    (satInc x).toInt = x.toInt + 1 := by
+  unfold satInc
+  have hlt : x < Int64.ofInt i64MaxInt := Int64.lt_iff_toInt_lt.mpr (by rw [i64Max_toInt]; exact h)
+  simp only [hlt, ↓reduceIte]
+  exact int64_add_one_toInt h
+
 theorem record_exact_and_monotonic (cov : Coverage) (c : Check) :
+    record none c = .ok none ∧
     record (some cov) c = .ok (some (recordSpec cov c)) ∧
+    (let cov' := recordSpec cov c
+     cov.pass.toInt ≤ cov'.pass.toInt ∧
+     cov.fail.toInt ≤ cov'.fail.toInt ∧
+     cov.unchecked.toInt ≤ cov'.unchecked.toInt) ∧
     (cov.pass.toInt < i64MaxInt → cov.fail.toInt < i64MaxInt → cov.unchecked.toInt < i64MaxInt →
       let cov' := recordSpec cov c
-      cov.pass.toInt ≤ cov'.pass.toInt ∧
-      cov.fail.toInt ≤ cov'.fail.toInt ∧
-      cov.unchecked.toInt ≤ cov'.unchecked.toInt ∧
       cov'.pass.toInt + cov'.fail.toInt + cov'.unchecked.toInt =
         cov.pass.toInt + cov.fail.toInt + cov.unchecked.toInt + 1) := by
+  have hNone : record none c = .ok none := rfl
   have hExact : record (some cov) c = .ok (some (recordSpec cov c)) := by
-    unfold record recordSpec
-    cases hs : c.status <;> simp [derefMut, result_bind_ok, result_pure_eq]
-  refine ⟨hExact, ?_⟩
-  intro hp hf hu
-  unfold recordSpec
-  cases c.status
-  · simp only [int64_add_one_toInt hp]; omega
-  · simp only [int64_add_one_toInt hf]; omega
-  · simp only [int64_add_one_toInt hu]; omega
+    unfold record recordSpec satInc
+    cases hs : c.status
+    · simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
+        derefMut, result_bind_ok]
+      by_cases h : cov.pass < Int64.ofInt i64MaxInt <;> simp [h, result_pure_eq]
+    · simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
+        derefMut, result_bind_ok]
+      by_cases h : cov.fail < Int64.ofInt i64MaxInt <;> simp [h, result_pure_eq]
+    · simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
+        derefMut, result_bind_ok]
+      by_cases h : cov.unchecked < Int64.ofInt i64MaxInt <;> simp [h, result_pure_eq]
+  refine ⟨hNone, hExact, ?_, ?_⟩
+  · unfold recordSpec
+    cases c.status
+    · exact ⟨satInc_ge cov.pass, Int.le_refl _, Int.le_refl _⟩
+    · exact ⟨Int.le_refl _, satInc_ge cov.fail, Int.le_refl _⟩
+    · exact ⟨Int.le_refl _, Int.le_refl _, satInc_ge cov.unchecked⟩
+  · intro hp hf hu
+    unfold recordSpec
+    cases c.status
+    · simp only [satInc_lt_eq hp]; omega
+    · simp only [satInc_lt_eq hf]; omega
+    · simp only [satInc_lt_eq hu]; omega
 
 theorem record_commutes_and_msg_independent (cov : Coverage) (c1 c2 : Check) (m : OdinString) :
     (do let cov1 ← record (some cov) c1; record cov1 c2) =
     (do let cov2 ← record (some cov) c2; record cov2 c1) ∧
     record (some cov) { c1 with message := m } = record (some cov) c1 := by
   refine ⟨?_, ?_⟩
-  · rw [(record_exact_and_monotonic cov c1).1, result_bind_ok,
-        (record_exact_and_monotonic (recordSpec cov c1) c2).1,
-        (record_exact_and_monotonic cov c2).1, result_bind_ok,
-        (record_exact_and_monotonic (recordSpec cov c2) c1).1]
+  · rw [(record_exact_and_monotonic cov c1).2.1, result_bind_ok,
+        (record_exact_and_monotonic (recordSpec cov c1) c2).2.1,
+        (record_exact_and_monotonic cov c2).2.1, result_bind_ok,
+        (record_exact_and_monotonic (recordSpec cov c2) c1).2.1]
     cases hs1 : c1.status <;> cases hs2 : c2.status <;> simp [recordSpec, hs1, hs2]
-  · rw [(record_exact_and_monotonic cov { c1 with message := m }).1,
-        (record_exact_and_monotonic cov c1).1]
+  · rw [(record_exact_and_monotonic cov { c1 with message := m }).2.1,
+        (record_exact_and_monotonic cov c1).2.1]
     unfold recordSpec; dsimp only
 
 /-! ## 3. `summary` unconditional exactness & full injectivity -/
@@ -517,72 +566,58 @@ theorem summary_exact_and_injective (cov1 cov2 : Coverage) :
     cases cov1; cases cov2; simp only [Coverage.mk.injEq]; exact ⟨hPass, hFail, hUnch⟩
   · intro heq; rw [heq]
 
-/-! ## 4. Machine-checked real bugs in unmodified `oracle.odin` -/
+/-! ## 4. Machine-checked Stage 25 fix-correctness theorems for `oracle.odin` -/
 
-/-- Real bugs formally proved on unmodified `tinyquery/conformance/oracle.odin`:
-1. **Negative `row_count` accepted as `.PASS` for `.AT_MOST_ONE`**: universally for all `rc < 0`
-   (including `-1` and `i64MinInt`), `verify_claim { proof := .AT_MOST_ONE, reason } rc` returns `.PASS`,
-   whereas `.NONE` and `.EXACTLY_ONE` return `.FAIL` on `-1`.
-2. **Universal nil-pointer dereference UB in `record`**: `record none c = .ub "null pointer dereference"`
-   for every `Check`.
-3. **Silent signed 64-bit wraparound overflow in `record`**: incrementing `pass`/`fail`/`unchecked` at
-   `i64MaxInt` wraps to `i64MinInt` (`-9223372036854775808 < 0`), breaking monotonicity.
-4. **Empty-reason formatting leak**: empty `reason` emits `"unchecked: "` and `": expected 0 rows, got 2"`.
-5. **Golden `summary` / `odinFormatI64` vectors**: exact decimal ASCII on `0`, `-1`, `i64MaxInt`, `i64MinInt`. -/
-theorem oracle_real_bugs :
-    -- Bug 1a (universal): AT_MOST_ONE silently PASSES every negative row_count < 0
-    (∀ (reason : OdinString) (rc : I64),
-      ((reason.size + 52 : Nat) : Int) ≤ i64MaxInt →
+/-- Machine-checked fix-correctness theorems for patched `tinyquery/conformance/oracle.odin`:
+1. **Negative `row_count < 0` universally rejected as `.FAIL`**: for EVERY `claim` (including
+   `.AT_MOST_ONE`, `.NONE`, `.EXACTLY_ONE`, `.UNKNOWN`) and EVERY `rc < 0` (including `-1` and
+   `i64MinInt`), `verify_claim claim rc` returns `.ok { status := .FAIL, ... }`, never `.PASS`.
+2. **Universal nil-pointer safety in `record`**: `record none c = .ok none` for every `Check`
+   (zero nil-deref UB).
+3. **Saturating 64-bit counters in `record`**: incrementing `pass`/`fail`/`unchecked` at
+   `i64MaxInt` saturates cleanly at `i64MaxInt` with zero wraparound to `i64MinInt`, preserving
+   unconditional monotonicity.
+4. **Golden `summary` / `odinFormatI64` vectors**: exact decimal ASCII on `0`, `-1`, `i64MaxInt`, `i64MinInt`. -/
+theorem oracle_bugfixes :
+    -- Fix 1a (universal): EVERY negative row_count < 0 returns .FAIL across ALL claim proofs
+    (∀ (claim : uop_Claim) (rc : I64),
+      ((claim.reason.size + 52 : Nat) : Int) ≤ i64MaxInt →
       rc.toInt < 0 →
-      verify_claim { proof := .AT_MOST_ONE, reason := reason } rc =
-        .ok { status := .PASS, message := reason }) ∧
-    -- Bug 1b (concrete contrast at rc = -1 and rc = i64Min): AT_MOST_ONE passes while NONE/EXACTLY_ONE fail
-    verify_claim { proof := .AT_MOST_ONE, reason := wLimit1 } (-1 : I64) =
-      .ok { status := .PASS, message := wLimit1 } ∧
-    verify_claim { proof := .AT_MOST_ONE, reason := wLimit1 } wI64Min =
-      .ok { status := .PASS, message := wLimit1 } ∧
+      verify_claim claim rc =
+        .ok { status := .FAIL, message := claim.reason ++ sNegRowCount ++ odinFormatI64 rc }) ∧
+    -- Fix 1b (concrete): AT_MOST_ONE, NONE, EXACTLY_ONE, UNKNOWN all FAIL on -1 and i64Min
+    (verifyClaimSpec { proof := .AT_MOST_ONE, reason := wLimit1 } (-1 : I64)).status = .FAIL ∧
+    (verifyClaimSpec { proof := .AT_MOST_ONE, reason := wLimit1 } wI64Min).status = .FAIL ∧
     (verifyClaimSpec { proof := .NONE, reason := wLimit0 } (-1 : I64)).status = .FAIL ∧
     (verifyClaimSpec { proof := .EXACTLY_ONE, reason := wPkEq } (-1 : I64)).status = .FAIL ∧
-    -- Bug 2 (universal): record nil-pointer dereference UB
-    (∀ c : Check, record none c = .ub "nil pointer dereference") ∧
-    -- Bug 3: record silent signed wraparound at i64MaxInt -> i64MinInt
+    (verifyClaimSpec { proof := .UNKNOWN, reason := wLimit1 } (-1 : I64)).status = .FAIL ∧
+    -- Fix 2 (universal): record(nil, c) is a safe no-op (zero UB)
+    (∀ c : Check, record none c = .ok none) ∧
+    -- Fix 3: record saturates at i64MaxInt instead of wrapping to i64MinInt
     record (some { pass := wI64Max, fail := 0, unchecked := 0 }) { status := .PASS, message := #[] } =
-      .ok (some { pass := wI64Min, fail := 0, unchecked := 0 }) ∧
+      .ok (some { pass := wI64Max, fail := 0, unchecked := 0 }) ∧
     record (some { pass := 0, fail := wI64Max, unchecked := 0 }) { status := .FAIL, message := #[] } =
-      .ok (some { pass := 0, fail := wI64Min, unchecked := 0 }) ∧
+      .ok (some { pass := 0, fail := wI64Max, unchecked := 0 }) ∧
     record (some { pass := 0, fail := 0, unchecked := wI64Max }) { status := .UNCHECKED, message := #[] } =
-      .ok (some { pass := 0, fail := 0, unchecked := wI64Min }) ∧
-    -- Bug 4: empty-reason formatting leaks raw prefix ": expected 0 rows, got 2" and "unchecked: "
-    verify_claim { proof := .UNKNOWN, reason := #[] } (0 : I64) =
-      .ok { status := .UNCHECKED, message := sUncheckedPrefix } ∧
-    verify_claim { proof := .NONE, reason := #[] } (2 : I64) =
-      .ok { status := .FAIL, message := wEmptyNoneFail2 } ∧
+      .ok (some { pass := 0, fail := 0, unchecked := wI64Max }) ∧
     -- Golden summary checks (incl. 0, -1, i64MaxInt, i64MinInt)
     summary { pass := 0, fail := 0, unchecked := 0 } = .ok wSummaryZero ∧
     summary { pass := wI64Max, fail := wI64Min, unchecked := -1 } = .ok wSummaryExtremes := by
-  have hBug1a : ∀ (reason : OdinString) (rc : I64),
-      ((reason.size + 52 : Nat) : Int) ≤ i64MaxInt →
+  have hFix1a : ∀ (claim : uop_Claim) (rc : I64),
+      ((claim.reason.size + 52 : Nat) : Int) ≤ i64MaxInt →
       rc.toInt < 0 →
-      verify_claim { proof := .AT_MOST_ONE, reason := reason } rc =
-        .ok { status := .PASS, message := reason } := by
-    intro reason rc hsz hneg
-    rw [verify_claim_exact { proof := .AT_MOST_ONE, reason := reason } rc hsz]
+      verify_claim claim rc =
+        .ok { status := .FAIL, message := claim.reason ++ sNegRowCount ++ odinFormatI64 rc } := by
+    intro claim rc hsz hneg
+    rw [verify_claim_exact claim rc hsz]
     unfold verifyClaimSpec
-    have h1 : (1 : I64).toInt = 1 := rfl
-    have hle : rc ≤ (1 : I64) := Int64.le_iff_toInt_le.mpr (by rw [h1]; omega)
-    dsimp only
-    simp only [hle, ↓reduceIte]
-  refine ⟨hBug1a, ?_, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact hBug1a wLimit1 (-1 : I64) (by decide) (by decide)
-  · exact hBug1a wLimit1 wI64Min (by decide) (by decide)
-  · intro c
-    unfold record
-    cases c.status <;> simp [derefMut, Bind.bind]
-  · rw [(record_exact_and_monotonic _ _).1]; rfl
-  · rw [(record_exact_and_monotonic _ _).1]; rfl
-  · rw [(record_exact_and_monotonic _ _).1]; rfl
-  · rw [verify_claim_exact _ _ (by decide)]; rfl
-  · rw [verify_claim_exact _ _ (by decide)]; rfl
+    have h0 : (0 : I64).toInt = 0 := rfl
+    have hlt : rc < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by rw [h0]; exact hneg)
+    simp only [hlt, ↓reduceIte]
+  refine ⟨hFix1a, rfl, rfl, rfl, rfl, rfl, fun _ => rfl, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [(record_exact_and_monotonic _ _).2.1]; rfl
+  · rw [(record_exact_and_monotonic _ _).2.1]; rfl
+  · rw [(record_exact_and_monotonic _ _).2.1]; rfl
   · rw [(summary_exact_and_injective _ {}).1]; rfl
   · rw [(summary_exact_and_injective _ {}).1]; rfl
 

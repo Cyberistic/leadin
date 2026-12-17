@@ -343,6 +343,30 @@ def rangeLoopU64Incl (lo hi : UInt64) (init : σ)
   else
     .ok (.done init)
 
+def rangeLoopNatU8 (cur : Nat) (rem : Nat) (s : σ)
+    (body : UInt8 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  match rem with
+  | 0 => .ok (.done s)
+  | k + 1 => do
+    match ← body (UInt8.ofNat cur) s with
+    | .cont s' => rangeLoopNatU8 (cur + 1) k s' body
+    | .brk s' => .ok (.done s')
+    | .ret r => .ok (.ret r)
+
+def rangeLoopU8 (lo hi : UInt8) (init : σ)
+    (body : UInt8 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toNat < hi.toNat then
+    rangeLoopNatU8 lo.toNat (hi.toNat - lo.toNat) init body
+  else
+    .ok (.done init)
+
+def rangeLoopU8Incl (lo hi : UInt8) (init : σ)
+    (body : UInt8 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
+  if lo.toNat <= hi.toNat then
+    rangeLoopNatU8 lo.toNat (hi.toNat - lo.toNat + 1) init body
+  else
+    .ok (.done init)
+
 def sliceLoopAux (s : Array α) (idx : Nat) (st : σ)
     (body : α → Int64 → σ → Result (LoopStep σ ρ)) : Result (LoopOut σ ρ) :=
   if h : idx < s.size then do

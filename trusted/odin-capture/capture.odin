@@ -585,6 +585,20 @@ parse_const_int_expr :: proc(expr: ^ast.Expr) -> (Odin_Type, u64, i64, bool, boo
 	case ^ast.Call_Expr:
 		id, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident)
 		if !ok || len(n.args) != 1 { return {}, 0, 0, false, false, false }
+		if id.name == "size_of" {
+			tid, tok := ast.unparen_expr(n.args[0]).derived.(^ast.Ident)
+			if !tok { return {}, 0, 0, false, false, false }
+			sz: u64 = 0
+			switch tid.name {
+			case "i8", "u8", "byte", "bool":          sz = 1
+			case "i16", "u16":                        sz = 2
+			case "i32", "u32", "f32", "rune":         sz = 4
+			case "i64", "u64", "int", "uint", "f64":  sz = 8
+			case "i128", "u128":                      sz = 16
+			case: return {}, 0, 0, false, false, false
+			}
+			return explicit_t, sz, i64(sz), true, true, true
+		}
 		kt, kok := scalar_int_kind_by_name(id.name)
 		if !kok { return {}, 0, 0, false, false, false }
 		explicit_t = Odin_Type{kind = kt}
@@ -1833,8 +1847,8 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 					pt_resolved = true
 				}
 			}
-			if pt.is_dyn || (pt.kind == .PTR && pt.elem != nil && pt.elem.is_dyn) {
-				return pos_err(fld.pos, "dynamic array parameter is unsupported (fail-closed)")
+			if pt.is_dyn {
+				return pos_err(fld.pos, "by-value dynamic array parameter is unsupported (fail-closed)")
 			}
 			if pt.kind == .STRING_BUILDER {
 				return pos_err(fld.pos, "by-value strings.Builder parameter is unsupported (fail-closed)")
@@ -3691,15 +3705,19 @@ translate_range_stmt :: proc(
 			if id.name != "_" { idx_name = id.name }
 		}
 		range_t := Odin_Type{kind = .I64}
-		if lt, lok := infer_expr_type(ctx, pinfo, &range_locals, be.left); lok && lt.kind == .U64 {
-			range_t = Odin_Type{kind = .U64}
-		} else if ht, hok := infer_expr_type(ctx, pinfo, &range_locals, be.right); hok && ht.kind == .U64 {
-			range_t = Odin_Type{kind = .U64}
+		if lt, lok := infer_expr_type(ctx, pinfo, &range_locals, be.left); lok && (lt.kind == .U64 || lt.kind == .U8) {
+			range_t = Odin_Type{kind = lt.kind}
+		} else if ht, hok := infer_expr_type(ctx, pinfo, &range_locals, be.right); hok && (ht.kind == .U64 || ht.kind == .U8) {
+			range_t = Odin_Type{kind = ht.kind}
 		}
-		lo_s, _, lerr := translate_expr(ctx, pinfo, &range_locals, be.left, range_t)
+		lo_s, lo_t, lerr := translate_expr(ctx, pinfo, &range_locals, be.left, range_t)
 		if lerr != "" { return lerr }
-		hi_s, _, herr := translate_expr(ctx, pinfo, &range_locals, be.right, range_t)
+		hi_s, hi_t, herr := translate_expr(ctx, pinfo, &range_locals, be.right, range_t)
 		if herr != "" { return herr }
+		if lo_t.kind != range_t.kind || hi_t.kind != range_t.kind {
+			if pushed_label { pop(&pinfo.loop_labels) }
+			return pos_err(rexpr.pos, "mismatched integer range bound types")
+		}
 
 		body_st := next_tmp(ctx, "bst")
 		body_sb := strings.builder_make()
@@ -3725,6 +3743,8 @@ translate_range_stmt :: proc(
 		fn_name := ""
 		if range_t.kind == .U64 {
 			fn_name = be.op.kind == .Range_Half ? "rangeLoopU64" : "rangeLoopU64Incl"
+		} else if range_t.kind == .U8 {
+			fn_name = be.op.kind == .Range_Half ? "rangeLoopU8" : "rangeLoopU8Incl"
 		} else {
 			fn_name = be.op.kind == .Range_Half ? "rangeLoop" : "rangeLoopIncl"
 		}
@@ -3737,6 +3757,140 @@ translate_range_stmt :: proc(
 		strings.write_string(sb, ") with\n")
 		emit_loop_match_tail(ctx, pinfo, sb, indent, loop_depth, &range_locals, mut_vars, loop_mut_vars)
 		return ""
+	}
+
+	// By-ref fixed-array iteration (`!ctx.sep_heap`): `for &w in p^` or `for &w in arr`
+	if len(rs.vals) >= 1 {
+		if un0, is_and0 := ast.unparen_expr(rs.vals[0]).derived.(^ast.Unary_Expr); is_and0 && un0.op.kind == .And {
+			if ctx.sep_heap {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rs.vals[0].pos, "by-ref range loop is unsupported in sep-heap mode")
+			}
+			if len(rs.vals) > 2 {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rs.pos, "range loop supports at most 2 variables")
+			}
+			elem_id, elem_ok := ast.unparen_expr(un0.expr).derived.(^ast.Ident)
+			if !elem_ok || elem_id.name == "_" {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rs.vals[0].pos, "unsupported by-ref range element variable")
+			}
+			elem_name := elem_id.name
+			loop_idx := next_tmp(ctx, "idx")
+			idx_name := ""
+			if len(rs.vals) == 2 {
+				id1, ok1 := rs.vals[1].derived.(^ast.Ident)
+				if !ok1 {
+					if pushed_label { pop(&pinfo.loop_labels) }
+					return pos_err(rs.vals[1].pos, "unsupported range index variable")
+				}
+				if id1.name != "_" { idx_name = id1.name }
+			}
+			base_name := ""
+			is_ptr_deref := false
+			arr_t := Odin_Type{}
+			if dref, is_deref := rexpr.derived.(^ast.Deref_Expr); is_deref {
+				if bid, bok := ast.unparen_expr(dref.expr).derived.(^ast.Ident); bok {
+					if bli, lok := range_locals[bid.name]; lok && bli.is_mut && bli.type.kind == .PTR && bli.type.elem != nil && bli.type.elem.kind == .ARRAY && bli.type.elem.elem != nil {
+						base_name = bid.name
+						is_ptr_deref = true
+						arr_t = bli.type.elem^
+					}
+				}
+			} else if bid, bok := rexpr.derived.(^ast.Ident); bok {
+				if bli, lok := range_locals[bid.name]; lok && bli.is_mut && bli.type.kind == .ARRAY && bli.type.elem != nil {
+					base_name = bid.name
+					is_ptr_deref = false
+					arr_t = bli.type
+				}
+			}
+			if base_name == "" || arr_t.arr_len < 0 {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rexpr.pos, "by-ref range loop only supports mutable fixed arrays or pointers to fixed arrays")
+			}
+			if elem_name == base_name || (idx_name != "" && (idx_name == base_name || elem_name == idx_name)) {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rs.pos, "by-ref range loop variable shadows base array")
+			}
+			if _, shadows := range_locals[elem_name]; shadows {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rs.vals[0].pos, "by-ref range element variable shadows existing local")
+			}
+			if idx_name != "" {
+				if _, shadows := range_locals[idx_name]; shadows {
+					if pushed_label { pop(&pinfo.loop_labels) }
+					return pos_err(rs.vals[1].pos, "by-ref range index variable shadows existing local")
+				}
+			}
+			if !stmt_ok_for_byref_range(rs.body, base_name, elem_name, idx_name) {
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return pos_err(rs.body.pos, "by-ref range loop body contains unsupported control flow, base-array aliasing, or address-of element")
+			}
+			base_lean := local_lean_name(&range_locals, base_name)
+			arr_lean_t := lean_type_name(arr_t)
+			elem_t := arr_t.elem^
+			if is_ptr_deref {
+				chk_tmp := next_tmp(ctx, "deref")
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", chk_tmp, arr_lean_t, base_lean)
+			}
+			body_st := next_tmp(ctx, "bst")
+			arr_tmp := next_tmp(ctx, "arr")
+			set_tmp := next_tmp(ctx, "set")
+			body_sb := strings.builder_make()
+			emit_unpack_state(&body_sb, indent + 4, body_st, &range_locals, mut_vars, .AS_LET_MUT)
+			if is_ptr_deref {
+				write_indent(&body_sb, indent + 4)
+				fmt.sbprintf(&body_sb, "let %s : %s := (← derefMut (%s))\n", arr_tmp, arr_lean_t, base_lean)
+			} else {
+				arr_tmp = base_lean
+			}
+			if idx_name != "" {
+				write_indent(&body_sb, indent + 4)
+				fmt.sbprintf(&body_sb, "let %s : I64 := %s\n", lean_ident(idx_name), loop_idx)
+			}
+			write_indent(&body_sb, indent + 4)
+			fmt.sbprintf(&body_sb, "let mut %s : %s := (← fixedGetI64 (%s) (%s))\n", lean_ident(elem_name), lean_type_name(elem_t), arr_tmp, loop_idx)
+			body_locals := clone_locals(&range_locals)
+			body_locals[elem_name] = Local_Info{type = elem_t, is_mut = true}
+			if idx_name != "" {
+				body_locals[idx_name] = Local_Info{type = Odin_Type{kind = .I64}, is_mut = false}
+			}
+			saved_emitted := pinfo.emitted_mut_locals
+			pinfo.emitted_mut_locals = fresh_emitted_mut_locals(&range_locals, mut_vars)
+			pinfo.emitted_mut_locals[elem_name] = true
+			saved_post := pinfo.cur_loop_post
+			pinfo.cur_loop_post = nil
+			if berr := translate_stmt(ctx, pinfo, &body_locals, rs.body, indent + 4, loop_depth + 1, mut_vars, &body_sb); berr != "" {
+				pinfo.emitted_mut_locals = saved_emitted
+				pinfo.cur_loop_post = saved_post
+				if pushed_label { pop(&pinfo.loop_labels) }
+				return berr
+			}
+			pinfo.emitted_mut_locals = saved_emitted
+			pinfo.cur_loop_post = saved_post
+			if pushed_label { pop(&pinfo.loop_labels) }
+			write_indent(&body_sb, indent + 4)
+			fmt.sbprintf(&body_sb, "let %s : %s := (← fixedSetI64 (%s) (%s) (%s))\n", set_tmp, arr_lean_t, arr_tmp, loop_idx, lean_ident(elem_name))
+			write_indent(&body_sb, indent + 4)
+			if is_ptr_deref {
+				fmt.sbprintf(&body_sb, "%s := (some (%s))\n", base_lean, set_tmp)
+			} else {
+				fmt.sbprintf(&body_sb, "%s := %s\n", base_lean, set_tmp)
+			}
+			write_indent(&body_sb, indent + 4)
+			fmt.sbprintf(&body_sb, "return LoopStep.cont %s\n", st_init)
+
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "match ← rangeLoop ((0 : I64)) ((%d : I64)) %s\n", arr_t.arr_len, st_init)
+			write_indent(sb, indent + 2)
+			fmt.sbprintf(sb, "(fun (%s : I64) (%s : %s) => do\n", loop_idx, body_st, st_type)
+			strings.write_string(sb, strings.to_string(body_sb))
+			write_indent(sb, indent + 2)
+			strings.write_string(sb, ") with\n")
+			emit_loop_match_tail(ctx, pinfo, sb, indent, loop_depth, &range_locals, mut_vars, loop_mut_vars)
+			return ""
+		}
 	}
 
 	// Slice / string iteration: `for elem in s` or `for elem, idx in s`
@@ -4947,68 +5101,204 @@ translate_expr_stmt :: proc(
 	if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "copy" {
 		return translate_copy_call(ctx, pinfo, locals, call, indent, sb)
 	}
-	// Stage 24: pure value-mode 2-arg `append(&v, x)` / `append(&s.field, x)` on local mutable dynamic arrays
+	// Stage 24/25: pure value-mode `append(target, ...)` on local/[dynamic]T ptr/struct-field dynamic arrays
 	if !ctx.sep_heap {
 		if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "append" {
-			if len(call.args) != 2 {
-				return pos_err(call.pos, "append only supports 2-argument single-element form (fail-closed)")
+			if len(call.args) < 2 {
+				return pos_err(call.pos, "append requires at least 2 arguments (fail-closed)")
 			}
-			if vu, vu_ok := ast.unparen_expr(call.args[1]).derived.(^ast.Unary_Expr); vu_ok && vu.op.kind == .Ellipsis {
-				return pos_err(call.args[1].pos, "append spread '..slice' is unsupported (fail-closed)")
-			}
-			uarg, uok := ast.unparen_expr(call.args[0]).derived.(^ast.Unary_Expr)
-			if !uok || uarg.op.kind != .And {
-				return pos_err(call.args[0].pos, "append first argument must be &target (fail-closed)")
-			}
-			target_u := ast.unparen_expr(uarg.expr)
-			if vid, vid_ok := target_u.derived.(^ast.Ident); vid_ok {
-				li, lok := locals[vid.name]
-				if !lok || !li.is_mut || is_proc_param(pinfo, vid.name) || li.type.kind != .SLICE || !li.type.is_dyn || li.type.elem == nil {
-					return pos_err(call.args[0].pos, "append target '%s' must be a mutable local [dynamic]T variable", vid.name)
+			Append_Target_Kind :: enum { LOCAL_DYN, LOCAL_STRUCT_FIELD, PTR_DYN, PTR_STRUCT_FIELD }
+			tkind: Append_Target_Kind
+			var_lean := ""
+			fld_lean := ""
+			sinfo: Struct_Info
+			elem_t: Odin_Type
+			arg0_u := ast.unparen_expr(call.args[0])
+			if uarg, uok := arg0_u.derived.(^ast.Unary_Expr); uok && uarg.op.kind == .And {
+				target_u := ast.unparen_expr(uarg.expr)
+				if vid, vid_ok := target_u.derived.(^ast.Ident); vid_ok {
+					li, lok := locals[vid.name]
+					if !lok || !li.is_mut || is_proc_param(pinfo, vid.name) || li.type.kind != .SLICE || !li.type.is_dyn || li.type.elem == nil {
+						return pos_err(call.args[0].pos, "append target '%s' must be a mutable local [dynamic]T variable", vid.name)
+					}
+					tkind = .LOCAL_DYN
+					var_lean = local_lean_name(locals, vid.name)
+					elem_t = li.type.elem^
+				} else if sel, sel_ok := target_u.derived.(^ast.Selector_Expr); sel_ok {
+					sid, sid_ok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+					if !sid_ok {
+						return pos_err(call.args[0].pos, "append struct target must be &local.field or &ptr.field (fail-closed)")
+					}
+					li, lok := locals[sid.name]
+					struct_t := Odin_Type{}
+					if lok && li.is_mut && !is_proc_param(pinfo, sid.name) && li.type.kind == .STRUCT {
+						tkind = .LOCAL_STRUCT_FIELD
+						struct_t = li.type
+					} else if lok && li.is_mut && li.type.kind == .PTR && li.type.elem != nil && li.type.elem.kind == .STRUCT {
+						tkind = .PTR_STRUCT_FIELD
+						struct_t = li.type.elem^
+					} else {
+						return pos_err(call.args[0].pos, "append struct target '%s' must be a mutable local struct or struct pointer", sid.name)
+					}
+					si, sok := find_struct_info(ctx, struct_t)
+					if !sok {
+						return pos_err(call.args[0].pos, "missing struct info for append target '%s'", sid.name)
+					}
+					sinfo = si^
+					fld_t := Odin_Type{}
+					found := false
+					for f in sinfo.fields {
+						if f.name == sel.field.name { fld_t = f.type; found = true; break }
+					}
+					if !found || fld_t.kind != .SLICE || !fld_t.readonly_dyn || fld_t.elem == nil {
+						return pos_err(call.args[0].pos, "append field '%s.%s' must be a [dynamic]T struct field", sid.name, sel.field.name)
+					}
+					var_lean = local_lean_name(locals, sid.name)
+					fld_lean = lean_ident(sel.field.name)
+					elem_t = fld_t.elem^
+				} else {
+					return pos_err(call.args[0].pos, "unsupported append target (only &local, &local.field, ptr, or &ptr.field supported)")
 				}
-				vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], li.type.elem^)
+			} else if pid, pid_ok := arg0_u.derived.(^ast.Ident); pid_ok {
+				li, lok := locals[pid.name]
+				if !lok || !li.is_mut || li.type.kind != .PTR || li.type.elem == nil || li.type.elem.kind != .SLICE || !li.type.elem.is_dyn || li.type.elem.elem == nil {
+					return pos_err(call.args[0].pos, "append pointer target '%s' must be a mutable ^[dynamic]T pointer", pid.name)
+				}
+				tkind = .PTR_DYN
+				var_lean = local_lean_name(locals, pid.name)
+				elem_t = li.type.elem.elem^
+			} else {
+				return pos_err(call.args[0].pos, "append first argument must be &target or ^[dynamic]T pointer (fail-closed)")
+			}
+
+			// Check for spread `..slice` (strictly 2-arg form only, non-nullable matching slice)
+			extract_spread_expr :: proc(a: ^ast.Expr) -> (^ast.Expr, bool) {
+				ua := ast.unparen_expr(a)
+				if ell, is_ell := ua.derived.(^ast.Ellipsis); is_ell && ell.expr != nil {
+					return ell.expr, true
+				}
+				if vu, vu_ok := ua.derived.(^ast.Unary_Expr); vu_ok && vu.op.kind == .Ellipsis && vu.expr != nil {
+					return vu.expr, true
+				}
+				return nil, false
+			}
+			has_spread := call.ellipsis.kind != .Invalid
+			if !has_spread {
+				for a in call.args[1:] {
+					if _, sok := extract_spread_expr(a); sok {
+						has_spread = true
+						break
+					}
+				}
+			}
+			if has_spread {
+				if len(call.args) != 2 {
+					return pos_err(call.pos, "append spread '..slice' only supports 2-argument form (fail-closed)")
+				}
+				spread_inner := call.args[1]
+				if si, sok := extract_spread_expr(call.args[1]); sok {
+					spread_inner = si
+				}
+				elem_copy := new(Odin_Type)
+				elem_copy^ = elem_t
+				exp_slice := Odin_Type{kind = .SLICE, elem = elem_copy}
+				vs, vt, verr := translate_expr(ctx, pinfo, locals, spread_inner, exp_slice)
 				if verr != "" { return verr }
-				if !types_equal(vt, li.type.elem^) {
-					return pos_err(call.args[1].pos, "append element type mismatch")
+				if vt.kind != .SLICE || vt.nullable || vt.elem == nil || !types_equal(vt.elem^, elem_t) {
+					return pos_err(call.args[1].pos, "append spread '..slice' requires a non-nullable slice with matching element type (fail-closed)")
 				}
-				bl := local_lean_name(locals, vid.name)
-				write_indent(sb, indent)
-				fmt.sbprintf(sb, "%s := (%s).push (%s)\n", bl, bl, vs)
+				switch tkind {
+				case .LOCAL_DYN:
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "%s := ((%s) ++ (%s))\n", var_lean, var_lean, vs)
+				case .LOCAL_STRUCT_FIELD:
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "%s := (%c %s with %s := (((%s).%s) ++ (%s)) } : %s)\n", var_lean, '{', var_lean, fld_lean, var_lean, fld_lean, vs, sinfo.lean_name)
+				case .PTR_DYN:
+					vtmp := next_tmp(ctx, "appv")
+					dtmp := next_tmp(ctx, "appd")
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "let %s : %s := (%s)\n", vtmp, lean_type_name(exp_slice), vs)
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, lean_type_name(exp_slice), var_lean)
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "%s := (some (((%s) ++ (%s))))\n", var_lean, dtmp, vtmp)
+				case .PTR_STRUCT_FIELD:
+					vtmp := next_tmp(ctx, "appv")
+					dtmp := next_tmp(ctx, "appd")
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "let %s : %s := (%s)\n", vtmp, lean_type_name(exp_slice), vs)
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, sinfo.lean_name, var_lean)
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "%s := (some ((%c %s with %s := (((%s).%s) ++ (%s)) } : %s)))\n", var_lean, '{', dtmp, fld_lean, dtmp, fld_lean, vtmp, sinfo.lean_name)
+				}
 				return ""
 			}
-			if sel, sel_ok := target_u.derived.(^ast.Selector_Expr); sel_ok {
-				sid, sid_ok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
-				if !sid_ok {
-					return pos_err(call.args[0].pos, "append struct target must be &local.field (fail-closed)")
-				}
-				li, lok := locals[sid.name]
-				if !lok || !li.is_mut || is_proc_param(pinfo, sid.name) || li.type.kind != .STRUCT {
-					return pos_err(call.args[0].pos, "append struct target '%s' must be a mutable local struct variable", sid.name)
-				}
-				sinfo, sok := find_struct_info(ctx, li.type)
-				if !sok {
-					return pos_err(call.args[0].pos, "missing struct info for append target '%s'", sid.name)
-				}
-				fld_t := Odin_Type{}
-				found := false
-				for f in sinfo.fields {
-					if f.name == sel.field.name { fld_t = f.type; found = true; break }
-				}
-				if !found || fld_t.kind != .SLICE || !fld_t.readonly_dyn || fld_t.elem == nil {
-					return pos_err(call.args[0].pos, "append field '%s.%s' must be a [dynamic]T struct field", sid.name, sel.field.name)
-				}
-				vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], fld_t.elem^)
+
+			// Single- or multi-element append: translate all element arguments left-to-right
+			val_strs := make([dynamic]string, 0, len(call.args) - 1)
+			for a in call.args[1:] {
+				vs, vt, verr := translate_expr(ctx, pinfo, locals, a, elem_t)
 				if verr != "" { return verr }
-				if !types_equal(vt, fld_t.elem^) {
-					return pos_err(call.args[1].pos, "append element type mismatch")
+				if !types_equal(vt, elem_t) {
+					return pos_err(a.pos, "append element type mismatch")
 				}
-				sl := local_lean_name(locals, sid.name)
-				fl := lean_ident(sel.field.name)
+				append(&val_strs, vs)
+			}
+			// Preserve exact Stage 24 emission for 2-arg local forms (0-byte capture diff)
+			if len(val_strs) == 1 && tkind == .LOCAL_DYN {
 				write_indent(sb, indent)
-				fmt.sbprintf(sb, "%s := (%c %s with %s := ((%s).%s).push (%s) } : %s)\n", sl, '{', sl, fl, sl, fl, vs, sinfo.lean_name)
+				fmt.sbprintf(sb, "%s := (%s).push (%s)\n", var_lean, var_lean, val_strs[0])
 				return ""
 			}
-			return pos_err(call.args[0].pos, "unsupported append target (only &local or &local.field supported)")
+			if len(val_strs) == 1 && tkind == .LOCAL_STRUCT_FIELD {
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := (%c %s with %s := ((%s).%s).push (%s) } : %s)\n", var_lean, '{', var_lean, fld_lean, var_lean, fld_lean, val_strs[0], sinfo.lean_name)
+				return ""
+			}
+			// Bind all element arguments left-to-right before mutating/dereferencing target
+			el_lean_t := lean_type_name(elem_t)
+			val_tmps := make([dynamic]string, 0, len(val_strs))
+			for vs in val_strs {
+				vt := next_tmp(ctx, "appv")
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let %s : %s := (%s)\n", vt, el_lean_t, vs)
+				append(&val_tmps, vt)
+			}
+			chain_pushes :: proc(base: string, tmps: []string) -> string {
+				cur := base
+				for t in tmps {
+					cur = fmt.tprintf("(%s).push (%s)", cur, t)
+				}
+				return cur
+			}
+			switch tkind {
+			case .LOCAL_DYN:
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := %s\n", var_lean, chain_pushes(var_lean, val_tmps[:]))
+			case .LOCAL_STRUCT_FIELD:
+				base := fmt.tprintf("(%s).%s", var_lean, fld_lean)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := (%c %s with %s := %s } : %s)\n", var_lean, '{', var_lean, fld_lean, chain_pushes(base, val_tmps[:]), sinfo.lean_name)
+			case .PTR_DYN:
+				elem_copy := new(Odin_Type)
+				elem_copy^ = elem_t
+				slice_lean_t := lean_type_name(Odin_Type{kind = .SLICE, elem = elem_copy})
+				dtmp := next_tmp(ctx, "appd")
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, slice_lean_t, var_lean)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := (some (%s))\n", var_lean, chain_pushes(dtmp, val_tmps[:]))
+			case .PTR_STRUCT_FIELD:
+				dtmp := next_tmp(ctx, "appd")
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, sinfo.lean_name, var_lean)
+				base := fmt.tprintf("(%s).%s", dtmp, fld_lean)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := (some ((%c %s with %s := %s } : %s)))\n", var_lean, '{', dtmp, fld_lean, chain_pushes(base, val_tmps[:]), sinfo.lean_name)
+			}
+			return ""
 		}
 	}
 	// strings.write_byte / strings.write_string / strings.write_bytes / strings.write_i64
@@ -6794,6 +7084,9 @@ emit_scalar_cast :: proc(from_t, to_t: Odin_Type, inner: string, pos: tokenizer.
 	}
 	if to_t.kind == .U32 && from_t.kind == .U16 {
 		return fmt.tprintf("(u16ToU32 (%s))", inner), ""
+	}
+	if to_t.kind == .U8 && from_t.kind == .I32 {
+		return fmt.tprintf("(i64ToU8 (i32ToI64 (%s)))", inner), ""
 	}
 	if to_t.kind == .U16 && from_t.kind == .U32 {
 		return fmt.tprintf("(u32ToU16 (%s))", inner), ""
@@ -8608,6 +8901,8 @@ parse_rune_byte :: proc(text: string) -> (u8, bool) {
 		case 'n':  return '\n', true
 		case 'r':  return '\r', true
 		case 't':  return '\t', true
+		case 'f':  return '\f', true
+		case 'v':  return '\v', true
 		case '\\': return '\\', true
 		case '\'': return '\'', true
 		case '0':  return 0, true
@@ -9966,6 +10261,7 @@ extract_addr_of_mut_local :: proc(locals: ^map[string]Local_Info, expr: ^ast.Exp
 	li, ok := locals[id.name]
 	if !ok || !li.is_mut { return "", false }
 	if !types_equal(li.type, ptr_t.elem^) { return "", false }
+	if ptr_t.elem.is_dyn != li.type.is_dyn { return "", false }
 	return id.name, true
 }
 
@@ -10871,4 +11167,119 @@ resolve_ro_string_global :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokeni
 	ctx.visited_ro_string_globals[key] = true
 	append(&ctx.ordered_ro_string_globals, rsg)
 	return rsg, ""
+}
+
+@(private)
+expr_mentions_ident :: proc(expr: ^ast.Expr, name: string) -> bool {
+	if expr == nil { return false }
+	#partial switch e in expr.derived {
+	case ^ast.Ident:
+		return e.name == name
+	case ^ast.Paren_Expr:
+		return expr_mentions_ident(e.expr, name)
+	case ^ast.Unary_Expr:
+		return expr_mentions_ident(e.expr, name)
+	case ^ast.Deref_Expr:
+		return expr_mentions_ident(e.expr, name)
+	case ^ast.Selector_Expr:
+		return expr_mentions_ident(e.expr, name)
+	case ^ast.Index_Expr:
+		return expr_mentions_ident(e.expr, name) || expr_mentions_ident(e.index, name)
+	case ^ast.Binary_Expr:
+		return expr_mentions_ident(e.left, name) || expr_mentions_ident(e.right, name)
+	case ^ast.Call_Expr:
+		if expr_mentions_ident(e.expr, name) { return true }
+		for a in e.args {
+			if expr_mentions_ident(a, name) { return true }
+		}
+		return false
+	case ^ast.Type_Cast:
+		return expr_mentions_ident(e.expr, name)
+	case ^ast.Ternary_If_Expr:
+		return expr_mentions_ident(e.cond, name) || expr_mentions_ident(e.x, name) || expr_mentions_ident(e.y, name)
+	case ^ast.Basic_Lit, ^ast.Implicit_Selector_Expr:
+		return false
+	}
+	return true
+}
+
+@(private)
+expr_ok_for_byref_range :: proc(expr: ^ast.Expr, base_name, elem_name: string) -> bool {
+	if expr == nil { return true }
+	#partial switch e in expr.derived {
+	case ^ast.Ident:
+		return e.name != base_name
+	case ^ast.Basic_Lit, ^ast.Implicit_Selector_Expr:
+		return true
+	case ^ast.Paren_Expr:
+		return expr_ok_for_byref_range(e.expr, base_name, elem_name)
+	case ^ast.Unary_Expr:
+		if e.op.kind == .And && expr_mentions_ident(e.expr, elem_name) {
+			return false
+		}
+		return expr_ok_for_byref_range(e.expr, base_name, elem_name)
+	case ^ast.Deref_Expr:
+		return expr_ok_for_byref_range(e.expr, base_name, elem_name)
+	case ^ast.Binary_Expr:
+		return expr_ok_for_byref_range(e.left, base_name, elem_name) &&
+			expr_ok_for_byref_range(e.right, base_name, elem_name)
+	case ^ast.Selector_Expr:
+		return expr_ok_for_byref_range(e.expr, base_name, elem_name)
+	case ^ast.Index_Expr:
+		return expr_ok_for_byref_range(e.expr, base_name, elem_name) &&
+			expr_ok_for_byref_range(e.index, base_name, elem_name)
+	case ^ast.Type_Cast:
+		return expr_ok_for_byref_range(e.expr, base_name, elem_name)
+	case ^ast.Ternary_If_Expr:
+		return expr_ok_for_byref_range(e.cond, base_name, elem_name) &&
+			expr_ok_for_byref_range(e.x, base_name, elem_name) &&
+			expr_ok_for_byref_range(e.y, base_name, elem_name)
+	case ^ast.Call_Expr:
+		if !expr_ok_for_byref_range(e.expr, base_name, elem_name) { return false }
+		for a in e.args {
+			if !expr_ok_for_byref_range(a, base_name, elem_name) { return false }
+		}
+		return true
+	}
+	return false
+}
+
+@(private)
+stmt_ok_for_byref_range :: proc(stmt: ^ast.Stmt, base_name, elem_name, idx_name: string) -> bool {
+	if stmt == nil { return true }
+	#partial switch s in stmt.derived {
+	case ^ast.Block_Stmt:
+		for st in s.stmts {
+			if !stmt_ok_for_byref_range(st, base_name, elem_name, idx_name) { return false }
+		}
+		return true
+	case ^ast.Assign_Stmt:
+		for lhs in s.lhs {
+			if !expr_ok_for_byref_range(lhs, base_name, elem_name) { return false }
+		}
+		for rhs in s.rhs {
+			if !expr_ok_for_byref_range(rhs, base_name, elem_name) { return false }
+		}
+		return true
+	case ^ast.Value_Decl:
+		for nm in s.names {
+			if id, ok := nm.derived.(^ast.Ident); ok && (id.name == base_name || id.name == elem_name || (idx_name != "" && id.name == idx_name)) {
+				return false
+			}
+		}
+		for v in s.values {
+			if !expr_ok_for_byref_range(v, base_name, elem_name) { return false }
+		}
+		return true
+	case ^ast.If_Stmt:
+		return stmt_ok_for_byref_range(s.init, base_name, elem_name, idx_name) &&
+			expr_ok_for_byref_range(s.cond, base_name, elem_name) &&
+			stmt_ok_for_byref_range(s.body, base_name, elem_name, idx_name) &&
+			stmt_ok_for_byref_range(s.else_stmt, base_name, elem_name, idx_name)
+	case ^ast.Expr_Stmt:
+		return expr_ok_for_byref_range(s.expr, base_name, elem_name)
+	case ^ast.Empty_Stmt:
+		return true
+	}
+	return false
 }

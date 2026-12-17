@@ -120,8 +120,33 @@ def scanSpec (src : OdinString) (limit stop_after : I64) (lines : Bool) : Scan :
 
 /-- Pure reference specification for `json.nesting_exceeds`. -/
 def nestingExceedsSpec (src : OdinString) (limit : I64) : I64 × Bool :=
-  let sc := scanSpec src limit (0 : I64) false
+  let sc := scanSpec src limit (0 : I64) true
   (sc.pos, sc.deep)
+
+/-- Independent pure nesting-depth tracker (tracks only `(depth, in_string, escaped)` with
+    no early-return bypass on `{` or `[` unless `depth + 1 > limit`). -/
+def nestingDepthLoop (limit : I64) : Nat → List U8 → I64 → Bool → Bool → I64 × Bool
+  | _, [], _, _, _ => ((0 : I64), false)
+  | idx, c :: cs, depth, in_string, escaped =>
+    if in_string then
+      if escaped then nestingDepthLoop limit (idx + 1) cs depth true false
+      else if c == (92 : U8) then nestingDepthLoop limit (idx + 1) cs depth true true
+      else if c == (34 : U8) then nestingDepthLoop limit (idx + 1) cs depth false false
+      else nestingDepthLoop limit (idx + 1) cs depth true false
+    else if c == (34 : U8) then
+      nestingDepthLoop limit (idx + 1) cs depth true false
+    else if c == (91 : U8) || c == (123 : U8) then
+      let depth' := depth + (1 : I64)
+      if depth' > limit then (Int64.ofInt (idx : Int), true)
+      else nestingDepthLoop limit (idx + 1) cs depth' false false
+    else if c == (125 : U8) || c == (93 : U8) then
+      let depth' := if depth > (0 : I64) then depth - (1 : I64) else depth
+      nestingDepthLoop limit (idx + 1) cs depth' false false
+    else
+      nestingDepthLoop limit (idx + 1) cs depth false false
+
+def nestingDepthSpec (src : OdinString) (limit : I64) : I64 × Bool :=
+  nestingDepthLoop limit 0 src.toList (0 : I64) false false
 
 /-! ## Concrete Witnesses & Real-Bug Inputs -/
 
@@ -137,8 +162,12 @@ def wValidNdjson : OdinString :=
 /-- `[[[{}]]]` (depth 4 array; exceeds `limit = 2` at byte 2). -/
 def wDeepArray : OdinString := #[91, 91, 91, 123, 125, 93, 93, 93]
 
--- Real bug witnesses
-/-- Bug 1: Deeply nested object `{{{{{}}}}}` bypasses `nesting_exceeds` with `limit = 1`! -/
+/-- Fix witness: `{"a":"{{{{{}}\"{{{"}` (deep braces inside string with escaped quote, depth 1). -/
+def wObjStringBraces : OdinString :=
+  #[123, 34, 97, 34, 58, 34, 123, 123, 123, 123, 123, 125, 125, 92, 34, 123, 123, 123, 34, 125]
+
+-- Fixed & remaining witnesses
+/-- Fixed Bug 1: Deeply nested object `{{{{{}}}}}` now caught by `nesting_exceeds` with `limit = 1` at byte 1! -/
 def wBugDeepObj : OdinString := #[123, 123, 123, 123, 123, 125, 125, 125, 125, 125]
 
 /-- Bug 2a: UTF-8 BOM + `{}` (`\xEF\xBB\xBF{}`) rejected by `starts_object`. -/

@@ -6,6 +6,10 @@ open TinyQueryVerified.Stage24OracleCaptured
 
 namespace TinyQueryVerified.Stage24OracleSpec
 
+def sNegRowCount : OdinString :=
+  #[58, 32, 110, 101, 103, 97, 116, 105, 118, 101, 32,
+    114, 111, 119, 32, 99, 111, 117, 110, 116, 32] -- ": negative row count "
+
 def sUncheckedPrefix : OdinString :=
   #[117, 110, 99, 104, 101, 99, 107, 101, 100, 58, 32] -- "unchecked: "
 
@@ -28,31 +32,38 @@ def sSpaceUncheckedEq : OdinString :=
 
 /-- Reference specification of `oracle.odin:verify_claim`. -/
 def verifyClaimSpec (claim : uop_Claim) (row_count : I64) : Check :=
-  match claim.proof with
-  | .UNKNOWN =>
-    { status := .UNCHECKED, message := sUncheckedPrefix ++ claim.reason }
-  | .NONE =>
-    if row_count == (0 : I64) then
-      { status := .PASS, message := claim.reason }
-    else
-      { status := .FAIL, message := claim.reason ++ sExp0 ++ odinFormatI64 row_count }
-  | .AT_MOST_ONE =>
-    if row_count <= (1 : I64) then
-      { status := .PASS, message := claim.reason }
-    else
-      { status := .FAIL, message := claim.reason ++ sExpAtMost1 ++ odinFormatI64 row_count }
-  | .EXACTLY_ONE =>
-    if row_count == (1 : I64) then
-      { status := .PASS, message := claim.reason }
-    else
-      { status := .FAIL, message := claim.reason ++ sExpExactly1 ++ odinFormatI64 row_count }
+  if row_count < (0 : I64) then
+    { status := .FAIL, message := claim.reason ++ sNegRowCount ++ odinFormatI64 row_count }
+  else
+    match claim.proof with
+    | .UNKNOWN =>
+      { status := .UNCHECKED, message := sUncheckedPrefix ++ claim.reason }
+    | .NONE =>
+      if row_count == (0 : I64) then
+        { status := .PASS, message := claim.reason }
+      else
+        { status := .FAIL, message := claim.reason ++ sExp0 ++ odinFormatI64 row_count }
+    | .AT_MOST_ONE =>
+      if row_count <= (1 : I64) then
+        { status := .PASS, message := claim.reason }
+      else
+        { status := .FAIL, message := claim.reason ++ sExpAtMost1 ++ odinFormatI64 row_count }
+    | .EXACTLY_ONE =>
+      if row_count == (1 : I64) then
+        { status := .PASS, message := claim.reason }
+      else
+        { status := .FAIL, message := claim.reason ++ sExpExactly1 ++ odinFormatI64 row_count }
+
+/-- Saturating signed 64-bit increment (clamps at `i64MaxInt` without wraparound). -/
+def satInc (x : I64) : I64 :=
+  if x < Int64.ofInt i64MaxInt then x + (1 : I64) else x
 
 /-- Reference specification of `oracle.odin:record` on a non-nil `Coverage`. -/
 def recordSpec (cov : Coverage) (c : Check) : Coverage :=
   match c.status with
-  | .PASS => { cov with pass := cov.pass + (1 : I64) }
-  | .FAIL => { cov with fail := cov.fail + (1 : I64) }
-  | .UNCHECKED => { cov with unchecked := cov.unchecked + (1 : I64) }
+  | .PASS => { cov with pass := satInc cov.pass }
+  | .FAIL => { cov with fail := satInc cov.fail }
+  | .UNCHECKED => { cov with unchecked := satInc cov.unchecked }
 
 /-- Reference specification of `oracle.odin:summary`. -/
 def summarySpec (cov : Coverage) : OdinString :=

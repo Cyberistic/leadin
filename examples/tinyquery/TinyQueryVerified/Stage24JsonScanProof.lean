@@ -837,8 +837,109 @@ private theorem nesting_exceeds_ok_exact (src : OdinString) (limit : I64)
     (hmax : (src.size : Int) ≤ i64MaxInt) :
     nesting_exceeds src limit = Result.ok (nestingExceedsSpec src limit) := by
   unfold nesting_exceeds nestingExceedsSpec
-  rw [scan_ok_exact src limit (0 : I64) false hmax, result_bind_ok]
+  rw [scan_ok_exact src limit (0 : I64) true hmax, result_bind_ok]
   rfl
+
+private theorem scanListSpec_lines_depth_eq (limit : I64) :
+    ∀ (idx : Nat) (cs : List U8) (st : ScanState),
+      st.sc.pos = (0 : I64) →
+      st.sc.deep = false →
+      (st.in_string = false → st.escaped = false) →
+      let sc := scanListSpec limit (0 : I64) true idx cs st
+      (sc.pos, sc.deep) = nestingDepthLoop limit idx cs st.depth st.in_string st.escaped := by
+  intro idx cs
+  induction cs generalizing idx with
+  | nil =>
+    intro st hpos hdeep _
+    simp [scanListSpec, nestingDepthLoop, hpos, hdeep]
+  | cons c cs ih =>
+    intro st hpos hdeep hesc0
+    rcases st with ⟨depth, escaped, in_string, sc⟩
+    dsimp only at hpos hdeep hesc0 ⊢
+    unfold scanListSpec nestingDepthLoop scanStepSpec
+    dsimp only
+    cases in_string
+    · have hescF : escaped = false := hesc0 rfl
+      subst hescF
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hsc1 :
+          let sc1 : Scan :=
+            if depth == (0 : I64) then
+              if c == (32 : U8) || c == (9 : U8) || c == (10 : U8) || c == (13 : U8) || c == (123 : U8) then sc
+              else if c == (44 : U8) || c == (93 : U8) then { sc with stray := true }
+              else { sc with stray := true }
+            else sc
+          sc1.pos = (0 : I64) ∧ sc1.deep = false := by
+        dsimp only
+        split
+        · split
+          · exact ⟨hpos, hdeep⟩
+          · split <;> exact ⟨hpos, hdeep⟩
+        · exact ⟨hpos, hdeep⟩
+      generalize hsc1_eq : (if (depth == (0 : I64)) = true then
+            if (c == (32 : U8) || c == (9 : U8) || c == (10 : U8) || c == (13 : U8) || c == (123 : U8)) = true then sc
+            else if (c == (44 : U8) || c == (93 : U8)) = true then { sc with stray := true }
+            else { sc with stray := true }
+          else sc) = sc1 at hsc1 ⊢
+      obtain ⟨hpos1, hdeep1⟩ := hsc1
+      cases hq : (c == (34 : U8))
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases hob : (c == (91 : U8) || c == (123 : U8))
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hcb : (c == (125 : U8))
+          · simp only [Bool.false_eq_true, ↓reduceIte]
+            cases hrb : (c == (93 : U8))
+            · simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_self]
+              exact ih (idx + 1) ⟨depth, false, false, sc1⟩ hpos1 hdeep1 (fun _ => rfl)
+            · simp only [↓reduceIte, Bool.or_true]
+              exact ih (idx + 1) ⟨if depth > (0 : I64) then depth - (1 : I64) else depth, false, false, sc1⟩ hpos1 hdeep1 (fun _ => rfl)
+          · simp only [↓reduceIte, Bool.true_or]
+            cases hd : (depth == (0 : I64) + (1 : I64))
+            · simp only [Bool.false_eq_true, ↓reduceIte]
+              exact ih (idx + 1) ⟨if depth > (0 : I64) then depth - (1 : I64) else depth, false, false, sc1⟩ hpos1 hdeep1 (fun _ => rfl)
+            · have hstop0 : ((0 : I64) > (0 : I64)) = false := by decide
+              simp only [↓reduceIte, hstop0, Bool.false_eq_true]
+              exact ih (idx + 1) ⟨if depth > (0 : I64) then depth - (1 : I64) else depth, false, false,
+                { sc1 with ends := sc1.ends.push (Int64.ofInt (idx : Int) + (1 : I64)) }⟩ hpos1 hdeep1 (fun _ => rfl)
+        · simp only [↓reduceIte]
+          cases h1 : (c == (91 : U8) && depth == (0 : I64))
+          · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.and_false]
+            by_cases hgt : depth + (1 : I64) > limit
+            · simp [hgt]
+            · simp only [hgt, ↓reduceIte]
+              let sc2 := if (c == (123 : U8) && depth + (1 : I64) == (0 : I64) + (1 : I64) && sc1.ends.size == 0) = true then
+                { sc1 with first := Int64.ofInt (idx : Int) } else sc1
+              have hsc2 : sc2.pos = (0 : I64) ∧ sc2.deep = false := by
+                dsimp only [sc2]; split <;> exact ⟨hpos1, hdeep1⟩
+              exact ih (idx + 1) ⟨depth + (1 : I64), false, false, sc2⟩ hsc2.1 hsc2.2 (fun _ => rfl)
+          · simp only [↓reduceIte]
+            by_cases hgt : depth + (1 : I64) > limit
+            · simp [hgt]
+            · simp only [hgt, ↓reduceIte]
+              exact ih (idx + 1) ⟨depth + (1 : I64), false, false, { sc1 with stray := true }⟩ hpos1 hdeep1 (fun _ => rfl)
+      · simp only [↓reduceIte]
+        exact ih (idx + 1) ⟨depth, false, true, sc1⟩ hpos1 hdeep1 (fun h => nomatch h)
+    · simp only [↓reduceIte]
+      cases escaped
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases hbs : (c == (92 : U8))
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hq : (c == (34 : U8))
+          · simp only [Bool.false_eq_true, ↓reduceIte]
+            exact ih (idx + 1) ⟨depth, false, true, sc⟩ hpos hdeep (fun h => nomatch h)
+          · simp only [↓reduceIte]
+            exact ih (idx + 1) ⟨depth, false, false, sc⟩ hpos hdeep (fun _ => rfl)
+        · simp only [↓reduceIte]
+          exact ih (idx + 1) ⟨depth, true, true, sc⟩ hpos hdeep (fun h => nomatch h)
+      · simp only [↓reduceIte]
+        exact ih (idx + 1) ⟨depth, false, true, sc⟩ hpos hdeep (fun h => nomatch h)
+
+private theorem nesting_exceeds_depth_exact (src : OdinString) (limit : I64)
+    (hmax : (src.size : Int) ≤ i64MaxInt) :
+    nesting_exceeds src limit = Result.ok (nestingDepthSpec src limit) := by
+  rw [nesting_exceeds_ok_exact src limit hmax]
+  unfold nestingExceedsSpec scanSpec nestingDepthSpec
+  exact congrArg Result.ok (scanListSpec_lines_depth_eq limit 0 src.toList (scanInitState true) rfl rfl (fun _ => rfl))
 
 theorem scan_and_nesting_exceeds_exact :
     (∀ (src : OdinString) (limit stop_after : I64) (lines : Bool),
@@ -846,7 +947,7 @@ theorem scan_and_nesting_exceeds_exact :
       scan src limit stop_after lines = Result.ok (scanSpec src limit stop_after lines)) ∧
     (∀ (src : OdinString) (limit : I64),
       (src.size : Int) ≤ i64MaxInt →
-      nesting_exceeds src limit = Result.ok (nestingExceedsSpec src limit)) ∧
+      nesting_exceeds src limit = Result.ok (nestingDepthSpec src limit)) ∧
     (∀ (src : OdinString) (limit stop_after : I64) (lines : Bool),
       (scanSpec src limit stop_after lines).lines = lines ∧
       (scanSpec src limit stop_after lines).ends.size ≤ src.size) ∧
@@ -857,7 +958,7 @@ theorem scan_and_nesting_exceeds_exact :
       pos := 0, first := 0, deep := false, array := false, lines := true, stray := false,
       ends := #[7, 15] }) ∧
     (nesting_exceeds wDeepArray 2 = Result.ok (2, true)) := by
-  refine ⟨scan_ok_exact, nesting_exceeds_ok_exact, ?_, ?_, ?_, ?_⟩
+  refine ⟨scan_ok_exact, nesting_exceeds_depth_exact, ?_, ?_, ?_, ?_⟩
   · intro src limit stop_after lines
     unfold scanSpec
     have hb := scanListSpec_bounds limit stop_after lines 0 src.toList (scanInitState lines)
@@ -868,65 +969,91 @@ theorem scan_and_nesting_exceeds_exact :
     exact congrArg Result.ok (by decide +kernel)
   · rw [scan_ok_exact wValidNdjson 128 0 true (by decide)]
     exact congrArg Result.ok (by decide +kernel)
-  · rw [nesting_exceeds_ok_exact wDeepArray 2 (by decide)]
+  · rw [nesting_exceeds_depth_exact wDeepArray 2 (by decide)]
     exact congrArg Result.ok (by decide +kernel)
 
-/-! ## 5. Machine-Checked Real Bugs in Unmodified `runtime/json/json.odin` -/
+/-! ## 5. Machine-Checked Stage 25 Fix-Correctness for `nesting_exceeds` & Remaining `scan` Notes -/
 
-theorem json_scan_real_bugs :
-    -- Bug 1 (CRITICAL, UNIVERSAL): `nesting_exceeds` completely bypassed on EVERY `{`-prefixed
-    -- JSON object / NDJSON input of ANY nesting depth and ANY `limit` (even `limit = 0` or `-1`)!
+theorem json_scan_bugfixes :
+    -- Fix 1a (CRITICAL, UNIVERSAL): Every `{`-prefixed JSON input now triggers `nesting_exceeds`
+    -- at byte 0 whenever `limit < 1` (eliminating the universal `{`-prefix bypass)!
     (∀ (src : OdinString) (limit : I64),
       (src.size : Int) ≤ i64MaxInt →
+      limit < (1 : I64) →
       ∀ (hpos : 0 < src.size), src[0]'hpos = (123 : U8) →
-      nesting_exceeds src limit = Result.ok (0, false)) ∧
-    -- Concrete Bug 1 witness: 5-deep nested object `{{{{{}}}}}` bypasses `limit = 1`
-    (nesting_exceeds wBugDeepObj 1 = Result.ok (0, false)) ∧
-    -- Bug 2: UTF-8 BOM breaks `starts_object` (`false` on BOM+`{}`), yet silently passes `scan` on BOM+`[{}]`
+      nesting_exceeds src limit = Result.ok (0, true)) ∧
+    -- Fix 1b (UNIVERSAL): Every `{{`-prefixed JSON input now triggers `nesting_exceeds`
+    -- at byte 1 whenever `limit = 1`!
+    (∀ (src : OdinString),
+      (src.size : Int) ≤ i64MaxInt →
+      ∀ (hpos : 1 < src.size), src[0]'(Nat.zero_lt_of_lt hpos) = (123 : U8) → src[1]'hpos = (123 : U8) →
+      nesting_exceeds src (1 : I64) = Result.ok (1, true)) ∧
+    -- Concrete Fix 1 witnesses: `{{{{{}}}}}` caught at byte 1 (`limit = 1`),
+    -- while braces inside strings (`wObjStringBraces`) remain safe (`(0, false)`).
+    (nesting_exceeds wBugDeepObj 1 = Result.ok (1, true)) ∧
+    (nesting_exceeds wObjStringBraces 1 = Result.ok (0, false)) ∧
+    -- Remaining `scan` / `starts_object` observations preserved for full transparency:
     (starts_object wBugBomObj = Result.ok false ∧
      (scan wBugBomArr 128 0 false = Result.ok {
        pos := 0, first := 4, deep := false, array := true, lines := false, stray := false, ends := #[6] })) ∧
-    -- Bug 3: Leading junk, trailing junk, and multiple top-level arrays silently accepted in array mode
     (scan wBugLeadJunk 128 0 false = Result.ok {
        pos := 0, first := 4, deep := false, array := true, lines := false, stray := false, ends := #[6] } ∧
      scan wBugTrailJunk 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[3] } ∧
      scan wBugTwoArrays 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[3, 7] }) ∧
-    -- Bug 4: Mismatched bracket/brace confusion (`}` closes `[`, `]` closes `{`) without `stray`
     (scan wBugMismatchClose 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[10] } ∧
      scan wBugMismatchBracket 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[] }) ∧
-    -- Bug 5: Truncated strings and trailing truncated NDJSON records silently accepted (`stray = false`)
     (scan wBugTruncStr 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[] } ∧
      scan wBugTruncNdjson 128 0 true = Result.ok {
        pos := 0, first := 0, deep := false, array := false, lines := true, stray := false, ends := #[7] }) ∧
-    -- Bug 6: Unescaped RFC 8259 control char `\n` inside string silently accepted; JSON5 comment rejected
     (scan wBugRawNewlineInStr 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[12] } ∧
      starts_object wBugJson5Comment = Result.ok false ∧
      scan wBugJson5Comment 128 0 true = Result.ok {
        pos := 0, first := 4, deep := false, array := false, lines := true, stray := true, ends := #[6] }) ∧
-    -- Bug 7: Missing commas in array mode and multiple objects on one line in NDJSON mode accepted
     (scan wBugMissingComma 128 0 false = Result.ok {
        pos := 0, first := 1, deep := false, array := true, lines := false, stray := false, ends := #[3, 5] } ∧
      scan wBugSameLineNdjson 128 0 true = Result.ok {
        pos := 0, first := 0, deep := false, array := false, lines := true, stray := false, ends := #[2, 4] }) := by
-  have hbug1_univ : ∀ (src : OdinString) (limit : I64),
+  have hfix1a : ∀ (src : OdinString) (limit : I64),
       (src.size : Int) ≤ i64MaxInt →
+      limit < (1 : I64) →
       ∀ (hpos : 0 < src.size), src[0]'hpos = (123 : U8) →
-      nesting_exceeds src limit = Result.ok (0, false) := by
-    intro src limit hmax hpos h0
-    rw [nesting_exceeds_ok_exact src limit hmax]
-    unfold nestingExceedsSpec scanSpec
+      nesting_exceeds src limit = Result.ok (0, true) := by
+    intro src limit hmax hlim hpos h0
+    rw [nesting_exceeds_depth_exact src limit hmax]
+    unfold nestingDepthSpec
     have hcons : src.toList = src[0]'hpos :: src.toList.drop 1 := by
       have h := List.drop_eq_getElem_cons (l := src.toList) (i := 0) (by simpa [Array.length_toList] using hpos)
       simpa [Array.getElem_toList] using h
     rw [hcons, h0]
+    unfold nestingDepthLoop
+    have hgt : (0 : I64) + (1 : I64) > limit := hlim
+    have hne34 : ((123 : U8) == (34 : U8)) = false := rfl
+    have heq123 : ((123 : U8) == (91 : U8) || (123 : U8) == (123 : U8)) = true := rfl
+    simp only [Bool.false_eq_true, ↓reduceIte, hne34, heq123, hgt]
     rfl
-  refine ⟨hbug1_univ, hbug1_univ wBugDeepObj 1 (by decide) (by decide) rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  have hfix1b : ∀ (src : OdinString),
+      (src.size : Int) ≤ i64MaxInt →
+      ∀ (hpos : 1 < src.size), src[0]'(Nat.zero_lt_of_lt hpos) = (123 : U8) → src[1]'hpos = (123 : U8) →
+      nesting_exceeds src (1 : I64) = Result.ok (1, true) := by
+    intro src hmax hpos h0 h1
+    rw [nesting_exceeds_depth_exact src (1 : I64) hmax]
+    unfold nestingDepthSpec
+    have hcons0 : src.toList = src[0]'(by omega) :: src.toList.drop 1 := by
+      have h := List.drop_eq_getElem_cons (l := src.toList) (i := 0) (by simpa [Array.length_toList] using (by omega : 0 < src.size))
+      simpa [Array.getElem_toList] using h
+    have hcons1 : src.toList.drop 1 = src[1]'hpos :: src.toList.drop 2 := by
+      have h := List.drop_eq_getElem_cons (l := src.toList) (i := 1) (by simpa [Array.length_toList] using hpos)
+      simpa [Array.getElem_toList] using h
+    rw [hcons0, hcons1, h0, h1]
+    rfl
+  refine ⟨hfix1a, hfix1b, hfix1b wBugDeepObj (by decide) (by decide) rfl rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [nesting_exceeds_depth_exact wObjStringBraces 1 (by decide)]; exact congrArg Result.ok (by decide +kernel)
   · refine ⟨?_, ?_⟩
     · rw [starts_object_ok_exact wBugBomObj (by decide)]; exact congrArg Result.ok (by decide +kernel)
     · rw [scan_ok_exact wBugBomArr 128 0 false (by decide)]; exact congrArg Result.ok (by decide +kernel)

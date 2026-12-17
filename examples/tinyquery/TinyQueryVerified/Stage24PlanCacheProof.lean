@@ -526,61 +526,175 @@ private theorem odinParseU64Loop_of_dec (d : OdinString) :
     have hpos : (digits + 1 + rem) = digits + (rem + 1) := by omega
     rw [hpos]
 
-private theorem parseU64MaybePrefixed_of_canonical (d : OdinString) (v : U64)
-    (hc : isCanonicalDecimalStr d v) :
-    odinStrconvParseU64MaybePrefixed d = .ok (v, true) := by
-  obtain ⟨hpos, hdec, hval⟩ := hc
-  unfold odinStrconvParseU64MaybePrefixed
-  have hne0 : (d.size == 0) = false := beq_false_of_ne (by omega)
-  simp only [hne0, Bool.false_eq_true, ↓reduceIte]
-  have hidx0 : (if h : 1 < d.size then if d[0]'(by omega) == (43 : U8) then 1 else 0 else 0) = 0 := by
-    split
-    · have ⟨hlo, _⟩ := hdec 0 hpos
-      have hne43 : (d[0]'hpos == (43 : U8)) = false := by
+private theorem int64_toInt_ofInt_nat {n : Nat} (hmax : (n : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (n : Int)).toInt = (n : Int) := by
+  unfold i64MaxInt at hmax
+  exact Int64.toInt_ofInt_of_le (by omega) (by omega)
+
+private theorem sliceLen_ok {α : Type} (s : Array α) (hmax : (s.size : Int) ≤ i64MaxInt) :
+    sliceLen s = .ok (Int64.ofInt (s.size : Int)) := by
+  unfold sliceLen
+  have hgt : ¬ ((s.size : Int) > i64MaxInt) := by omega
+  simp only [hgt, ↓reduceIte]
+
+private theorem sliceGet_of_nat {α : Type} {s : Array α} {idx : Nat}
+    (hlt : idx < s.size) (hmax : (s.size : Int) ≤ i64MaxInt) :
+    sliceGet s (Int64.ofInt (idx : Int)) = .ok (s[idx]'hlt) := by
+  unfold sliceGet
+  have hti : (Int64.ofInt (idx : Int)).toInt = (idx : Int) := int64_toInt_ofInt_nat (by omega)
+  have hnn : ¬ ((Int64.ofInt (idx : Int)).toInt < 0) := by omega
+  have hnat : (Int64.ofInt (idx : Int)).toInt.toNat = idx := by omega
+  simp only [hnn, ↓reduceDIte, hnat, hlt]
+
+private theorem isAllAsciiDigitsAux_iff (s : OdinString) :
+    ∀ rem i, i + rem = s.size →
+      (isAllAsciiDigitsAux s i rem = true ↔
+        ∀ j (hj : j < s.size), i ≤ j → (48 : U8) ≤ s[j]'hj ∧ s[j]'hj ≤ (57 : U8)) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro i hi
+    simp only [isAllAsciiDigitsAux, true_iff]
+    intro j hj hge; omega
+  | succ k ih =>
+    intro i hi
+    have hlt : i < s.size := by omega
+    unfold isAllAsciiDigitsAux
+    simp only [hlt, ↓reduceDIte]
+    have hord : ∀ b : U8, (decide (b < (48 : U8)) || decide (b > (57 : U8))) = false ↔
+        ((48 : U8) ≤ b ∧ b ≤ (57 : U8)) := by
+      intro b
+      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, UInt8.lt_iff_toNat_lt, UInt8.le_iff_toNat_le]
+      change (¬ b.toNat < 48 ∧ ¬ 57 < b.toNat) ↔ (48 ≤ b.toNat ∧ b.toNat ≤ 57)
+      omega
+    cases hc : (decide (s[i]'hlt < (48 : U8)) || decide (s[i]'hlt > (57 : U8)))
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [ih (i + 1) (by omega)]
+      have hbi := (hord (s[i]'hlt)).mp hc
+      constructor
+      · intro htail j hj hge
+        by_cases hji : j = i
+        · subst hji; exact hbi
+        · exact htail j hj (by omega)
+      · intro hall j hj hge
+        exact hall j hj (by omega)
+    · simp only [↓reduceIte, Bool.false_eq_true, false_iff]
+      intro hall
+      have hbi := hall i hlt (Nat.le_refl i)
+      have hf := (hord (s[i]'hlt)).mpr hbi
+      rw [hf] at hc; cases hc
+
+private theorem parseDecimal_loop_exact (s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt) :
+    ∀ rem (i : Nat), i + rem = s.size →
+      @rangeLoopNat Unit (U64 × OdinBool) (i : Int) rem ()
+        (fun (idx : I64) (_ : Unit) => do
+          if (← (if ((← sliceGet s idx) < (48 : U8)) then pure true else (do pure (((← sliceGet s idx) > (57 : U8)))))) then do
+            return LoopStep.ret ((0 : U64), false)
+          return LoopStep.cont ()) =
+      if isAllAsciiDigitsAux s i rem then .ok (.done ()) else .ok (.ret ((0 : U64), false)) := by
+  intro rem
+  induction rem with
+  | zero => intro i _; rfl
+  | succ k ih =>
+    intro i hi
+    have hlt : i < s.size := by omega
+    have hget := sliceGet_of_nat hlt hmax
+    unfold rangeLoopNat isAllAsciiDigitsAux
+    simp only [hlt, ↓reduceDIte]
+    rw [hget]
+    dsimp only [Bind.bind, pure]
+    by_cases hlo : s[i]'hlt < (48 : U8)
+    · simp only [hlo, ↓reduceIte, decide_true, Bool.true_or, Bool.false_eq_true]
+    · simp only [hlo, ↓reduceIte, decide_false, Bool.false_or]
+      by_cases hhi : s[i]'hlt > (57 : U8)
+      · simp only [hhi, ↓reduceIte, decide_true, Bool.false_eq_true]
+      · simp only [hhi, decide_false]
+        have hinc : (i : Int) + 1 = ((i + 1 : Nat) : Int) := by omega
+        rw [hinc]
+        exact ih (i + 1) (by omega)
+
+private theorem parse_decimal_u64_ok_exact (s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt) :
+    parse_decimal_u64 s = .ok (parseDecimalU64Spec s) := by
+  unfold parse_decimal_u64 parseDecimalU64Spec
+  rw [sliceLen_ok s hmax]
+  dsimp only [Bind.bind]
+  have hzero_iff : (Int64.ofInt (s.size : Int) == (0 : I64)) = (s.size == 0) := by
+    by_cases hz : s.size = 0
+    · rw [hz]; rfl
+    · have hne : (Int64.ofInt (s.size : Int) == (0 : I64)) = false := by
         apply beq_false_of_ne; intro heq
-        have h48 : 48 ≤ d[0].toNat := hlo
-        have h43 : d[0].toNat = 43 := by rw [heq]; rfl
+        have hti := congrArg Int64.toInt heq
+        rw [int64_toInt_ofInt_nat hmax] at hti
+        have h0 : (0 : I64).toInt = 0 := rfl
         omega
-      simp [hne43]
-    · rfl
-  simp only [hidx0]
-  have hbase : (if h : 0 + 2 < d.size then
-      if d[0]'(by omega) == (48 : U8) then
-        let p := d[0 + 1]'(by omega)
-        if p == (98 : U8) then (2, 0 + 2)
-        else if p == (111 : U8) then (8, 0 + 2)
-        else if p == (100 : U8) then (10, 0 + 2)
-        else if p == (122 : U8) then (12, 0 + 2)
-        else if p == (120 : U8) then (16, 0 + 2)
-        else (10, 0)
-      else (10, 0)
-    else (10, 0)) = (10, 0) := by
-    split
-    · rename_i h2
-      split
-      · have ⟨_, hhi⟩ := hdec 1 (by omega)
-        have h57 : (d[1]'(by omega)).toNat ≤ 57 := hhi
-        have hne : ∀ (k : U8), 57 < k.toNat → (d[1]'(by omega) == k) = false := by
-          intro k hk
-          apply beq_false_of_ne; intro heq
-          have : (d[1]'(by omega)).toNat = k.toNat := congrArg UInt8.toNat heq
-          omega
-        simp [hne 98 (by decide), hne 111 (by decide), hne 100 (by decide),
-              hne 122 (by decide), hne 120 (by decide)]
-      · rfl
-    · rfl
-  simp only [hbase, Nat.sub_zero]
+      rw [hne, beq_false_of_ne hz]
+  rw [hzero_iff]
+  by_cases hz : s.size = 0
+  · simp [hz, pure]
+  · have hne0 : (s.size == 0) = false := beq_false_of_ne hz
+    simp only [hne0, Bool.false_eq_true, Bool.false_or, ↓reduceIte]
+    unfold rangeLoop
+    have h0 : (0 : I64).toInt = 0 := rfl
+    have hsz : (Int64.ofInt (s.size : Int)).toInt = (s.size : Int) := int64_toInt_ofInt_nat hmax
+    rw [h0, hsz]
+    have hlt0 : (0 : Int) < (s.size : Int) := by omega
+    simp only [hlt0, ↓reduceIte, Int.sub_zero, Int.toNat_natCast]
+    have hloop := parseDecimal_loop_exact s hmax s.size 0 (by omega)
+    rw [Int.natCast_zero] at hloop
+    dsimp only [Bind.bind] at hloop
+    rw [hloop]
+    cases had : isAllAsciiDigitsAux s 0 s.size
+    · simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false, pure]
+    · simp only [↓reduceIte, Bool.not_true, Bool.false_eq_true]
+      have hall := (isAllAsciiDigitsAux_iff s s.size 0 (by omega)).mp had
+      unfold odinStrconvParseU64
+      have h10 : (10 : I64).toInt = 10 := rfl
+      have h10n : (10 : Int).toNat = 10 := rfl
+      have hok : (decide ((10 : Int) < 1) || decide ((10 : Int) > 16)) = false := by decide
+      rw [h10]
+      simp only [hok, hne0, Bool.false_eq_true, ↓reduceIte, h10n]
+      have hstart : (if h : 1 < s.size then if s[0] == (43 : U8) then 1 else 0 else 0) = 0 := by
+        split
+        · have ⟨hlo, _⟩ := hall 0 (by omega) (Nat.zero_le 0)
+          have hne43 : (s[0]'(by omega) == (43 : U8)) = false := by
+            apply beq_false_of_ne; intro heq
+            have h48 : 48 ≤ (s[0]'(by omega)).toNat := hlo
+            have h43 : (s[0]'(by omega)).toNat = 43 := by rw [heq]; rfl
+            omega
+          simp [hne43]
+        · rfl
+      simp only [hstart, Nat.sub_zero]
+      cases hlp : odinParseU64Loop s 10 0 0 0 s.size with
+      | mk v ok =>
+        cases ok <;> simp [pure]
+
+private theorem parseDecimalU64Spec_of_canonical (d : OdinString) (v : U64)
+    (hc : isCanonicalDecimalStr d v) :
+    parseDecimalU64Spec d = (v, true) := by
+  obtain ⟨hpos, hdec, hval⟩ := hc
+  unfold parseDecimalU64Spec
+  have hne0 : (d.size == 0) = false := beq_false_of_ne (by omega)
+  have had : isAllAsciiDigitsAux d 0 d.size = true :=
+    (isAllAsciiDigitsAux_iff d d.size 0 (by omega)).mpr (fun j hj _ => hdec j hj)
+  simp only [hne0, had, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
   have hv_le : v.toNat ≤ u64MaxNat := by
-    unfold u64MaxNat
-    have hlt := v.toNat_lt
-    omega
+    unfold u64MaxNat; have hlt := v.toNat_lt; omega
   have hloop := odinParseU64Loop_of_dec d d.size 0 0 0 (by omega)
     (fun j hj _ => hdec j hj) (by unfold decimalVal at hval; rw [hval]; exact hv_le)
   rw [hloop]
   unfold decimalVal at hval
   rw [hval, UInt64.ofNat_toNat]
-  have hpos_dec : decide (0 + d.size > 0) = true := decide_eq_true (by omega)
-  rw [hpos_dec]
+  have hdne : d ≠ #[] := fun heq => by rw [heq] at hpos; simp at hpos
+  simp [hdne]
+
+private theorem fieldsIterator_sizes_le (s : OdinString) :
+    (odinStringFieldsIterator s).1.size ≤ s.size ∧
+    (odinStringFieldsIterator s).2.2.size ≤ s.size := by
+  unfold odinStringFieldsIterator
+  dsimp only
+  split
+  · exact ⟨by simp, Nat.le_refl _⟩
+  · simp only [Array.size_extract]; omega
 
 private theorem canonicalDecimal_isAsciiToken (d : OdinString) (v : U64)
     (hc : isCanonicalDecimalStr d v) : isAsciiToken d := by
@@ -600,11 +714,6 @@ private theorem canonicalDecimal_isAsciiToken (d : OdinString) (v : U64)
       omega
     simp [hne 9 (by decide), hne 10 (by decide), hne 11 (by decide),
           hne 12 (by decide), hne 13 (by decide), hne 32 (by decide)]
-
-private theorem parseU64MaybePrefixed_eq_spec (s : OdinString) :
-    odinStrconvParseU64MaybePrefixed s = .ok (parseU64MaybePrefixedSpec s) := by
-  unfold odinStrconvParseU64MaybePrefixed parseU64MaybePrefixedSpec
-  split <;> rfl
 
 private def isAsciiTokenAux (t : OdinString) (i : Nat) : Nat → Bool
   | 0 => true
@@ -643,112 +752,141 @@ private theorem isAsciiToken_of_bool (t : OdinString)
 private theorem parseTableHashSpec_two_sp1 (sp : U8) (hsp : odinIsAsciiSpace sp = true)
     (t hv : OdinString) (ht : isAsciiToken t) (hhv : isAsciiToken hv) :
     parseTableHashSpec (t ++ (#[sp] ++ hv)) =
-      (t, (parseU64MaybePrefixedSpec hv).1, (parseU64MaybePrefixedSpec hv).2) := by
+      if (parseDecimalU64Spec hv).2 then (t, (parseDecimalU64Spec hv).1, true)
+      else (#[], (0 : U64), false) := by
   unfold parseTableHashSpec
   have h1 := fieldsIterator_token_sp1_tail sp hsp t hv ht
   have h2 := fieldsIterator_sp1_token sp hsp hv hhv
   have h3 : odinStringFieldsIterator (#[] : OdinString) = (#[], false, #[]) := rfl
-  have ht_ne : (t != (#[] : OdinString)) = true := by
+  have ht_eq : (t == (#[] : OdinString)) = false := by
     have hpos := ht.1
-    exact bne_iff_ne.mpr (fun heq => by rw [heq] at hpos; simp at hpos)
-  simp only [h1, h2, h3, ht_ne, Bool.true_and, Bool.not_false, Bool.and_true]
+    exact beq_false_of_ne (fun heq => by rw [heq] at hpos; simp at hpos)
+  simp only [h1, h2, h3, ht_eq, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+  cases hp : parseDecimalU64Spec hv with
+  | mk v ok => cases ok <;> rfl
 
 private theorem parseTableHashSpec_three_sp (t1 t2 t3 : OdinString)
     (ht1 : isAsciiToken t1) (ht2 : isAsciiToken t2) (ht3 : isAsciiToken t3) :
-    parseTableHashSpec (t1 ++ (sSpace ++ (t2 ++ (sSpace ++ t3)))) =
-      (t1, (parseU64MaybePrefixedSpec t2).1, false) := by
+    parseTableHashSpec (t1 ++ (sSpace ++ (t2 ++ (sSpace ++ t3)))) = (#[], (0 : U64), false) := by
   unfold parseTableHashSpec
   have h1 := fieldsIterator_token_sp1_tail (32 : U8) (by decide) t1 (t2 ++ (sSpace ++ t3)) ht1
   have h2 := fieldsIterator_sp1_token_sp1_tail (32 : U8) (by decide) t2 t3 ht2
   have h3 := fieldsIterator_sp1_token (32 : U8) (by decide) t3 ht3
   simp only [sSpace] at h1 h2 h3 ⊢
-  simp only [h1, h2, h3, Bool.not_true, Bool.and_false]
+  simp only [h1, h2, h3, Bool.or_true, ↓reduceIte]
 
 private theorem parseFlagHashSpec_two_sp (f hv : OdinString)
     (hf : isAsciiToken f) (hhv : isAsciiToken hv) :
     parseFlagHashSpec (f ++ (sSpace ++ hv)) =
-      (f == sOne, (parseU64MaybePrefixedSpec hv).1,
-       (f == sZero || f == sOne) && (parseU64MaybePrefixedSpec hv).2) := by
+      if (f != sZero) && (f != sOne) then (false, (0 : U64), false)
+      else if (parseDecimalU64Spec hv).2 then (f == sOne, (parseDecimalU64Spec hv).1, true)
+      else (false, (0 : U64), false) := by
   unfold parseFlagHashSpec
   have h1 := fieldsIterator_token_sp1_tail (32 : U8) (by decide) f hv hf
   have h2 := fieldsIterator_sp1_token (32 : U8) (by decide) hv hhv
   have h3 : odinStringFieldsIterator (#[] : OdinString) = (#[], false, #[]) := rfl
   simp only [sSpace, sZero, sOne] at h1 h2 ⊢
-  simp only [h1, h2, h3, Bool.not_false, Bool.and_true]
+  simp only [h1, h2, h3, Bool.or_false]
+  by_cases hc : ((f != #[(48 : U8)]) && (f != #[(49 : U8)])) = true
+  · simp only [hc, ↓reduceIte]
+  · simp only [hc]
+    cases (parseDecimalU64Spec hv).2 <;> rfl
 
 private theorem parseFlagHashSpec_three_sp (f hv ex : OdinString)
     (hf : isAsciiToken f) (hhv : isAsciiToken hv) (hex : isAsciiToken ex) :
-    parseFlagHashSpec (f ++ (sSpace ++ (hv ++ (sSpace ++ ex)))) =
-      (f == sOne, (parseU64MaybePrefixedSpec hv).1, false) := by
+    parseFlagHashSpec (f ++ (sSpace ++ (hv ++ (sSpace ++ ex)))) = (false, (0 : U64), false) := by
   unfold parseFlagHashSpec
   have h1 := fieldsIterator_token_sp1_tail (32 : U8) (by decide) f (hv ++ (sSpace ++ ex)) hf
   have h2 := fieldsIterator_sp1_token_sp1_tail (32 : U8) (by decide) hv ex hhv
   have h3 := fieldsIterator_sp1_token (32 : U8) (by decide) ex hex
-  simp only [sSpace, sOne] at h1 h2 h3 ⊢
-  simp only [h1, h2, h3, Bool.not_true, Bool.and_false]
+  simp only [sSpace] at h1 h2 h3 ⊢
+  simp only [h1, h2, h3, Bool.or_true, ↓reduceIte]
+
+/-- Universal exact specification and UB-freedom of `plan_cache.odin:parse_decimal_u64`. -/
+theorem parse_decimal_u64_exact (s : OdinString) (hs : (s.size : Int) ≤ i64MaxInt) :
+    parse_decimal_u64 s = .ok (parseDecimalU64Spec s) :=
+  parse_decimal_u64_ok_exact s hs
 
 /-- Universal exact specification and UB-freedom of `plan_cache.odin:parse_table_hash`. -/
-theorem parse_table_hash_exact (rest : OdinString) :
+theorem parse_table_hash_exact (rest : OdinString) (hrest : (rest.size : Int) ≤ i64MaxInt) :
     parse_table_hash rest = .ok (parseTableHashSpec rest) := by
   unfold parse_table_hash parseTableHashSpec
   dsimp only
-  rw [parseU64MaybePrefixed_eq_spec]
-  rfl
+  have hsz1 := fieldsIterator_sizes_le rest
+  have hsz2 := fieldsIterator_sizes_le (odinStringFieldsIterator rest).2.2
+  have hhv_sz : ((odinStringFieldsIterator (odinStringFieldsIterator rest).2.2).1.size : Int) ≤ i64MaxInt := by
+    omega
+  by_cases hbad : (((odinStringFieldsIterator rest).1 == (#[] : OdinString)) ||
+      (odinStringFieldsIterator (odinStringFieldsIterator (odinStringFieldsIterator rest).2.2).2.2).2.1) = true
+  · simp only [hbad, ↓reduceIte, pure]
+  · simp only [hbad, Bool.false_eq_true, ↓reduceIte]
+    rw [parse_decimal_u64_ok_exact _ hhv_sz]
+    dsimp only [Bind.bind, pure]
+    cases (parseDecimalU64Spec (odinStringFieldsIterator (odinStringFieldsIterator rest).2.2).1).2 <;> rfl
 
 /-- Universal exact specification and UB-freedom of `plan_cache.odin:parse_flag_hash`. -/
-theorem parse_flag_hash_exact (rest : OdinString) :
+theorem parse_flag_hash_exact (rest : OdinString) (hrest : (rest.size : Int) ≤ i64MaxInt) :
     parse_flag_hash rest = .ok (parseFlagHashSpec rest) := by
   unfold parse_flag_hash parseFlagHashSpec
   dsimp only
-  rw [parseU64MaybePrefixed_eq_spec]
-  rfl
+  have hsz1 := fieldsIterator_sizes_le rest
+  have hsz2 := fieldsIterator_sizes_le (odinStringFieldsIterator rest).2.2
+  have hhv_sz : ((odinStringFieldsIterator (odinStringFieldsIterator rest).2.2).1.size : Int) ≤ i64MaxInt := by
+    omega
+  by_cases hbad : ((((odinStringFieldsIterator rest).1 != #[(48 : U8)]) &&
+      ((odinStringFieldsIterator rest).1 != #[(49 : U8)])) ||
+      (odinStringFieldsIterator (odinStringFieldsIterator (odinStringFieldsIterator rest).2.2).2.2).2.1) = true
+  · simp only [hbad, ↓reduceIte, pure]
+  · simp only [hbad, Bool.false_eq_true, ↓reduceIte]
+    rw [parse_decimal_u64_ok_exact _ hhv_sz]
+    dsimp only [Bind.bind, pure]
+    cases (parseDecimalU64Spec (odinStringFieldsIterator (odinStringFieldsIterator rest).2.2).1).2 <;> rfl
 
 /-- Universal `write_plan` → `parse_table_hash` round-trip for every non-empty
     whitespace-free ASCII table name and every canonical decimal `u64` hash. -/
 theorem parse_table_hash_roundtrip (t d : OdinString) (v : U64)
-    (ht : isAsciiToken t) (hd : isCanonicalDecimalStr d v) :
+    (ht : isAsciiToken t) (hd : isCanonicalDecimalStr d v)
+    (hsz : ((t ++ sSpace ++ d).size : Int) ≤ i64MaxInt) :
     parse_table_hash (t ++ sSpace ++ d) = .ok (t, v, true) := by
-  rw [parse_table_hash_exact, Array.append_assoc]
+  rw [parse_table_hash_exact _ hsz, Array.append_assoc]
   have hd_tok := canonicalDecimal_isAsciiToken d v hd
   have h2 := parseTableHashSpec_two_sp1 (32 : U8) (by decide) t d ht hd_tok
-  have h4 : parseU64MaybePrefixedSpec d = (v, true) := by
-    have hp := parseU64MaybePrefixed_of_canonical d v hd
-    rw [parseU64MaybePrefixed_eq_spec] at hp
-    exact Result.ok.inj hp
+  have h4 := parseDecimalU64Spec_of_canonical d v hd
   simp only [sSpace] at h2 ⊢
   rw [h2, h4]
+  rfl
 
 /-- Universal `write_plan` → `parse_flag_hash` round-trip for every boolean flag
     (`"0"`/`"1"`) and every canonical decimal `u64` hash. -/
 theorem parse_flag_hash_roundtrip (flag : Bool) (d : OdinString) (v : U64)
-    (hd : isCanonicalDecimalStr d v) :
+    (hd : isCanonicalDecimalStr d v)
+    (hsz : (((if flag then sOne else sZero) ++ sSpace ++ d).size : Int) ≤ i64MaxInt) :
     parse_flag_hash ((if flag then sOne else sZero) ++ sSpace ++ d) = .ok (flag, v, true) := by
-  rw [parse_flag_hash_exact, Array.append_assoc]
+  rw [parse_flag_hash_exact _ hsz, Array.append_assoc]
   have hf_tok : isAsciiToken (if flag then sOne else sZero) := by
     cases flag
     · exact isAsciiToken_of_bool sZero (by decide) (by decide)
     · exact isAsciiToken_of_bool sOne (by decide) (by decide)
   have hd_tok := canonicalDecimal_isAsciiToken d v hd
   have h2 := parseFlagHashSpec_two_sp (if flag then sOne else sZero) d hf_tok hd_tok
-  have h4 : parseU64MaybePrefixedSpec d = (v, true) := by
-    have hp := parseU64MaybePrefixed_of_canonical d v hd
-    rw [parseU64MaybePrefixed_eq_spec] at hp
-    exact Result.ok.inj hp
+  have h4 := parseDecimalU64Spec_of_canonical d v hd
   rw [h2, h4]
   cases flag
   · have h0 : (sZero == sOne) = false := by decide
     simp [h0]
   · simp
 
-/-- Universal malformed-line rejection for `parse_table_hash`:
-    whitespace-only lines, single-token lines (missing hash), and lines with
-    a third trailing token are all rejected (`ok = false`). -/
+/-- Universal malformed-line rejection & zero-on-failure safety for `parse_table_hash`:
+    whitespace-only lines, single-token lines, lines with a third trailing token, AND every
+    failed parse unconditionally return `(#[] , 0, false)` (zero stale payload leak). -/
 theorem parse_table_hash_rejects_malformed :
-    (∀ s : OdinString, isAsciiWhitespace s → (parseTableHashSpec s).2.2 = false) ∧
-    (∀ t : OdinString, isAsciiToken t → (parseTableHashSpec t).2.2 = false) ∧
+    (∀ s : OdinString, isAsciiWhitespace s → parseTableHashSpec s = (#[], (0 : U64), false)) ∧
+    (∀ t : OdinString, isAsciiToken t → parseTableHashSpec t = (#[], (0 : U64), false)) ∧
     (∀ t1 t2 t3 : OdinString, isAsciiToken t1 → isAsciiToken t2 → isAsciiToken t3 →
-      (parseTableHashSpec (t1 ++ sSpace ++ (t2 ++ sSpace ++ t3))).2.2 = false) := by
-  refine ⟨?_, ?_, ?_⟩
+      parseTableHashSpec (t1 ++ sSpace ++ (t2 ++ sSpace ++ t3)) = (#[], (0 : U64), false)) ∧
+    (∀ rest : OdinString, (parseTableHashSpec rest).2.2 = false →
+      parseTableHashSpec rest = (#[], (0 : U64), false)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
   · intro s hw
     unfold parseTableHashSpec
     simp [fieldsIterator_of_ascii_whitespace s hw]
@@ -756,23 +894,37 @@ theorem parse_table_hash_rejects_malformed :
     unfold parseTableHashSpec
     have h1 := fieldsIterator_token_only t ht
     have h0 : odinStringFieldsIterator (#[] : OdinString) = (#[], false, #[]) := rfl
-    have hp0 : parseU64MaybePrefixedSpec (#[] : OdinString) = (0, false) := rfl
+    have hp0 : parseDecimalU64Spec (#[] : OdinString) = (0, false) := rfl
     simp [h1, h0, hp0]
   · intro t1 t2 t3 ht1 ht2 ht3
     rw [Array.append_assoc, Array.append_assoc]
-    rw [parseTableHashSpec_three_sp t1 t2 t3 ht1 ht2 ht3]
+    exact parseTableHashSpec_three_sp t1 t2 t3 ht1 ht2 ht3
+  · intro rest hf
+    unfold parseTableHashSpec at hf ⊢
+    dsimp only at hf ⊢
+    split
+    · rfl
+    · rename_i h1
+      simp only [h1] at hf
+      split
+      · rfl
+      · rename_i h2
+        simp only [h2] at hf
+        simp at hf
 
-/-- Universal malformed-line rejection for `parse_flag_hash`:
-    whitespace-only lines, single-token lines, invalid flag tokens (`∉ {"0", "1"}`),
-    and lines with a third trailing token are all rejected (`ok = false`). -/
+/-- Universal malformed-line rejection & zero-on-failure safety for `parse_flag_hash`:
+    whitespace-only lines, single-token lines, invalid flag tokens (`∉ {"0", "1"}`), lines with
+    a third trailing token, AND every failed parse unconditionally return `(false, 0, false)`. -/
 theorem parse_flag_hash_rejects_malformed :
-    (∀ s : OdinString, isAsciiWhitespace s → (parseFlagHashSpec s).2.2 = false) ∧
-    (∀ t : OdinString, isAsciiToken t → (parseFlagHashSpec t).2.2 = false) ∧
+    (∀ s : OdinString, isAsciiWhitespace s → parseFlagHashSpec s = (false, (0 : U64), false)) ∧
+    (∀ t : OdinString, isAsciiToken t → parseFlagHashSpec t = (false, (0 : U64), false)) ∧
     (∀ f d : OdinString, isAsciiToken f → isAsciiToken d → f ≠ sZero → f ≠ sOne →
-      (parseFlagHashSpec (f ++ sSpace ++ d)).2.2 = false) ∧
+      parseFlagHashSpec (f ++ sSpace ++ d) = (false, (0 : U64), false)) ∧
     (∀ t1 t2 t3 : OdinString, isAsciiToken t1 → isAsciiToken t2 → isAsciiToken t3 →
-      (parseFlagHashSpec (t1 ++ sSpace ++ (t2 ++ sSpace ++ t3))).2.2 = false) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+      parseFlagHashSpec (t1 ++ sSpace ++ (t2 ++ sSpace ++ t3)) = (false, (0 : U64), false)) ∧
+    (∀ rest : OdinString, (parseFlagHashSpec rest).2.2 = false →
+      parseFlagHashSpec rest = (false, (0 : U64), false)) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro s hw
     unfold parseFlagHashSpec
     simp [fieldsIterator_of_ascii_whitespace s hw]
@@ -780,117 +932,149 @@ theorem parse_flag_hash_rejects_malformed :
     unfold parseFlagHashSpec
     have h1 := fieldsIterator_token_only t ht
     have h0 : odinStringFieldsIterator (#[] : OdinString) = (#[], false, #[]) := rfl
-    have hp0 : parseU64MaybePrefixedSpec (#[] : OdinString) = (0, false) := rfl
+    have hp0 : parseDecimalU64Spec (#[] : OdinString) = (0, false) := rfl
     simp [h1, h0, hp0]
   · intro f d hf hd hne0 hne1
     rw [Array.append_assoc, parseFlagHashSpec_two_sp f d hf hd]
-    have h0 : (f == sZero) = false := beq_false_of_ne hne0
-    have h1 : (f == sOne) = false := beq_false_of_ne hne1
+    have h0 : (f != sZero) = true := bne_iff_ne.mpr hne0
+    have h1 : (f != sOne) = true := bne_iff_ne.mpr hne1
     simp [h0, h1]
   · intro t1 t2 t3 ht1 ht2 ht3
     rw [Array.append_assoc, Array.append_assoc]
-    rw [parseFlagHashSpec_three_sp t1 t2 t3 ht1 ht2 ht3]
+    exact parseFlagHashSpec_three_sp t1 t2 t3 ht1 ht2 ht3
+  · intro rest hf
+    unfold parseFlagHashSpec at hf ⊢
+    dsimp only at hf ⊢
+    split
+    · rfl
+    · rename_i h1
+      simp only [h1] at hf
+      split
+      · rfl
+      · rename_i h2
+        simp only [h2] at hf
+        simp at hf
 
-private theorem eval_table_two (w t hv : OdinString) (sp : U8) (hsp : odinIsAsciiSpace sp = true)
-    (hw : w = t ++ (#[sp] ++ hv))
+private theorem eval_table_two_ok (w t hv : OdinString) (sp : U8) (hsp : odinIsAsciiSpace sp = true)
+    (hw : w = t ++ (#[sp] ++ hv)) (hsz : (w.size : Int) ≤ i64MaxInt)
     (ht : isAsciiToken t) (hhv : isAsciiToken hv)
-    (v : U64) (ok : Bool) (hp : parseU64MaybePrefixedSpec hv = (v, ok)) :
-    parse_table_hash w = .ok (t, v, ok) := by
-  rw [parse_table_hash_exact, hw, parseTableHashSpec_two_sp1 sp hsp t hv ht hhv, hp]
+    (v : U64) (hp : parseDecimalU64Spec hv = (v, true)) :
+    parse_table_hash w = .ok (t, v, true) := by
+  rw [parse_table_hash_exact w hsz, hw, parseTableHashSpec_two_sp1 sp hsp t hv ht hhv, hp]
+  rfl
 
-private theorem eval_table_three (w t1 t2 t3 : OdinString)
-    (hw : w = t1 ++ (sSpace ++ (t2 ++ (sSpace ++ t3))))
-    (ht1 : isAsciiToken t1) (ht2 : isAsciiToken t2) (ht3 : isAsciiToken t3)
-    (v : U64) (hp : (parseU64MaybePrefixedSpec t2).1 = v) :
-    parse_table_hash w = .ok (t1, v, false) := by
-  rw [parse_table_hash_exact, hw, parseTableHashSpec_three_sp t1 t2 t3 ht1 ht2 ht3, hp]
+private theorem eval_table_two_fail (w t hv : OdinString) (sp : U8) (hsp : odinIsAsciiSpace sp = true)
+    (hw : w = t ++ (#[sp] ++ hv)) (hsz : (w.size : Int) ≤ i64MaxInt)
+    (ht : isAsciiToken t) (hhv : isAsciiToken hv)
+    (hp : parseDecimalU64Spec hv = ((0 : U64), false)) :
+    parse_table_hash w = .ok (#[], (0 : U64), false) := by
+  rw [parse_table_hash_exact w hsz, hw, parseTableHashSpec_two_sp1 sp hsp t hv ht hhv, hp]
+  rfl
 
-private theorem eval_flag_two (w f hv : OdinString)
-    (hw : w = f ++ (sSpace ++ hv))
+private theorem eval_table_three_fail (w t1 t2 t3 : OdinString)
+    (hw : w = t1 ++ (sSpace ++ (t2 ++ (sSpace ++ t3)))) (hsz : (w.size : Int) ≤ i64MaxInt)
+    (ht1 : isAsciiToken t1) (ht2 : isAsciiToken t2) (ht3 : isAsciiToken t3) :
+    parse_table_hash w = .ok (#[], (0 : U64), false) := by
+  rw [parse_table_hash_exact w hsz, hw, parseTableHashSpec_three_sp t1 t2 t3 ht1 ht2 ht3]
+
+private theorem eval_flag_two_fail (w f hv : OdinString)
+    (hw : w = f ++ (sSpace ++ hv)) (hsz : (w.size : Int) ≤ i64MaxInt)
     (hf : isAsciiToken f) (hhv : isAsciiToken hv)
-    (fl : Bool) (v : U64) (ok : Bool)
-    (hfl : (f == sOne) = fl)
-    (hok : ((f == sZero || f == sOne) && (parseU64MaybePrefixedSpec hv).2) = ok)
-    (hv_eq : (parseU64MaybePrefixedSpec hv).1 = v) :
-    parse_flag_hash w = .ok (fl, v, ok) := by
-  rw [parse_flag_hash_exact, hw, parseFlagHashSpec_two_sp f hv hf hhv, hok, hfl, hv_eq]
+    (hbad : ((f != sZero) && (f != sOne)) = true ∨ parseDecimalU64Spec hv = ((0 : U64), false)) :
+    parse_flag_hash w = .ok (false, (0 : U64), false) := by
+  rw [parse_flag_hash_exact w hsz, hw, parseFlagHashSpec_two_sp f hv hf hhv]
+  rcases hbad with h1 | h2
+  · simp [h1]
+  · cases ((f != sZero) && (f != sOne)) <;> simp [h2]
 
-private theorem eval_flag_three (w f hv ex : OdinString)
-    (hw : w = f ++ (sSpace ++ (hv ++ (sSpace ++ ex))))
-    (hf : isAsciiToken f) (hhv : isAsciiToken hv) (hex : isAsciiToken ex)
-    (fl : Bool) (v : U64)
-    (hfl : (f == sOne) = fl) (hv_eq : (parseU64MaybePrefixedSpec hv).1 = v) :
-    parse_flag_hash w = .ok (fl, v, false) := by
-  rw [parse_flag_hash_exact, hw, parseFlagHashSpec_three_sp f hv ex hf hhv hex, hfl, hv_eq]
+private theorem eval_flag_three_fail (w f hv ex : OdinString)
+    (hw : w = f ++ (sSpace ++ (hv ++ (sSpace ++ ex)))) (hsz : (w.size : Int) ≤ i64MaxInt)
+    (hf : isAsciiToken f) (hhv : isAsciiToken hv) (hex : isAsciiToken ex) :
+    parse_flag_hash w = .ok (false, (0 : U64), false) := by
+  rw [parse_flag_hash_exact w hsz, hw, parseFlagHashSpec_three_sp f hv ex hf hhv hex]
 
-/-- Machine-checked proofs of REAL bugs & boundary behaviors in unmodified
-    `engine/plan_cache.odin` (`parse_table_hash` and `parse_flag_hash`):
-    1. 1-arg `strconv.parse_u64` (base 0) silently accepts non-decimal prefixes
-       (`0x`, `0o`, `0b`, `0z`), leading `+`, and `_` separators while rejecting
-       uppercase `0X`.
-    2. Space-containing SQL table names (`"my table"`) serialized by `write_plan`
-       as `"my table 42"` fail `parse_table_hash` (`ok = false`, permanent cache miss).
-    3. Failed parses leak non-zero partial return values (`("users", 42, false)`,
-       `(true, 42, false)`, `(true, 0, false)`).
-    4. Arbitrary whitespace (`\t`, `\r`, UTF-8 NBSP `U+00A0`) is accepted as a
-       field delimiter.
-    5. `u64.max` (`18446744073709551615`) succeeds while `u64.max + 1`
-       (`18446744073709551616`) is rejected (leaking partial `1844674407370955161`),
-       negative `"-1"` is rejected, and flag `"2"` is rejected. -/
-theorem plan_cache_boundary_and_real_bugs :
-    parse_table_hash wUsersHex = .ok (sUsers, (16 : U64), true) ∧
-    parse_table_hash wUsersOct = .ok (sUsers, (8 : U64), true) ∧
-    parse_table_hash wUsersBin = .ok (sUsers, (10 : U64), true) ∧
-    parse_table_hash wUsersDoz = .ok (sUsers, (12 : U64), true) ∧
-    parse_table_hash wUsersPlus = .ok (sUsers, (42 : U64), true) ∧
-    parse_table_hash wUsersUnderscore = .ok (sUsers, (1000 : U64), true) ∧
-    parse_table_hash wUsersUpperHex = .ok (sUsers, (0 : U64), false) ∧
-    parse_flag_hash wFlagHex = .ok (true, (16 : U64), true) ∧
-    parse_flag_hash wFlagUnderscore = .ok (false, (1000 : U64), true) ∧
-    parse_table_hash wSpacedTable = .ok (sMy, (0 : U64), false) ∧
-    parse_table_hash wTableExtra = .ok (sUsers, (42 : U64), false) ∧
-    parse_flag_hash wFlagExtra = .ok (true, (42 : U64), false) ∧
-    parse_flag_hash wFlagBad = .ok (true, (0 : U64), false) ∧
-    parse_flag_hash wFlagTwo = .ok (false, (42 : U64), false) ∧
+/-- Machine-checked Stage 25 fix-correctness theorems for patched `engine/plan_cache.odin`
+    (`parse_decimal_u64`, `parse_table_hash`, and `parse_flag_hash`):
+    1. Universal non-digit rejection: ANY non-ASCII-digit byte in `hv` (`0x`, `0o`, `0b`, `0z`,
+       `+`, `_`, `-`, letters) is rejected with zeroed output `(0, false)`.
+    2. Concrete fixes: ALL radix prefixes (`0x`, `0o`, `0b`, `0z`, `0X`), leading `+`, and `_`
+       separators now return `(#[] , 0, false)` / `(false, 0, false)`.
+    3. Zero stale payload leak: ALL failure cases (`wTableExtra`, `wFlagExtra`, `wFlagBad`,
+       `wFlagTwo`, `wSpacedTable`, `wUsersU64Over`, `wUsersNeg`) return zeroed payloads.
+    4. Valid decimal boundary (`u64.max = 18446744073709551615`) and whitespace separators
+       still succeed cleanly. -/
+theorem plan_cache_bugfixes :
+    (∀ s : OdinString, (s.size : Int) ≤ i64MaxInt →
+      (∃ (i : Nat) (hi : i < s.size), s[i]'hi < (48 : U8) ∨ s[i]'hi > (57 : U8)) →
+      parse_decimal_u64 s = .ok ((0 : U64), false)) ∧
+    parse_table_hash wUsersHex = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersOct = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersBin = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersDoz = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersPlus = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersUnderscore = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersUpperHex = .ok (#[], (0 : U64), false) ∧
+    parse_flag_hash wFlagHex = .ok (false, (0 : U64), false) ∧
+    parse_flag_hash wFlagUnderscore = .ok (false, (0 : U64), false) ∧
+    parse_table_hash wSpacedTable = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wTableExtra = .ok (#[], (0 : U64), false) ∧
+    parse_flag_hash wFlagExtra = .ok (false, (0 : U64), false) ∧
+    parse_flag_hash wFlagBad = .ok (false, (0 : U64), false) ∧
+    parse_flag_hash wFlagTwo = .ok (false, (0 : U64), false) ∧
     parse_table_hash wUsersTab = .ok (sUsers, (42 : U64), true) ∧
     parse_table_hash wUsersCr = .ok (sUsers, (42 : U64), true) ∧
     parse_table_hash wUsersNbsp = .ok (sUsers, (42 : U64), true) ∧
     parse_table_hash wUsersU64Max = .ok (sUsers, (18446744073709551615 : U64), true) ∧
-    parse_table_hash wUsersU64Over = .ok (sUsers, (1844674407370955161 : U64), false) ∧
-    parse_table_hash wUsersNeg = .ok (sUsers, (0 : U64), false) := by
+    parse_table_hash wUsersU64Over = .ok (#[], (0 : U64), false) ∧
+    parse_table_hash wUsersNeg = .ok (#[], (0 : U64), false) := by
   have htUsers : isAsciiToken sUsers := isAsciiToken_of_bool _ (by decide) (by decide)
   have htMy : isAsciiToken sMy := isAsciiToken_of_bool _ (by decide) (by decide)
   have htZero : isAsciiToken sZero := isAsciiToken_of_bool _ (by decide) (by decide)
   have htOne : isAsciiToken sOne := isAsciiToken_of_bool _ (by decide) (by decide)
   have ht42 : isAsciiToken #[52, 50] := isAsciiToken_of_bool _ (by decide) (by decide)
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact eval_table_two wUsersHex sUsers #[48, 120, 49, 48] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 16 true (by decide)
-  · exact eval_table_two wUsersOct sUsers #[48, 111, 49, 48] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 8 true (by decide)
-  · exact eval_table_two wUsersBin sUsers #[48, 98, 49, 48, 49, 48] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 10 true (by decide)
-  · exact eval_table_two wUsersDoz sUsers #[48, 122, 49, 48] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 12 true (by decide)
-  · exact eval_table_two wUsersPlus sUsers #[43, 52, 50] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 42 true (by decide)
-  · exact eval_table_two wUsersUnderscore sUsers #[49, 95, 48, 48, 48] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 1000 true (by decide)
-  · exact eval_table_two wUsersUpperHex sUsers #[48, 88, 49, 48] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 0 false (by decide)
-  · exact eval_flag_two wFlagHex sOne #[48, 120, 49, 48] (by decide) htOne (isAsciiToken_of_bool _ (by decide) (by decide)) true 16 true (by decide) (by decide) (by decide)
-  · exact eval_flag_two wFlagUnderscore sZero #[49, 95, 48, 48, 48] (by decide) htZero (isAsciiToken_of_bool _ (by decide) (by decide)) false 1000 true (by decide) (by decide) (by decide)
-  · exact eval_table_three wSpacedTable sMy #[116, 97, 98, 108, 101] #[52, 50] (by decide) htMy (isAsciiToken_of_bool _ (by decide) (by decide)) ht42 0 (by decide)
-  · exact eval_table_three wTableExtra sUsers #[52, 50] #[101, 120, 116, 114, 97] (by decide) htUsers ht42 (isAsciiToken_of_bool _ (by decide) (by decide)) 42 (by decide)
-  · exact eval_flag_three wFlagExtra sOne #[52, 50] #[101, 120, 116, 114, 97] (by decide) htOne ht42 (isAsciiToken_of_bool _ (by decide) (by decide)) true 42 (by decide) (by decide)
-  · exact eval_flag_two wFlagBad sOne #[98, 97, 100] (by decide) htOne (isAsciiToken_of_bool _ (by decide) (by decide)) true 0 false (by decide) (by decide) (by decide)
-  · exact eval_flag_two wFlagTwo #[50] #[52, 50] (by decide) (isAsciiToken_of_bool _ (by decide) (by decide)) ht42 false 42 false (by decide) (by decide) (by decide)
-  · exact eval_table_two wUsersTab sUsers #[52, 50] 9 (by decide) (by decide) htUsers ht42 42 true (by decide)
-  · exact eval_table_two wUsersCr sUsers #[52, 50] 13 (by decide) (by decide) htUsers ht42 42 true (by decide)
-  · rw [parse_table_hash_exact]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro s hs ⟨i, hi, hbad⟩
+    rw [parse_decimal_u64_ok_exact s hs]
+    unfold parseDecimalU64Spec
+    have hnot : isAllAsciiDigitsAux s 0 s.size = false := by
+      cases had : isAllAsciiDigitsAux s 0 s.size
+      · rfl
+      · exfalso
+        have hall := (isAllAsciiDigitsAux_iff s s.size 0 (by omega)).mp had
+        have ⟨hlo, hhi⟩ := hall i hi (Nat.zero_le i)
+        have hlo' : 48 ≤ (s[i]'hi).toNat := hlo
+        have hhi' : (s[i]'hi).toNat ≤ 57 := hhi
+        rcases hbad with hlt | hgt
+        · have : (s[i]'hi).toNat < 48 := hlt; omega
+        · have : 57 < (s[i]'hi).toNat := hgt; omega
+    simp [hnot]
+  · exact eval_table_two_fail wUsersHex sUsers #[48, 120, 49, 48] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersOct sUsers #[48, 111, 49, 48] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersBin sUsers #[48, 98, 49, 48, 49, 48] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersDoz sUsers #[48, 122, 49, 48] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersPlus sUsers #[43, 52, 50] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersUnderscore sUsers #[49, 95, 48, 48, 48] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersUpperHex sUsers #[48, 88, 49, 48] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_flag_two_fail wFlagHex sOne #[48, 120, 49, 48] (by decide) (by decide) htOne (isAsciiToken_of_bool _ (by decide) (by decide)) (Or.inr (by decide))
+  · exact eval_flag_two_fail wFlagUnderscore sZero #[49, 95, 48, 48, 48] (by decide) (by decide) htZero (isAsciiToken_of_bool _ (by decide) (by decide)) (Or.inr (by decide))
+  · exact eval_table_three_fail wSpacedTable sMy #[116, 97, 98, 108, 101] #[52, 50] (by decide) (by decide) htMy (isAsciiToken_of_bool _ (by decide) (by decide)) ht42
+  · exact eval_table_three_fail wTableExtra sUsers #[52, 50] #[101, 120, 116, 114, 97] (by decide) (by decide) htUsers ht42 (isAsciiToken_of_bool _ (by decide) (by decide))
+  · exact eval_flag_three_fail wFlagExtra sOne #[52, 50] #[101, 120, 116, 114, 97] (by decide) (by decide) htOne ht42 (isAsciiToken_of_bool _ (by decide) (by decide))
+  · exact eval_flag_two_fail wFlagBad sOne #[98, 97, 100] (by decide) (by decide) htOne (isAsciiToken_of_bool _ (by decide) (by decide)) (Or.inr (by decide))
+  · exact eval_flag_two_fail wFlagTwo #[50] #[52, 50] (by decide) (by decide) (isAsciiToken_of_bool _ (by decide) (by decide)) ht42 (Or.inl (by decide))
+  · exact eval_table_two_ok wUsersTab sUsers #[52, 50] 9 (by decide) (by decide) (by decide) htUsers ht42 42 (by decide)
+  · exact eval_table_two_ok wUsersCr sUsers #[52, 50] 13 (by decide) (by decide) (by decide) htUsers ht42 42 (by decide)
+  · rw [parse_table_hash_exact wUsersNbsp (by decide)]
     have hw : wUsersNbsp = sUsers ++ (#[(194 : U8), (160 : U8)] ++ #[52, 50]) := by decide
     rw [hw]
     unfold parseTableHashSpec
     have ⟨h1, h2⟩ := fieldsIterator_token_nbsp_token sUsers #[52, 50] htUsers ht42
     have h3 : odinStringFieldsIterator (#[] : OdinString) = (#[], false, #[]) := rfl
-    have h4 : parseU64MaybePrefixedSpec #[52, 50] = (42, true) := by decide
-    have hne : (sUsers != (#[] : OdinString)) = true := by decide
-    simp only [h1, h2, h3, h4, hne, Bool.and_self, Bool.not_false]
-  · exact eval_table_two wUsersU64Max sUsers #[49, 56, 52, 52, 54, 55, 52, 52, 48, 55, 51, 55, 48, 57, 53, 53, 49, 54, 49, 53] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 18446744073709551615 true (by decide)
-  · exact eval_table_two wUsersU64Over sUsers #[49, 56, 52, 52, 54, 55, 52, 52, 48, 55, 51, 55, 48, 57, 53, 53, 49, 54, 49, 54] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 1844674407370955161 false (by decide)
-  · exact eval_table_two wUsersNeg sUsers #[45, 49] 32 (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 0 false (by decide)
+    have h4 : parseDecimalU64Spec #[52, 50] = (42, true) := by decide
+    have hne : (sUsers == (#[] : OdinString)) = false := by decide
+    simp only [h1, h2, h3, h4, hne, Bool.or_self, Bool.false_eq_true, Bool.not_true, ↓reduceIte]
+  · exact eval_table_two_ok wUsersU64Max sUsers #[49, 56, 52, 52, 54, 55, 52, 52, 48, 55, 51, 55, 48, 57, 53, 53, 49, 54, 49, 53] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) 18446744073709551615 (by decide)
+  · exact eval_table_two_fail wUsersU64Over sUsers #[49, 56, 52, 52, 54, 55, 52, 52, 48, 55, 51, 55, 48, 57, 53, 53, 49, 54, 49, 54] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
+  · exact eval_table_two_fail wUsersNeg sUsers #[45, 49] 32 (by decide) (by decide) (by decide) htUsers (isAsciiToken_of_bool _ (by decide) (by decide)) (by decide)
 
 end TinyQueryVerified.Stage24PlanCacheProof
