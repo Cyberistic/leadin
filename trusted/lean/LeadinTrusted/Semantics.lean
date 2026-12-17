@@ -1120,4 +1120,106 @@ def odinSliceBinarySearchString (arr : OdinSlice OdinString) (key : OdinString) 
   else
     .ok (odinBinarySearchStringLoop arr key 0 arr.size arr.size)
 
+-- Stage 24: exact signed 64-bit decimal ASCII formatting (`odinFormatI64`),
+-- 16-char lowercase zero-padded `u64` hex formatting (`odinU64ToHexLower16`),
+-- pure `strings.fields_iterator`, 1-arg `strconv.parse_u64` (base 0),
+-- and `slice.linear_search`.
+
+def odinFormatNatDigits (n : Nat) (acc : List UInt8) : Nat → List UInt8
+  | 0 => acc
+  | fuel + 1 =>
+    let d : UInt8 := UInt8.ofNat (48 + n % 10)
+    let q := n / 10
+    if q == 0 then d :: acc
+    else odinFormatNatDigits q (d :: acc) fuel
+
+def odinFormatI64 (x : I64) : OdinString :=
+  let v := x.toInt
+  let digits := odinFormatNatDigits v.natAbs [] 20
+  if v < 0 then
+    ((45 : UInt8) :: digits).toArray
+  else
+    digits.toArray
+
+def odinHexDigitLower (n : Nat) : UInt8 :=
+  let d := n % 16
+  if d < 10 then UInt8.ofNat (48 + d) else UInt8.ofNat (87 + d)
+
+def odinU64ToHexLower16 (x : U64) : OdinString :=
+  #[odinHexDigitLower (x >>> (60 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (56 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (52 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (48 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (44 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (40 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (36 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (32 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (28 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (24 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (20 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (16 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (12 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (8 : UInt64)).toNat,
+    odinHexDigitLower (x >>> (4 : UInt64)).toNat,
+    odinHexDigitLower x.toNat]
+
+def odinScanNonSpaceAux (s : Array UInt8) (i : Nat) : Nat → Nat
+  | 0 => i
+  | rem + 1 =>
+    if h0 : i < s.size then
+      let b0 := s[i]
+      if odinIsAsciiSpace b0 then i
+      else if h1 : i + 1 < s.size then
+        if odinIsSpace2 b0 s[i + 1] then i
+        else if h2 : i + 2 < s.size then
+          if odinIsSpace3 b0 s[i + 1] s[i + 2] then i
+          else odinScanNonSpaceAux s (i + 1) rem
+        else odinScanNonSpaceAux s (i + 1) rem
+      else odinScanNonSpaceAux s (i + 1) rem
+    else i
+
+def odinStringFieldsIterator (s : OdinString) : OdinString × OdinBool × OdinString :=
+  let start := odinTrimLeftSpaceAux s 0 s.size
+  if start >= s.size then
+    ((#[] : OdinString), false, s)
+  else
+    let finish := odinScanNonSpaceAux s start (s.size - start)
+    (s.extract start finish, true, s.extract finish s.size)
+
+def odinStrconvParseU64MaybePrefixed (s : OdinString) : Result (UInt64 × Bool) :=
+  if s.size == 0 then
+    .ok ((0 : UInt64), false)
+  else
+    let idx0 : Nat :=
+      if h : 1 < s.size then
+        if s[0] == (43 : UInt8) then 1 else 0
+      else 0
+    let (base, idx1) : Nat × Nat :=
+      if h : idx0 + 2 < s.size then
+        if s[idx0]'(by omega) == (48 : UInt8) then
+          let p := s[idx0 + 1]'(by omega)
+          if p == (98 : UInt8) then (2, idx0 + 2)
+          else if p == (111 : UInt8) then (8, idx0 + 2)
+          else if p == (100 : UInt8) then (10, idx0 + 2)
+          else if p == (122 : UInt8) then (12, idx0 + 2)
+          else if p == (120 : UInt8) then (16, idx0 + 2)
+          else (10, idx0)
+        else (10, idx0)
+      else (10, idx0)
+    .ok (odinParseU64Loop s base idx1 0 0 (s.size - idx1))
+
+def odinLinearSearchLoop {α : Type} [BEq α] (s : Array α) (key : α) (i : Nat) : Nat → Int64 × Bool
+  | 0 => ((-1 : Int64), false)
+  | rem + 1 =>
+    if h : i < s.size then
+      if s[i] == key then (Int64.ofNat i, true)
+      else odinLinearSearchLoop s key (i + 1) rem
+    else ((-1 : Int64), false)
+
+def odinSliceLinearSearch {α : Type} [BEq α] (s : OdinSlice α) (key : α) : Result (I64 × OdinBool) :=
+  if (s.size : Int) > i64MaxInt then
+    .ub "slice.linear_search: slice length overflows i64"
+  else
+    .ok (odinLinearSearchLoop s key 0 s.size)
+
 end LeadinTrusted

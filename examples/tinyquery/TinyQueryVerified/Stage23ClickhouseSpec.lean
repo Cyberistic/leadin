@@ -40,6 +40,9 @@ def sUInt256 : OdinString := #[85, 73, 110, 116, 50, 53, 54]
 def sFloat32 : OdinString := #[70, 108, 111, 97, 116, 51, 50]
 def sFloat64 : OdinString := #[70, 108, 111, 97, 116, 54, 52]
 def sDateTime : OdinString := #[68, 97, 116, 101, 84, 105, 109, 101]
+def sDateTimeOpen : OdinString := #[68, 97, 116, 101, 84, 105, 109, 101, 40]
+def sDateTime64 : OdinString := #[68, 97, 116, 101, 84, 105, 109, 101, 54, 52]
+def sDateTime64Open : OdinString := #[68, 97, 116, 101, 84, 105, 109, 101, 54, 52, 40]
 def sINTEGER : OdinString := #[73, 78, 84, 69, 71, 69, 82]
 def sTEXT : OdinString := #[84, 69, 88, 84]
 def sIntPK : OdinString := #[73, 78, 84, 69, 71, 69, 82, 32, 80, 82, 73, 77, 65, 82, 89, 32, 75, 69, 89]
@@ -73,15 +76,44 @@ def wContextTextOut : OdinString := #[67, 82, 69, 65, 84, 69, 32, 84, 65, 66, 76
 def wDoubleSpacePK : OdinString := #[105, 100, 32, 73, 78, 84, 69, 71, 69, 82, 32, 32, 80, 82, 73, 77, 65, 82, 89, 32, 75, 69, 89]
 def wDoubleSpacePKOut : OdinString := #[105, 100, 32, 78, 117, 108, 108, 97, 98, 108, 101, 40, 73, 110, 116, 51, 50, 41, 32, 32, 80, 82, 73, 77, 65, 82, 89, 32, 75, 69, 89]
 
-/-- One unwrapping step of `clickhouse.odin:unwrap_type`: strips outer `Nullable(...)` or
-`LowCardinality(...)` and trims surrounding whitespace, returning `none` at a fixed point. -/
-def unwrapStep (b : OdinString) : Option OdinString :=
-  if hasPrefixSpec b sNullableOpen && hasSuffixSpec b sCloseParen then
-    some (odinStringTrimSpace (b.extract 9 (b.size - 1)))
-  else if hasPrefixSpec b sLowCardOpen && hasSuffixSpec b sCloseParen then
-    some (odinStringTrimSpace (b.extract 15 (b.size - 1)))
+/-- Balanced parenthesis scanner for `strip_wrapper`.
+Starts with `depth = 1` right after `prefix_` and scans up to (excluding) the final `')'`.
+Returns `none` if `depth` ever hits `0` early (meaning the opening `'('` closed before the end),
+otherwise `some finalDepth`. -/
+def parenScanAux (b : OdinString) (cur : Nat) : Nat → Nat → Option Nat
+  | 0, depth => some depth
+  | rem + 1, depth =>
+    if h : cur < b.size then
+      if b[cur]'h == (40 : U8) then
+        parenScanAux b (cur + 1) rem (depth + 1)
+      else if b[cur]'h == (41 : U8) then
+        if depth ≤ 1 then none
+        else parenScanAux b (cur + 1) rem (depth - 1)
+      else
+        parenScanAux b (cur + 1) rem depth
+    else
+      some depth
+
+/-- Exact reference specification of `clickhouse.odin:strip_wrapper`. -/
+def stripWrapperSpec (b pfx : OdinString) : OdinString × Bool :=
+  if !(hasPrefixSpec b pfx) || !(hasSuffixSpec b sCloseParen) then
+    (b, false)
   else
-    none
+    match parenScanAux b pfx.size (b.size - 1 - pfx.size) 1 with
+    | some 1 =>
+      let inner := odinStringTrimSpace (b.extract pfx.size (b.size - 1))
+      if inner.size == 0 then (b, false) else (inner, true)
+    | _ => (b, false)
+
+/-- One unwrapping step of `clickhouse.odin:unwrap_type` (patched): strips balanced non-empty
+outer `Nullable(...)` or `LowCardinality(...)` and trims surrounding whitespace. -/
+def unwrapStep (b : OdinString) : Option OdinString :=
+  let r1 := stripWrapperSpec b sNullableOpen
+  if r1.2 then some r1.1
+  else
+    let r2 := stripWrapperSpec b sLowCardOpen
+    if r2.2 then some r2.1
+    else none
 
 /-- Structurally recursive unwrapping loop. -/
 def unwrapLoopSpec : Nat → OdinString → OdinString
@@ -97,6 +129,20 @@ iterations always reach a fixed point. -/
 def unwrapTypeSpec (t : OdinString) : OdinString :=
   unwrapLoopSpec (t.size / 10 + 1) (odinStringTrimSpace t)
 
+/-- Structurally recursive nullability loop matching `clickhouse.odin:is_nullable_type`. -/
+def isNullableLoopSpec : Nat → OdinString → Bool
+  | 0, _ => false
+  | n + 1, b =>
+    if (stripWrapperSpec b sNullableOpen).2 then true
+    else
+      let r2 := stripWrapperSpec b sLowCardOpen
+      if r2.2 then isNullableLoopSpec n r2.1
+      else false
+
+/-- Exact fuel-free reference specification of `clickhouse.odin:is_nullable_type`. -/
+def isNullableTypeSpec (t : OdinString) : Bool :=
+  isNullableLoopSpec (t.size / 16 + 1) (odinStringTrimSpace t)
+
 /-- Reference specification of `clickhouse.odin:is_int_type`. -/
 def isIntTypeSpec (t : OdinString) : Bool :=
   t == sInt8 || t == sInt16 || t == sInt32 || t == sInt64 || t == sInt128 || t == sInt256 ||
@@ -106,19 +152,20 @@ def isIntTypeSpec (t : OdinString) : Bool :=
 def isFloatTypeSpec (t : OdinString) : Bool :=
   t == sFloat32 || t == sFloat64
 
-/-- Reference specification of `clickhouse.odin:is_timestamp_type`. -/
+/-- Reference specification of `clickhouse.odin:is_timestamp_type` (patched: strict `DateTime`/`DateTime64`). -/
 def isTimestampTypeSpec (t : OdinString) : Bool :=
-  hasPrefixSpec t sDateTime
+  t == sDateTime || hasPrefixSpec t sDateTimeOpen ||
+  t == sDateTime64 || hasPrefixSpec t sDateTime64Open
 
 /-- Reference specification of `clickhouse.odin:ch_type`. -/
 def chTypeSpec (t : OdinString) : OdinString :=
   if isIntTypeSpec (unwrapTypeSpec t) then sINTEGER else sTEXT
 
-/-- Reference specification of `clickhouse.odin:column_from_catalog`. -/
+/-- Reference specification of `clickhouse.odin:column_from_catalog` (patched: uses `is_nullable_type`). -/
 def columnFromCatalogSpec (name data_type : OdinString) : schema_Column :=
   { name := name,
     typ := if isIntTypeSpec (unwrapTypeSpec data_type) then .INT else .TEXT,
-    nullable := hasPrefixSpec data_type sNullableOpen }
+    nullable := isNullableTypeSpec data_type }
 
 /-- Pure single-pass non-overlapping byte-slice replacement specification (for non-empty `old`). -/
 def replaceAllSpec (s old new_ : OdinString) : OdinString :=

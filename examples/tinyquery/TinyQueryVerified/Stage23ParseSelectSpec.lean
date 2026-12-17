@@ -56,6 +56,8 @@ def firstSubIndex (s sub : OdinString) : Option Nat :=
   else firstSubIndexAux s sub 0 (s.size - sub.size + 1)
 
 -- Canonical SQL keyword / suffix byte strings.
+def sNullsFirst   : OdinString := #[78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84]      -- "NULLS FIRST"
+def sNullsLast    : OdinString := #[78, 85, 76, 76, 83, 32, 76, 65, 83, 84]          -- "NULLS LAST"
 def sSpNullsFirst : OdinString := #[32, 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84]  -- " NULLS FIRST"
 def sSpNullsLast  : OdinString := #[32, 78, 85, 76, 76, 83, 32, 76, 65, 83, 84]      -- " NULLS LAST"
 def sSpDesc       : OdinString := #[32, 68, 69, 83, 67]                              -- " DESC"
@@ -73,27 +75,37 @@ def sAVG          : OdinString := #[65, 86, 71]
 def sLParen       : OdinString := #[40]
 def sRParen       : OdinString := #[41]
 
-/-- Pure case-insensitive suffix trim matching `split_order_parts__trim_ci`. -/
-def trimCiSpec (body tail : OdinString) : OdinString × Bool :=
-  if body.size ≥ tail.size && asciiEqualFold (extractBytes body (body.size - tail.size) body.size) tail then
-    (extractBytes body 0 (body.size - tail.size), true)
-  else
-    (body, false)
+def isOrderSepByte (b : U8) : Bool :=
+  b == (32 : U8) || b == (9 : U8) || b == (10 : U8) || b == (13 : U8)
 
-/-- Pure specification of `shared.odin:split_order_parts` on ASCII inputs. -/
+/-- Pure case-insensitive suffix trim matching patched `split_order_parts__trim_ci`. -/
+def trimCiSpec (body tail : OdinString) : OdinString × Bool :=
+  if hgt : body.size > tail.size then
+    if asciiEqualFold (extractBytes body (body.size - tail.size) body.size) tail then
+      let sep := body[body.size - tail.size - 1]'(by omega)
+      if isOrderSepByte sep then
+        let head := odinStringTrimRightSpace (extractBytes body 0 (body.size - tail.size))
+        if (odinStringTrimSpace head).size > 0 then (head, true)
+        else (body, false)
+      else (body, false)
+    else (body, false)
+  else (body, false)
+
+/-- Pure specification of patched `shared.odin:split_order_parts` on ASCII inputs. -/
 def expectedSplitOrderParts (s : OdinString) : OdinString × OdinString × OdinString :=
+  let s0 := odinStringTrimRightSpace s
   let (col1, nulls) :=
-    let (b, ok) := trimCiSpec s sSpNullsFirst
+    let (b, ok) := trimCiSpec s0 sNullsFirst
     if ok then (b, sFirst)
     else
-      let (b2, ok2) := trimCiSpec s sSpNullsLast
+      let (b2, ok2) := trimCiSpec s0 sNullsLast
       if ok2 then (b2, sLast)
-      else (s, #[])
+      else (s0, #[])
   let (col2, dir) :=
-    let (b, ok) := trimCiSpec col1 sSpDesc
+    let (b, ok) := trimCiSpec col1 sDesc
     if ok then (b, sDesc)
     else
-      let (b2, ok2) := trimCiSpec col1 sSpAsc
+      let (b2, ok2) := trimCiSpec col1 sAsc
       if ok2 then (b2, sAsc)
       else (col1, #[])
   (col2, dir, nulls)
@@ -105,16 +117,49 @@ def expectedSplitOrderSuffix (entry : OdinString) : OdinString × OdinString :=
 
 /-- True iff `s` ends case-insensitively with any recognized order suffix token. -/
 def hasOrderSuffix (s : OdinString) : Bool :=
-  (trimCiSpec s sSpNullsFirst).2 || (trimCiSpec s sSpNullsLast).2 ||
-  (trimCiSpec s sSpDesc).2 || (trimCiSpec s sSpAsc).2
+  (trimCiSpec s sNullsFirst).2 || (trimCiSpec s sNullsLast).2 ||
+  (trimCiSpec s sDesc).2 || (trimCiSpec s sAsc).2
 
-/-- Byte predicate for `parse_select.odin:simple_column`. -/
-def isSimpleColByte (c : U8) : Bool :=
-  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 46
+/-- Identifier start byte `[A-Za-z_]` for patched `parse_select.odin:simple_column`. -/
+def isIdentStartByte (c : U8) : Bool :=
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
 
-/-- Pure specification of `parse_select.odin:simple_column`. -/
+/-- ASCII digit byte `[0-9]`. -/
+def isIdentDigitByte (c : U8) : Bool :=
+  c >= 48 && c <= 57
+
+/-- Segment-aware dot-separated SQL identifier automaton matching patched `simple_column`. -/
+def simpleColList : Bool → List U8 → Bool
+  | seg_start, [] => !seg_start
+  | seg_start, c :: rest =>
+    if c == (46 : U8) then
+      if seg_start || rest.isEmpty then false
+      else simpleColList true rest
+    else if seg_start then
+      if isIdentStartByte c then simpleColList false rest
+      else false
+    else
+      if isIdentStartByte c || isIdentDigitByte c then simpleColList false rest
+      else false
+
+/-- Pure specification of patched `parse_select.odin:simple_column`. -/
 def expectedSimpleColumn (s : OdinString) : Bool :=
-  s != #[] && s.toList.all isSimpleColByte
+  s.size != 0 && simpleColList true s.toList
+
+/-- Balanced parenthesis scanner for patched `parser_agg_call`. -/
+def aggParenScanAux (t : OdinString) (cur : Nat) : Nat → Nat → Option Nat
+  | 0, depth => some depth
+  | rem + 1, depth =>
+    if h : cur < t.size then
+      if t[cur]'h == (40 : U8) then
+        aggParenScanAux t (cur + 1) rem (depth + 1)
+      else if t[cur]'h == (41 : U8) then
+        if depth ≤ 1 then none
+        else aggParenScanAux t (cur + 1) rem (depth - 1)
+      else
+        aggParenScanAux t (cur + 1) rem depth
+    else
+      some depth
 
 /-- Pure specification of `parse_expr.odin:is_aggregate_name` on ASCII inputs. -/
 def expectedIsAggregateName (name : OdinString) : Bool :=
@@ -122,10 +167,15 @@ def expectedIsAggregateName (name : OdinString) : Bool :=
   asciiEqualFold name sMIN || asciiEqualFold name sMAX ||
   asciiEqualFold name sAVG
 
-/-- Pure specification of `parse_select.odin:parser_agg_call` on ASCII inputs. -/
+/-- Pure specification of patched `parse_select.odin:parser_agg_call` on ASCII inputs. -/
 def expectedParserAggCall (text : OdinString) : Bool :=
-  match firstByteIndex text (40 : U8) with
-  | some lp => lp > 0 && hasSuffixSpec text sRParen && expectedIsAggregateName (extractBytes text 0 lp)
+  let t := odinStringTrimSpace text
+  match firstByteIndex t (40 : U8) with
+  | some lp =>
+    if lp > 0 && hasSuffixSpec t sRParen && expectedIsAggregateName (odinStringTrimSpace (extractBytes t 0 lp)) then
+      if (odinStringTrimSpace (extractBytes t (lp + 1) (t.size - 1))).size == 0 then false
+      else aggParenScanAux t (lp + 1) (t.size - 1 - (lp + 1)) 1 == some 1
+    else false
   | none => false
 
 /-- Byte predicate for `shared.odin:is_all_digits`. -/
@@ -157,10 +207,10 @@ def expectedWindowKeyword (s : OdinString) : Bool :=
   u == #[70, 73, 82, 83, 84] ||                    -- FIRST
   u == #[76, 65, 83, 84]                           -- LAST
 
-/-- Pure specification of `shared.odin:window_for`. -/
+/-- Pure specification of patched `shared.odin:window_for` (case-insensitive on ASCII). -/
 def expectedWindowForList (col : OdinString) : List Window_Def → Window_Def × Bool
   | [] => ({}, false)
-  | w :: ws => if w.alias == col then (w, true) else expectedWindowForList col ws
+  | w :: ws => if asciiEqualFold w.alias col then (w, true) else expectedWindowForList col ws
 
 def expectedWindowFor (windows : OdinSlice Window_Def) (col : OdinString) : Window_Def × Bool :=
   expectedWindowForList col windows.toList

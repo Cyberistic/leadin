@@ -312,38 +312,308 @@ private theorem hasPrefix_hasSuffix_min_size {b p s : OdinString}
     exact absurd (hbp.symm.trans hbs) hne
   · omega
 
+private theorem int64_add_nat {a b : Nat} (hmax : ((a + b : Nat) : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (a : Int) + Int64.ofInt (b : Int)) = Int64.ofInt ((a + b : Nat) : Int) := by
+  apply Int64.toInt_inj.mp
+  rw [Int64.toInt_add, int64_toInt_ofInt_nat (by omega), int64_toInt_ofInt_nat (by omega),
+      int64_toInt_ofInt_nat hmax]
+  unfold i64MaxInt at hmax
+  rw [Int.bmod_eq_of_le (by omega) (by omega)]
+  omega
+
+private theorem int64_sub_nat_eq {a b : Nat} (hle : b ≤ a) (hmax : (a : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (a : Int) - Int64.ofInt (b : Int)) = Int64.ofInt ((a - b : Nat) : Int) := by
+  apply Int64.toInt_inj.mp
+  rw [int64_sub_nat hle hmax, int64_toInt_ofInt_nat (by omega)]
+
+private theorem sliceGet_of_nat {α : Type} (s : Array α) {i : Nat} (hi : i < s.size)
+    (hmax : (s.size : Int) ≤ i64MaxInt) :
+    sliceGet s (Int64.ofInt (i : Int)) = .ok (s[i]'hi) := by
+  unfold sliceGet
+  rw [int64_toInt_ofInt_nat (by omega)]
+  have h1 : ¬ ((i : Int) < 0) := by omega
+  simp only [h1, hi, Int.toNat_natCast, ↓reduceDIte]
+
+/-! ## `strip_wrapper` exact verification -/
+
+private theorem parenScanAux_bounds (b : OdinString) (cur rem depth d : Nat)
+    (hd1 : 1 ≤ depth) (h : parenScanAux b cur rem depth = some d) :
+    1 ≤ d ∧ d ≤ depth + rem := by
+  induction rem generalizing cur depth with
+  | zero =>
+    unfold parenScanAux at h; cases h; exact ⟨hd1, by omega⟩
+  | succ k ih =>
+    unfold parenScanAux at h
+    split at h
+    · split at h
+      · obtain ⟨h1, h2⟩ := ih (cur + 1) (depth + 1) (by omega) h
+        exact ⟨h1, by omega⟩
+      · split at h
+        · split at h
+          · cases h
+          · obtain ⟨h1, h2⟩ := ih (cur + 1) (depth - 1) (by omega) h
+            exact ⟨h1, by omega⟩
+        · obtain ⟨h1, h2⟩ := ih (cur + 1) depth hd1 h
+          exact ⟨h1, by omega⟩
+    · cases h; exact ⟨hd1, by omega⟩
+
+private theorem strip_wrapper_loop_eq (b : OdinString) (hb : (b.size : Int) ≤ i64MaxInt)
+    (cur rem depth : Nat)
+    (hcur : cur + rem ≤ b.size) (hd1 : 1 ≤ depth) (hdmax : depth + rem ≤ b.size) :
+    rangeLoopNat (cur : Int) rem (Int64.ofInt (depth : Int))
+      (fun (i : I64) (__bst_3 : I64) => do
+        let __do_lift ← sliceGet b i
+        if (__do_lift == (40 : U8)) = true then pure (LoopStep.cont (__bst_3 + (1 : I64)))
+        else do
+          let __do_lift ← sliceGet b i
+          if (__do_lift == (41 : U8)) = true then
+            if (__bst_3 - (1 : I64) == (0 : I64)) = true then pure (LoopStep.ret (b, false))
+            else pure (LoopStep.cont (__bst_3 - (1 : I64)))
+          else pure (LoopStep.cont __bst_3)) =
+    .ok (match parenScanAux b cur rem depth with
+      | none => (LoopOut.ret (b, false) : LoopOut I64 (OdinString × OdinBool))
+      | some d => LoopOut.done (Int64.ofInt (d : Int))) := by
+  induction rem generalizing cur depth with
+  | zero =>
+    rfl
+  | succ k ih =>
+    have hlt : cur < b.size := by omega
+    have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+    have h1_i64 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+    have h0_i64 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
+    unfold rangeLoopNat parenScanAux
+    simp only [hlt, ↓reduceDIte]
+    rw [sliceGet_of_nat b hlt hb, result_bind_ok]
+    by_cases h40 : b[cur]'hlt = (40 : U8)
+    · have h40t : (b[cur]'hlt == (40 : U8)) = true := beq_iff_eq.mpr h40
+      simp only [h40t, ↓reduceIte]
+      rw [h1_i64, int64_add_nat (by omega), result_pure_eq, result_bind_ok, hstep]
+      dsimp only
+      exact ih (cur + 1) (depth + 1) (by omega) (by omega) (by omega)
+    · have h40f : (b[cur]'hlt == (40 : U8)) = false := beq_false_of_ne h40
+      simp only [h40f, Bool.false_eq_true, ↓reduceIte]
+      rw [result_bind_ok]
+      by_cases h41 : b[cur]'hlt = (41 : U8)
+      · have h41t : (b[cur]'hlt == (41 : U8)) = true := beq_iff_eq.mpr h41
+        simp only [h41t, ↓reduceIte]
+        rw [h1_i64, int64_sub_nat_eq hd1 (by omega)]
+        by_cases hle1 : depth ≤ 1
+        · have hd_eq : depth - 1 = 0 := by omega
+          have heq0 : (Int64.ofInt ((depth - 1 : Nat) : Int) == (0 : I64)) = true := by
+            rw [hd_eq, h0_i64]; rfl
+          simp only [hle1, ↓reduceIte, heq0]
+          rw [result_pure_eq, result_bind_ok]
+        · have hne0 : (Int64.ofInt ((depth - 1 : Nat) : Int) == (0 : I64)) = false := by
+            apply beq_false_of_ne
+            intro heq
+            have hti := congrArg Int64.toInt heq
+            rw [int64_toInt_ofInt_nat (by omega)] at hti
+            have h0t : (0 : I64).toInt = 0 := rfl
+            omega
+          simp only [hle1, ↓reduceIte, hne0, Bool.false_eq_true]
+          rw [result_pure_eq, result_bind_ok, hstep]
+          dsimp only
+          exact ih (cur + 1) (depth - 1) (by omega) (by omega) (by omega)
+      · have h41f : (b[cur]'hlt == (41 : U8)) = false := beq_false_of_ne h41
+        simp only [h41f, Bool.false_eq_true, ↓reduceIte]
+        rw [result_pure_eq, result_bind_ok, hstep]
+        dsimp only
+        exact ih (cur + 1) depth (by omega) hd1 (by omega)
+
+private theorem strip_wrapper_exact (b pfx : OdinString)
+    (hb : (b.size : Int) ≤ i64MaxInt) (hp : (pfx.size : Int) ≤ i64MaxInt)
+    (hp_pos : 1 ≤ pfx.size) (hp_ne : pfx[pfx.size - 1]'(by omega) ≠ (41 : U8)) :
+    strip_wrapper b pfx = .ok (stripWrapperSpec b pfx) := by
+  have hcp : (sCloseParen.size : Int) ≤ i64MaxInt := by unfold sCloseParen i64MaxInt; decide
+  unfold strip_wrapper stripWrapperSpec
+  change (do
+    if (← (if (!(← strings_has_prefix b pfx)) then pure true else (do pure (!(← strings_has_suffix b sCloseParen))))) then do
+      return (b, false)
+    let __init_1 : I64 := (1 : I64)
+    let mut depth : I64 := __init_1
+    match ← rangeLoop (← sliceLen pfx) ((← sliceLen b) - (1 : I64)) depth
+      (fun (i : I64) (__bst_3 : I64) => do
+        let mut depth : I64 := __bst_3
+        if ((← sliceGet b i) == (40 : U8)) then do
+          let __asgn_4 : I64 := (1 : I64)
+          let __upd_5 : I64 := (depth + __asgn_4)
+          depth := __upd_5
+        else do
+          if ((← sliceGet b i) == (41 : U8)) then do
+            let __asgn_6 : I64 := (1 : I64)
+            let __upd_7 : I64 := (depth - __asgn_6)
+            depth := __upd_7
+            if (depth == (0 : I64)) then do
+              return LoopStep.ret (b, false)
+        return LoopStep.cont depth) with
+    | .ret __lret_8 => return __lret_8
+    | .done __ldone_9 => do
+      depth := __ldone_9
+    if (depth != (1 : I64)) then do
+      return (b, false)
+    let inner : OdinString := odinStringTrimSpace (← sliceSub b (← sliceLen pfx) ((← sliceLen b) - (1 : I64)))
+    if ((← sliceLen inner) == (0 : I64)) then do
+      return (b, false)
+    return (inner, true)) = _
+  rw [strings_prefix_suffix_exact.1 b pfx hb hp, result_bind_ok]
+  cases hpfx : hasPrefixSpec b pfx with
+  | false =>
+    simp only [Bool.not_false, Bool.true_or, ↓reduceIte, result_pure_eq, result_bind_ok]
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, Bool.false_or, ↓reduceIte]
+    rw [strings_prefix_suffix_exact.2 b sCloseParen hb hcp, result_bind_ok]
+    cases hsuf : hasSuffixSpec b sCloseParen with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte, result_pure_eq, result_bind_ok]
+    | true =>
+      rw [Bool.not_true, result_pure_eq, result_bind_ok]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hmin : pfx.size + 1 ≤ b.size :=
+        hasPrefix_hasSuffix_min_size hpfx hsuf hp_pos rfl hp_ne
+      rw [sliceLen_ok pfx hp, result_bind_ok, sliceLen_ok b hb, result_bind_ok]
+      have h1_i64 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+      have h0_i64 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
+      have hlo : (Int64.ofInt (pfx.size : Int)).toInt = (pfx.size : Int) := int64_toInt_ofInt_nat hp
+      have hhi : (Int64.ofInt (b.size : Int) - (1 : I64)).toInt = ((b.size - 1 : Nat) : Int) := by
+        rw [h1_i64]; exact int64_sub_nat (by omega) hb
+      unfold rangeLoop
+      rw [hlo, hhi]
+      have hsub_nat : (((b.size - 1 : Nat) : Int) - (pfx.size : Int)).toNat = b.size - 1 - pfx.size := by omega
+      have hloop_res :
+          (if (pfx.size : Int) < ((b.size - 1 : Nat) : Int) then
+            rangeLoopNat (pfx.size : Int) (((b.size - 1 : Nat) : Int) - (pfx.size : Int)).toNat (1 : I64)
+              (fun (i : I64) (__bst_3 : I64) => do
+                let __do_lift ← sliceGet b i
+                if (__do_lift == (40 : U8)) = true then pure (LoopStep.cont (__bst_3 + (1 : I64)))
+                else do
+                  let __do_lift ← sliceGet b i
+                  if (__do_lift == (41 : U8)) = true then
+                    if (__bst_3 - (1 : I64) == (0 : I64)) = true then pure (LoopStep.ret (b, false))
+                    else pure (LoopStep.cont (__bst_3 - (1 : I64)))
+                  else pure (LoopStep.cont __bst_3))
+          else Result.ok (LoopOut.done (1 : I64))) =
+          .ok (match parenScanAux b pfx.size (b.size - 1 - pfx.size) 1 with
+            | none => (LoopOut.ret (b, false) : LoopOut I64 (OdinString × OdinBool))
+            | some d => LoopOut.done (Int64.ofInt (d : Int))) := by
+        by_cases hlt : pfx.size < b.size - 1
+        · have hlti : (pfx.size : Int) < ((b.size - 1 : Nat) : Int) := by omega
+          simp only [hlti, ↓reduceIte, hsub_nat]
+          rw [h1_i64]
+          exact strip_wrapper_loop_eq b hb pfx.size (b.size - 1 - pfx.size) 1 (by omega) (by omega) (by omega)
+        · have hnlti : ¬ ((pfx.size : Int) < ((b.size - 1 : Nat) : Int)) := by omega
+          have hrem0 : b.size - 1 - pfx.size = 0 := by omega
+          simp only [hnlti, ↓reduceIte, hrem0, parenScanAux, h1_i64]
+      rw [hloop_res, result_bind_ok]
+      cases hscan : parenScanAux b pfx.size (b.size - 1 - pfx.size) 1 with
+      | none =>
+        dsimp only; rw [result_pure_eq]
+      | some d =>
+        dsimp only
+        obtain ⟨hd1, hdle⟩ := parenScanAux_bounds b pfx.size (b.size - 1 - pfx.size) 1 d (by omega) hscan
+        cases hd : d with
+        | zero => omega
+        | succ d' =>
+          cases d' with
+          | zero =>
+            -- d = 1
+            have hne1 : (Int64.ofInt ((1 : Nat) : Int) != (1 : I64)) = false := by rw [h1_i64]; decide
+            simp only [hne1, Bool.false_eq_true, ↓reduceIte]
+            rw [result_bind_ok, result_bind_ok]
+            have hsub := sliceSub_ok_toInt b (Int64.ofInt (pfx.size : Int))
+              (Int64.ofInt (b.size : Int) - (1 : I64)) pfx.size (b.size - 1) hlo hhi (by omega) (by omega)
+            rw [hsub, result_bind_ok]
+            have hinner_sz : (odinStringTrimSpace (b.extract pfx.size (b.size - 1))).size ≤ b.size := by
+              have h1 := trimSpace_size_le (b.extract pfx.size (b.size - 1))
+              rw [Array.size_extract] at h1
+              omega
+            generalize odinStringTrimSpace (b.extract pfx.size (b.size - 1)) = inner at hinner_sz ⊢
+            rw [sliceLen_ok inner (by omega), result_bind_ok]
+            by_cases h0 : inner.size = 0
+            · have h0t : (inner.size == 0) = true := beq_iff_eq.mpr h0
+              have hi0 : (Int64.ofInt (inner.size : Int) == (0 : I64)) = true := by rw [h0, h0_i64]; rfl
+              simp only [h0t, hi0, ↓reduceIte, result_pure_eq]
+            · have h0f : (inner.size == 0) = false := beq_false_of_ne h0
+              have hi0 : (Int64.ofInt (inner.size : Int) == (0 : I64)) = false := by
+                apply beq_false_of_ne
+                intro heq
+                have hti := congrArg Int64.toInt heq
+                rw [int64_toInt_ofInt_nat (by omega)] at hti
+                have h0t : (0 : I64).toInt = 0 := rfl
+                omega
+              simp only [h0f, hi0, Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+          | succ d'' =>
+            have hneq : Int64.ofInt ((d'' + 1 + 1 : Nat) : Int) ≠ (1 : I64) := by
+              intro heq
+              have hti := congrArg Int64.toInt heq
+              rw [int64_toInt_ofInt_nat (by omega)] at hti
+              have h1t : (1 : I64).toInt = 1 := rfl
+              omega
+            have hne1 : (Int64.ofInt ((d'' + 1 + 1 : Nat) : Int) != (1 : I64)) = true := by
+              rw [bne, beq_false_of_ne hneq]; rfl
+            simp only [hne1, ↓reduceIte, result_pure_eq]
+
+private theorem stripWrapperSpec_true_inv {b pfx : OdinString}
+    (hp_pos : 1 ≤ pfx.size) (hp_ne : pfx[pfx.size - 1]'(by omega) ≠ (41 : U8))
+    (h : (stripWrapperSpec b pfx).2 = true) :
+    (stripWrapperSpec b pfx).1 = odinStringTrimSpace (b.extract pfx.size (b.size - 1)) ∧
+    (stripWrapperSpec b pfx).1.size + pfx.size + 1 ≤ b.size := by
+  unfold stripWrapperSpec at h ⊢
+  cases hcond : (!(hasPrefixSpec b pfx) || !(hasSuffixSpec b sCloseParen)) with
+  | true => simp only [hcond, ↓reduceIte] at h; cases h
+  | false =>
+    simp only [hcond, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    have h1 : hasPrefixSpec b pfx = true := by
+      cases hp : hasPrefixSpec b pfx <;> simp [hp] at hcond; rfl
+    have h2 : hasSuffixSpec b sCloseParen = true := by
+      cases hs : hasSuffixSpec b sCloseParen <;> simp [h1, hs] at hcond; rfl
+    have hmin : pfx.size + 1 ≤ b.size := hasPrefix_hasSuffix_min_size h1 h2 hp_pos rfl hp_ne
+    cases hsc : parenScanAux b pfx.size (b.size - 1 - pfx.size) 1 with
+    | none => rw [hsc] at h; cases h
+    | some d =>
+      rw [hsc] at h
+      cases d with
+      | zero => cases h
+      | succ d' =>
+        cases d' with
+        | zero =>
+          cases h0 : ((odinStringTrimSpace (b.extract pfx.size (b.size - 1))).size == 0) with
+          | true => simp only [h0, ↓reduceIte] at h; cases h
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            refine ⟨trivial, ?_⟩
+            have htr := trimSpace_size_le (b.extract pfx.size (b.size - 1))
+            rw [Array.size_extract] at htr
+            omega
+        | succ _ => cases h
+
 private theorem unwrapStep_shrink (b b' : OdinString) (h : unwrapStep b = some b') :
     b'.size + 10 ≤ b.size := by
   unfold unwrapStep at h
-  by_cases h1 : (hasPrefixSpec b sNullableOpen && hasSuffixSpec b sCloseParen) = true
-  · simp only [h1, ↓reduceIte, Option.some.injEq] at h
+  cases h1 : (stripWrapperSpec b sNullableOpen).2 with
+  | true =>
+    simp only [h1, ↓reduceIte, Option.some.injEq] at h
     subst h
-    have hge10 : 10 ≤ b.size :=
-      hasPrefix_hasSuffix_min_size (Bool.and_eq_true_iff.mp h1).1 (Bool.and_eq_true_iff.mp h1).2
-        (by decide) rfl (by decide)
-    have htr := trimSpace_size_le (b.extract 9 (b.size - 1))
-    rw [Array.size_extract] at htr
+    have hinv := (stripWrapperSpec_true_inv (by decide) (by decide) h1).2
+    have hsz : sNullableOpen.size = 9 := rfl
     omega
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
-    by_cases h2 : (hasPrefixSpec b sLowCardOpen && hasSuffixSpec b sCloseParen) = true
-    · simp only [h2, ↓reduceIte, Option.some.injEq] at h
+  | false =>
+    simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+    cases h2 : (stripWrapperSpec b sLowCardOpen).2 with
+    | true =>
+      simp only [h2, ↓reduceIte, Option.some.injEq] at h
       subst h
-      have hge16 : 16 ≤ b.size :=
-        hasPrefix_hasSuffix_min_size (Bool.and_eq_true_iff.mp h2).1 (Bool.and_eq_true_iff.mp h2).2
-          (by decide) rfl (by decide)
-      have htr := trimSpace_size_le (b.extract 15 (b.size - 1))
-      rw [Array.size_extract] at htr
+      have hinv := (stripWrapperSpec_true_inv (by decide) (by decide) h2).2
+      have hsz : sLowCardOpen.size = 15 := rfl
       omega
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
-      cases h
+    | false => simp only [h2, Bool.false_eq_true, ↓reduceIte] at h; cases h
 
 private def unwrapBodyStep (b : OdinString) : Result (LoopStep OdinString OdinString) := do
-  if (← (if (← strings_has_prefix b sNullableOpen) then (do pure (← strings_has_suffix b sCloseParen)) else pure false)) then do
-    let sub := odinStringTrimSpace (← sliceSub b (9 : I64) ((← sliceLen b) - (1 : I64)))
-    return LoopStep.cont sub
-  if (← (if (← strings_has_prefix b sLowCardOpen) then (do pure (← strings_has_suffix b sCloseParen)) else pure false)) then do
-    let sub := odinStringTrimSpace (← sliceSub b (15 : I64) ((← sliceLen b) - (1 : I64)))
-    return LoopStep.cont sub
+  let __tup_14 := (← strip_wrapper b sNullableOpen)
+  if __tup_14.2 then
+    return LoopStep.cont __tup_14.1
+  let __tup_16 := (← strip_wrapper b sLowCardOpen)
+  if __tup_16.2 then
+    return LoopStep.cont __tup_16.1
   return LoopStep.brk b
 
 private theorem unwrapBodyStep_eq (b : OdinString) (hb : (b.size : Int) ≤ i64MaxInt) :
@@ -353,54 +623,21 @@ private theorem unwrapBodyStep_eq (b : OdinString) (hb : (b.size : Int) ≤ i64M
         | none => LoopStep.brk b) := by
   have hnp : (sNullableOpen.size : Int) ≤ i64MaxInt := by unfold sNullableOpen i64MaxInt; decide
   have hlp : (sLowCardOpen.size : Int) ≤ i64MaxInt := by unfold sLowCardOpen i64MaxInt; decide
-  have hcp : (sCloseParen.size : Int) ≤ i64MaxInt := by unfold sCloseParen i64MaxInt; decide
+  have hnp_ne : sNullableOpen[sNullableOpen.size - 1]'(by unfold sNullableOpen; decide) ≠ (41 : U8) := by
+    unfold sNullableOpen; decide
+  have hlp_ne : sLowCardOpen[sLowCardOpen.size - 1]'(by unfold sLowCardOpen; decide) ≠ (41 : U8) := by
+    unfold sLowCardOpen; decide
   unfold unwrapBodyStep unwrapStep
-  rw [strings_prefix_suffix_exact.1 b sNullableOpen hb hnp, result_bind_ok]
-  cases hp1 : hasPrefixSpec b sNullableOpen with
-  | true =>
-    simp only [↓reduceIte, Bool.true_and, strings_prefix_suffix_exact.2 b sCloseParen hb hcp,
-      result_bind_ok, result_pure_eq]
-    cases hs1 : hasSuffixSpec b sCloseParen with
-    | true =>
-      simp only [↓reduceIte]
-      have hge10 : 10 ≤ b.size :=
-        hasPrefix_hasSuffix_min_size hp1 hs1 (by decide) rfl (by decide)
-      rw [sliceLen_ok b hb, result_bind_ok]
-      have h1_i64 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
-      have h9_toInt : (9 : I64).toInt = (9 : Int) := rfl
-      have hsub := sliceSub_ok_toInt b (9 : I64) (Int64.ofInt (b.size : Int) - (1 : I64))
-        9 (b.size - 1) h9_toInt (by rw [h1_i64]; exact int64_sub_nat (b := 1) (by omega) hb) (by omega) (by omega)
-      rw [hsub, result_bind_ok]
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [strings_prefix_suffix_exact.1 b sLowCardOpen hb hlp, result_bind_ok]
-      cases hp2 : hasPrefixSpec b sLowCardOpen with
-      | true =>
-        simp only [↓reduceIte, Bool.true_and, result_bind_ok, Bool.false_eq_true]
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_bind_ok]
+  dsimp only
+  rw [strip_wrapper_exact b sNullableOpen hb hnp (by unfold sNullableOpen; decide) hnp_ne, result_bind_ok]
+  cases h1 : (stripWrapperSpec b sNullableOpen).2 with
+  | true => simp only [↓reduceIte, result_pure_eq]
   | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure_eq, result_bind_ok]
-    rw [strings_prefix_suffix_exact.1 b sLowCardOpen hb hlp, result_bind_ok]
-    cases hp2 : hasPrefixSpec b sLowCardOpen with
-    | true =>
-      simp only [↓reduceIte, Bool.true_and, strings_prefix_suffix_exact.2 b sCloseParen hb hcp,
-        result_bind_ok]
-      cases hs2 : hasSuffixSpec b sCloseParen with
-      | true =>
-        simp only [↓reduceIte]
-        have hge16 : 16 ≤ b.size :=
-          hasPrefix_hasSuffix_min_size hp2 hs2 (by decide) rfl (by decide)
-        rw [sliceLen_ok b hb, result_bind_ok]
-        have h1_i64 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
-        have h15_toInt : (15 : I64).toInt = (15 : Int) := rfl
-        have hsub := sliceSub_ok_toInt b (15 : I64) (Int64.ofInt (b.size : Int) - (1 : I64))
-          15 (b.size - 1) h15_toInt (by rw [h1_i64]; exact int64_sub_nat (b := 1) (by omega) hb) (by omega) (by omega)
-        rw [hsub, result_bind_ok]
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_bind_ok]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [strip_wrapper_exact b sLowCardOpen hb hlp (by unfold sLowCardOpen; decide) hlp_ne, result_bind_ok]
+    cases h2 : (stripWrapperSpec b sLowCardOpen).2 with
+    | true => simp only [↓reduceIte, result_pure_eq]
+    | false => simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
 
 private theorem unwrapLoopSpec_fuel_indep (b : OdinString) (n m : Nat)
     (hn : b.size / 10 + 1 ≤ n) (hm : b.size / 10 + 1 ≤ m) :
@@ -442,21 +679,24 @@ private theorem unwrapLoopSpec_preserves_ascii_trimmed (b : OdinString) (n : Nat
     cases hst : unwrapStep b with
     | none => exact ⟨hasc, htrim⟩
     | some b' =>
-      have hb'_asc : isAsciiStr b' := by
+      have hb'_inv : isAsciiStr b' ∧ odinStringTrimSpace b' = b' := by
         unfold unwrapStep at hst
-        split at hst
-        · cases hst; exact isAscii_trimSpace (isAscii_extract hasc _ _)
-        · split at hst
-          · cases hst; exact isAscii_trimSpace (isAscii_extract hasc _ _)
-          · cases hst
-      have hb'_trim : odinStringTrimSpace b' = b' := by
-        unfold unwrapStep at hst
-        split at hst
-        · cases hst; exact trimSpace_idem_ascii _ (isAscii_extract hasc _ _)
-        · split at hst
-          · cases hst; exact trimSpace_idem_ascii _ (isAscii_extract hasc _ _)
-          · cases hst
-      exact ih b' hb'_asc hb'_trim
+        cases h1 : (stripWrapperSpec b sNullableOpen).2 with
+        | true =>
+          simp only [h1, ↓reduceIte, Option.some.injEq] at hst
+          subst hst
+          rw [(stripWrapperSpec_true_inv (by decide) (by decide) h1).1]
+          exact ⟨isAscii_trimSpace (isAscii_extract hasc _ _), trimSpace_idem_ascii _ (isAscii_extract hasc _ _)⟩
+        | false =>
+          simp only [h1, Bool.false_eq_true, ↓reduceIte] at hst
+          cases h2 : (stripWrapperSpec b sLowCardOpen).2 with
+          | true =>
+            simp only [h2, ↓reduceIte, Option.some.injEq] at hst
+            subst hst
+            rw [(stripWrapperSpec_true_inv (by decide) (by decide) h2).1]
+            exact ⟨isAscii_trimSpace (isAscii_extract hasc _ _), trimSpace_idem_ascii _ (isAscii_extract hasc _ _)⟩
+          | false => simp only [h2, Bool.false_eq_true, ↓reduceIte] at hst; cases hst
+      exact ih b' hb'_inv.1 hb'_inv.2
 
 private theorem unwrap_whileLoop_eq (fuel : Nat) (b : OdinString)
     (hb : (b.size : Int) ≤ i64MaxInt) (hfuel : b.size / 10 + 1 ≤ fuel) :
@@ -576,8 +816,27 @@ theorem clickhouse_type_classifiers_exact_and_disjoint :
     cases (t == sFloat32 || t == sFloat64) <;> rfl
   have hts : ∀ t : OdinString, (t.size : Int) ≤ i64MaxInt → is_timestamp_type t = .ok (isTimestampTypeSpec t) := by
     intro t ht
+    have hdt : (sDateTimeOpen.size : Int) ≤ i64MaxInt := by unfold sDateTimeOpen i64MaxInt; decide
+    have hdt64 : (sDateTime64Open.size : Int) ≤ i64MaxInt := by unfold sDateTime64Open i64MaxInt; decide
     unfold is_timestamp_type isTimestampTypeSpec
-    exact strings_prefix_suffix_exact.1 t sDateTime ht (by unfold sDateTime i64MaxInt; decide)
+    change (((if (t == sDateTime) = true then pure true else strings_has_prefix t sDateTimeOpen) >>= fun __do_lift =>
+      if (__do_lift || t == sDateTime64) = true then pure true else strings_has_prefix t sDateTime64Open)) = _
+    cases h1 : (t == sDateTime) with
+    | true =>
+      simp only [↓reduceIte, Bool.true_or, result_pure_eq, result_bind_ok]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+      rw [strings_prefix_suffix_exact.1 t sDateTimeOpen ht hdt, result_bind_ok]
+      cases h2 : hasPrefixSpec t sDateTimeOpen with
+      | true =>
+        simp only [Bool.true_or, ↓reduceIte, result_pure_eq]
+      | false =>
+        simp only [Bool.false_or]
+        cases h3 : (t == sDateTime64) with
+        | true => simp only [↓reduceIte, Bool.true_or, result_pure_eq]
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+          exact strings_prefix_suffix_exact.1 t sDateTime64Open ht hdt64
   have hdisj_if : ∀ t : OdinString, ¬ (is_int_type t = .ok true ∧ is_float_type t = .ok true) := by
     intro t ⟨hi, hf⟩
     rw [hint t] at hi; rw [hflt t] at hf
@@ -657,7 +916,107 @@ private theorem schema_normalize_TEXT : schema_normalize sTEXT = .ok .TEXT := by
   rw [hib, result_bind_ok]
   decide +kernel
 
-/-- Theorem 4: `clickhouse.odin:column_from_catalog` matches `columnFromCatalogSpec`
+/-! ## `is_nullable_type` exact verification -/
+
+private def isNullableBodyStep (b : OdinString) : Result (LoopStep OdinString OdinBool) := do
+  let __tup_25 := (← strip_wrapper b sNullableOpen)
+  if __tup_25.2 then
+    return LoopStep.ret true
+  let __tup_26 := (← strip_wrapper b sLowCardOpen)
+  if __tup_26.2 then
+    return LoopStep.cont __tup_26.1
+  return LoopStep.brk b
+
+private theorem isNullableBodyStep_eq (b : OdinString) (hb : (b.size : Int) ≤ i64MaxInt) :
+    isNullableBodyStep b =
+      .ok (if (stripWrapperSpec b sNullableOpen).2 then LoopStep.ret true
+           else if (stripWrapperSpec b sLowCardOpen).2 then LoopStep.cont (stripWrapperSpec b sLowCardOpen).1
+           else LoopStep.brk b) := by
+  have hnp : (sNullableOpen.size : Int) ≤ i64MaxInt := by unfold sNullableOpen i64MaxInt; decide
+  have hlp : (sLowCardOpen.size : Int) ≤ i64MaxInt := by unfold sLowCardOpen i64MaxInt; decide
+  have hnp_ne : sNullableOpen[sNullableOpen.size - 1]'(by unfold sNullableOpen; decide) ≠ (41 : U8) := by
+    unfold sNullableOpen; decide
+  have hlp_ne : sLowCardOpen[sLowCardOpen.size - 1]'(by unfold sLowCardOpen; decide) ≠ (41 : U8) := by
+    unfold sLowCardOpen; decide
+  unfold isNullableBodyStep
+  dsimp only
+  rw [strip_wrapper_exact b sNullableOpen hb hnp (by unfold sNullableOpen; decide) hnp_ne, result_bind_ok]
+  cases h1 : (stripWrapperSpec b sNullableOpen).2 with
+  | true => simp only [↓reduceIte, result_pure_eq]
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [strip_wrapper_exact b sLowCardOpen hb hlp (by unfold sLowCardOpen; decide) hlp_ne, result_bind_ok]
+    cases h2 : (stripWrapperSpec b sLowCardOpen).2 with
+    | true => simp only [↓reduceIte, result_pure_eq]
+    | false => simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+
+private theorem isNullableLoopSpec_fuel_indep (b : OdinString) (n m : Nat)
+    (hn : b.size / 16 + 1 ≤ n) (hm : b.size / 16 + 1 ≤ m) :
+    isNullableLoopSpec n b = isNullableLoopSpec m b := by
+  induction n generalizing b m with
+  | zero => omega
+  | succ n ih =>
+    cases m with
+    | zero => omega
+    | succ m =>
+      unfold isNullableLoopSpec
+      cases h1 : (stripWrapperSpec b sNullableOpen).2 with
+      | true => simp only [↓reduceIte]
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        cases h2 : (stripWrapperSpec b sLowCardOpen).2 with
+        | false => simp only [Bool.false_eq_true, ↓reduceIte]
+        | true =>
+          simp only [↓reduceIte]
+          have hsh := (stripWrapperSpec_true_inv (by decide) (by decide) h2).2
+          have hsz : sLowCardOpen.size = 15 := rfl
+          exact ih _ m (by omega) (by omega)
+
+private theorem is_nullable_whileLoop_eq (fuel : Nat) (b : OdinString)
+    (hb : (b.size : Int) ≤ i64MaxInt) (hfuel : b.size / 16 + 1 ≤ fuel) :
+    (do
+      match ← whileLoop fuel (fun (_ : OdinString) => pure true) isNullableBodyStep b with
+      | .ret r => return r
+      | .done _ => return false) =
+    .ok (isNullableLoopSpec fuel b) := by
+  induction fuel generalizing b with
+  | zero => omega
+  | succ fuel ih =>
+    unfold whileLoop isNullableLoopSpec
+    simp only [result_pure_eq, result_bind_ok, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [isNullableBodyStep_eq b hb, result_bind_ok]
+    cases h1 : (stripWrapperSpec b sNullableOpen).2 with
+    | true =>
+      simp only [↓reduceIte, result_bind_ok]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (stripWrapperSpec b sLowCardOpen).2 with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+      | true =>
+        simp only [↓reduceIte]
+        have hsh := (stripWrapperSpec_true_inv (by decide) (by decide) h2).2
+        have hsz : sLowCardOpen.size = 15 := rfl
+        exact ih _ (by omega) (by omega)
+
+private theorem is_nullable_type_exact (fuel : Nat) (t : OdinString)
+    (hmax : (t.size : Int) ≤ i64MaxInt) (hfuel : t.size / 16 + 1 ≤ fuel) :
+    is_nullable_type fuel t = .ok (isNullableTypeSpec t) := by
+  have htr_sz := trimSpace_size_le t
+  have htr_max : ((odinStringTrimSpace t).size : Int) ≤ i64MaxInt := by omega
+  have htr_fuel : (odinStringTrimSpace t).size / 16 + 1 ≤ fuel := by omega
+  have hwl := is_nullable_whileLoop_eq fuel (odinStringTrimSpace t) htr_max htr_fuel
+  have hind : isNullableLoopSpec fuel (odinStringTrimSpace t) = isNullableTypeSpec t := by
+    unfold isNullableTypeSpec
+    exact isNullableLoopSpec_fuel_indep (odinStringTrimSpace t) fuel (t.size / 16 + 1) htr_fuel (by omega)
+  unfold is_nullable_type
+  change (do
+    match ← whileLoop fuel (fun (_ : OdinString) => pure true) isNullableBodyStep (odinStringTrimSpace t) with
+    | .ret r => return r
+    | .done _ => return false) = .ok (isNullableTypeSpec t)
+  rw [hwl, hind]
+
+/-- Theorem 4: `clickhouse.odin:column_from_catalog` (patched) matches `columnFromCatalogSpec`
 unconditionally for all bounded `data_type` strings (even non-ASCII!) when `fuel ≥ data_type.size / 10 + 1`. -/
 theorem column_from_catalog_exact (fuel : Nat) (name data_type unused : OdinString)
     (hmax : (data_type.size : Int) ≤ i64MaxInt) (hfuel : data_type.size / 10 + 1 ≤ fuel) :
@@ -665,16 +1024,14 @@ theorem column_from_catalog_exact (fuel : Nat) (name data_type unused : OdinStri
   unfold column_from_catalog columnFromCatalogSpec
   rw [clickhouse_type_classifiers_exact_and_disjoint.2.2.2.2.2.2 fuel data_type hmax hfuel, result_bind_ok]
   unfold chTypeSpec
-  have hnp : (sNullableOpen.size : Int) ≤ i64MaxInt := by unfold sNullableOpen i64MaxInt; decide
+  have hfuel16 : data_type.size / 16 + 1 ≤ fuel := by omega
   cases h : isIntTypeSpec (unwrapTypeSpec data_type) with
   | true =>
     simp only [↓reduceIte, schema_normalize_INTEGER, result_bind_ok]
-    change (do let nl ← strings_has_prefix data_type sNullableOpen; pure ({ name := name, typ := .INT, nullable := nl } : schema_Column)) = _
-    rw [strings_prefix_suffix_exact.1 data_type sNullableOpen hmax hnp, result_bind_ok, result_pure_eq]
+    rw [is_nullable_type_exact fuel data_type hmax hfuel16, result_bind_ok, result_pure_eq]
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, schema_normalize_TEXT, result_bind_ok]
-    change (do let nl ← strings_has_prefix data_type sNullableOpen; pure ({ name := name, typ := .TEXT, nullable := nl } : schema_Column)) = _
-    rw [strings_prefix_suffix_exact.1 data_type sNullableOpen hmax hnp, result_bind_ok, result_pure_eq]
+    rw [is_nullable_type_exact fuel data_type hmax hfuel16, result_bind_ok, result_pure_eq]
 
 /-! ## `translate` exact verification & size bound -/
 
@@ -772,62 +1129,45 @@ theorem translate_exact_and_golden :
   dsimp only
   rw [wSeedSql_pass1, wSeedSql_pass2, wSeedSql_pass3, wSeedSql_pass4]
 
-/-! ## Machine-checked bug-witness theorems for unmodified `clickhouse.odin` -/
+/-! ## Machine-checked fix-correctness theorems for patched `clickhouse.odin` -/
 
-/-- Theorem 6: Concrete machine-checked proofs of 5 real bugs in unmodified `clickhouse.odin`:
-1. **`unwrap_type` corrupts multi-paren / unbalanced expressions (no paren-balance check)**:
-   - `"Nullable(Int32), Nullable(Int64)"` → `"Int32), Nullable(Int64"` (unbalanced garbage!)
-   - `"Nullable(Int32))"` → `"Int32)"` (unbalanced trailing paren, fails `is_int_type`)
-   - `"Nullable()"` → `""` (empty inner type)
-2. **`column_from_catalog` misreports `nullable = false` on ClickHouse's canonical
-   `LowCardinality(Nullable(Int32))`** (and on leading-whitespace `" Nullable(Int32)"`), while
-   reporting `nullable = true` on malformed unclosed `"Nullable(Int32"`.
-3. **`ch_type` / `column_from_catalog` silently collapse non-INT ClickHouse types**: `Float64`,
-   `DateTime64(3)`, and `Bool` all become `.TEXT`, and `Int64` collapses to `.INT` (not `.BIGINT`).
-4. **`is_timestamp_type` accepts arbitrary `"DateTime*"` strings**: `"DateTimeBogus"` → `true`.
-5. **`translate` corrupts identifiers containing `"TEXT"` (`CONTEXT` → `CONString`), drops
-   `ENGINE = Memory` on single-line DDL, and mangles double-spaced `INTEGER  PRIMARY KEY` into
-   invalid `Nullable(Int32)  PRIMARY KEY`. -/
-theorem clickhouse_real_bugs :
-    -- Bug 1: `unwrap_type` corrupts multi-paren / unbalanced / empty wrappers
-    unwrap_type 5 wMultiNullable = .ok wMultiNullableCorrupt ∧
-    unwrap_type 4 wExtraCloseParen = .ok wInt32CloseParen ∧
-    is_int_type wInt32CloseParen = .ok false ∧
-    unwrap_type 4 wEmptyNullable = .ok #[] ∧
-    -- Bug 2: `column_from_catalog` wrong nullability on `LowCardinality(Nullable(...))`, whitespace, unclosed paren
-    column_from_catalog 5 wCol wLowCardNullInt32 #[] = .ok { name := wCol, typ := .INT, nullable := false } ∧
-    column_from_catalog 4 wCol wSpacedNullInt32 #[] = .ok { name := wCol, typ := .INT, nullable := false } ∧
-    column_from_catalog 4 wCol wUnclosedNullInt32 #[] = .ok { name := wCol, typ := .TEXT, nullable := true } ∧
-    -- Bug 3: `column_from_catalog` collapses `Float64`/`DateTime64`/`Bool` to `.TEXT` and `Int64` to `.INT`
-    column_from_catalog 4 wCol sFloat64 #[] = .ok { name := wCol, typ := .TEXT, nullable := false } ∧
-    column_from_catalog 4 wCol sInt64 #[] = .ok { name := wCol, typ := .INT, nullable := false } ∧
-    column_from_catalog 4 wCol wDateTime64_3 #[] = .ok { name := wCol, typ := .TEXT, nullable := false } ∧
-    column_from_catalog 4 wCol wBool #[] = .ok { name := wCol, typ := .TEXT, nullable := false } ∧
-    -- Bug 4: `is_timestamp_type` false positive on `"DateTimeBogus"`
-    is_timestamp_type wDateTimeBogus = .ok true ∧
-    -- Bug 5: `translate` corrupts `CONTEXT` identifier, omits `ENGINE = Memory`, mangles `INTEGER  PRIMARY KEY`
-    translate wContextTextSql = .ok wContextTextOut ∧
-    translate wDoubleSpacePK = .ok wDoubleSpacePKOut := by
+/-- Theorem 6: Machine-checked fix-correctness proofs verifying all Stage 23 ClickHouse wrapper,
+nullability, and timestamp bugs are eliminated in patched `clickhouse.odin`:
+1. **`unwrap_type` validates balanced parentheses & non-empty inner body**:
+   - `"Nullable(Int32), Nullable(Int64)"` is left untouched (no corruption!).
+   - `"Nullable(Int32))"` is left untouched (unbalanced extra closing paren rejected!).
+   - `"Nullable()"` is left untouched (empty wrapper rejected!).
+2. **`column_from_catalog` detects `Nullable(...)` accurately through `is_nullable_type`**:
+   - `LowCardinality(Nullable(Int32))` → `typ = .INT, nullable = true`!
+   - `" Nullable(Int32)"` → `typ = .INT, nullable = true`!
+   - Malformed unclosed `"Nullable(Int32"` → `typ = .TEXT, nullable = false`!
+3. **`is_timestamp_type` strictly matches `DateTime`/`DateTime(...)`/`DateTime64`/`DateTime64(...)`**:
+   - `"DateTimeBogus"` → `false` (false positive eliminated!).
+   - `"DateTime"`, `"DateTime64(3)"` → `true`. -/
+theorem clickhouse_bugfixes :
+    -- Fix 1: `unwrap_type` rejects multi-paren / unbalanced / empty wrappers without corrupting them
+    unwrap_type 5 wMultiNullable = .ok wMultiNullable ∧
+    unwrap_type 4 wExtraCloseParen = .ok wExtraCloseParen ∧
+    unwrap_type 4 wEmptyNullable = .ok wEmptyNullable ∧
+    -- Fix 2: `column_from_catalog` accurate nullability on `LowCardinality(Nullable(...))`, whitespace, unclosed paren
+    column_from_catalog 5 wCol wLowCardNullInt32 #[] = .ok { name := wCol, typ := .INT, nullable := true } ∧
+    column_from_catalog 4 wCol wSpacedNullInt32 #[] = .ok { name := wCol, typ := .INT, nullable := true } ∧
+    column_from_catalog 4 wCol wUnclosedNullInt32 #[] = .ok { name := wCol, typ := .TEXT, nullable := false } ∧
+    -- Fix 3: `is_timestamp_type` rejects `"DateTimeBogus"` and accepts valid `DateTime` / `DateTime64(3)`
+    is_timestamp_type wDateTimeBogus = .ok false ∧
+    is_timestamp_type sDateTime = .ok true ∧
+    is_timestamp_type wDateTime64_3 = .ok true := by
   have hu := unwrap_type_exact_termination_and_idempotence.1
   have hts := clickhouse_type_classifiers_exact_and_disjoint.2.2.1
-  have htr := translate_exact_and_golden.1
-  refine ⟨?_, ?_, by decide, ?_,
-          ?_, ?_, ?_,
-          ?_, ?_, ?_, ?_,
-          ?_,
-          ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [(hu 5 wMultiNullable (by unfold i64MaxInt; decide) (by decide)).1]; decide +kernel
   · rw [(hu 4 wExtraCloseParen (by unfold i64MaxInt; decide) (by decide)).1]; decide +kernel
   · rw [(hu 4 wEmptyNullable (by unfold i64MaxInt; decide) (by decide)).1]; decide +kernel
   · rw [column_from_catalog_exact 5 wCol wLowCardNullInt32 #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
   · rw [column_from_catalog_exact 4 wCol wSpacedNullInt32 #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
   · rw [column_from_catalog_exact 4 wCol wUnclosedNullInt32 #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
-  · rw [column_from_catalog_exact 4 wCol sFloat64 #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
-  · rw [column_from_catalog_exact 4 wCol sInt64 #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
-  · rw [column_from_catalog_exact 4 wCol wDateTime64_3 #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
-  · rw [column_from_catalog_exact 4 wCol wBool #[] (by unfold i64MaxInt; decide) (by decide)]; decide +kernel
   · rw [hts wDateTimeBogus (by unfold i64MaxInt; decide)]; decide +kernel
-  · rw [(htr wContextTextSql (by unfold wContextTextSql i64MaxInt; decide)).1]; decide +kernel
-  · rw [(htr wDoubleSpacePK (by unfold wDoubleSpacePK i64MaxInt; decide)).1]; decide +kernel
+  · rw [hts sDateTime (by unfold i64MaxInt; decide)]; decide +kernel
+  · rw [hts wDateTime64_3 (by unfold i64MaxInt; decide)]; decide +kernel
 
 end TinyQueryVerified.Stage23ClickhouseProof

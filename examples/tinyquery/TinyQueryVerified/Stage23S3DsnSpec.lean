@@ -8,6 +8,18 @@ namespace TinyQueryVerified.Stage23S3DsnSpec
 
 def sColonSlashSlash         : OdinString := #[58, 47, 47] -- "://"
 def sSlash                   : OdinString := #[47] -- "/"
+def sS3                      : OdinString := #[115, 51] -- "s3"
+def sR2                      : OdinString := #[114, 50] -- "r2"
+def sHttp                    : OdinString := #[104, 116, 116, 112] -- "http"
+def sHttps                   : OdinString := #[104, 116, 116, 112, 115] -- "https"
+
+/-- ASCII-only string predicate. -/
+def isAsciiStr (s : OdinString) : Prop :=
+  ∀ j (hj : j < s.size), s[j]'hj < (128 : U8)
+
+/-- Pure ASCII lowercase conversion. -/
+def asciiToLowerStr (s : OdinString) : OdinString :=
+  s.map odinAsciiToLower
 
 -- Golden / malformed URI witnesses for `split_uri_key`
 def strS3Simple              : OdinString := #[115, 51, 58, 47, 47, 109, 121, 98, 117, 99, 107, 101, 116, 47, 100, 105, 114, 47, 102, 105, 108, 101, 46, 112, 97, 114, 113, 117, 101, 116] -- "s3://mybucket/dir/file.parquet"
@@ -26,27 +38,21 @@ def strNoKey                 : OdinString := #[115, 51, 58, 47, 47, 109, 121, 98
 def strTrailSlash            : OdinString := #[115, 51, 58, 47, 47, 109, 121, 98, 117, 99, 107, 101, 116, 47] -- "s3://mybucket/"
 def strSpaces                : OdinString := #[32, 32, 32, 9, 10, 32, 32] -- "   \t\n  "
 
--- Bug counterexample witnesses for `split_uri_key`
+-- Bugfix witnesses for `split_uri_key`
 def strHttpUri               : OdinString := #[104, 116, 116, 112, 58, 47, 47, 108, 111, 99, 97, 108, 104, 111, 115, 116, 58, 57, 48, 48, 48, 47, 109, 121, 98, 117, 99, 107, 101, 116, 47, 100, 105, 114, 47, 102, 105, 108, 101, 46, 112, 97, 114, 113, 117, 101, 116] -- "http://localhost:9000/mybucket/dir/file.parquet"
-def strHttpHostOnly          : OdinString := #[104, 116, 116, 112, 58, 47, 47, 108, 111, 99, 97, 108, 104, 111, 115, 116, 58, 57, 48, 48, 48] -- "http://localhost:9000"
-def strHttpBugKey            : OdinString := #[109, 121, 98, 117, 99, 107, 101, 116, 47, 100, 105, 114, 47, 102, 105, 108, 101, 46, 112, 97, 114, 113, 117, 101, 116] -- "mybucket/dir/file.parquet"
+def strHttpFixedBdsn         : OdinString := #[104, 116, 116, 112, 58, 47, 47, 108, 111, 99, 97, 108, 104, 111, 115, 116, 58, 57, 48, 48, 48, 47, 109, 121, 98, 117, 99, 107, 101, 116] -- "http://localhost:9000/mybucket"
 def strHttpsUri              : OdinString := #[104, 116, 116, 112, 115, 58, 47, 47, 115, 51, 46, 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109, 47, 109, 121, 98, 117, 99, 107, 101, 116, 47, 107, 101, 121, 46, 99, 115, 118] -- "https://s3.example.com/mybucket/key.csv"
-def strHttpsHostOnly         : OdinString := #[104, 116, 116, 112, 115, 58, 47, 47, 115, 51, 46, 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109] -- "https://s3.example.com"
-def strHttpsBugKey           : OdinString := #[109, 121, 98, 117, 99, 107, 101, 116, 47, 107, 101, 121, 46, 99, 115, 118] -- "mybucket/key.csv"
+def strHttpsFixedBdsn        : OdinString := #[104, 116, 116, 112, 115, 58, 47, 47, 115, 51, 46, 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109, 47, 109, 121, 98, 117, 99, 107, 101, 116] -- "https://s3.example.com/mybucket"
+def strKeyCsv                : OdinString := #[107, 101, 121, 46, 99, 115, 118] -- "key.csv"
 def strFtpUri                : OdinString := #[102, 116, 112, 58, 47, 47, 98, 117, 99, 107, 101, 116, 47, 107, 101, 121] -- "ftp://bucket/key"
-def strFtpBucket             : OdinString := #[102, 116, 112, 58, 47, 47, 98, 117, 99, 107, 101, 116] -- "ftp://bucket"
 def strKeySimple             : OdinString := #[107, 101, 121] -- "key"
 def strDoubleSlashUri        : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116, 47, 47, 112, 97, 116, 104, 47, 102, 105, 108, 101] -- "s3://bucket//path/file"
 def strS3BucketPlain         : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116] -- "s3://bucket"
-def strLeadingSlashKey       : OdinString := #[47, 112, 97, 116, 104, 47, 102, 105, 108, 101] -- "/path/file"
-def strQInKeyUri             : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116, 47, 100, 105, 114, 47, 97, 63, 98] -- "s3://bucket/dir/a?b"
-def strQInKeyBdsn            : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116, 63, 98] -- "s3://bucket?b"
-def strQInKeyKey             : OdinString := #[100, 105, 114, 47, 97] -- "dir/a"
+def strCleanPathFile         : OdinString := #[112, 97, 116, 104, 47, 102, 105, 108, 101] -- "path/file"
 def strDanglingQUri          : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116, 47, 107, 63] -- "s3://bucket/k?"
-def strDanglingQBdsn         : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116, 63] -- "s3://bucket?"
 def strKeyK                  : OdinString := #[107] -- "k"
 def strFragUri               : OdinString := #[115, 51, 58, 47, 47, 98, 117, 99, 107, 101, 116, 47, 107, 35, 102, 114, 97, 103] -- "s3://bucket/k#frag"
-def strKeyFrag               : OdinString := #[107, 35, 102, 114, 97, 103] -- "k#frag"
+def strFullDataFileCsv       : OdinString := #[100, 97, 116, 97, 47, 102, 105, 108, 101, 46, 99, 115, 118] -- "data/file.csv"
 
 -- Witnesses for `full_s3_key`
 def strPrefixData            : OdinString := #[100, 97, 116, 97] -- "data"
@@ -96,28 +102,6 @@ def firstSubIndex (s sub : OdinString) : Option Nat :=
   else if sub.size > s.size then none
   else firstSubIndexAux s sub 0 (s.size - sub.size + 1)
 
-/-- Pure specification of `http_os.odin:split_uri_key`. -/
-def splitUriKeySpec (uri : OdinString) : OdinString × OdinString × Bool :=
-  let trimmed := odinStringTrimSpace uri
-  let (base, qpart) :=
-    match firstByteIndex trimmed (63 : U8) with
-    | some q => (trimmed.extract 0 q, trimmed.extract q trimmed.size)
-    | none => (trimmed, #[])
-  match firstSubIndex base sColonSlashSlash with
-  | some sep =>
-    if sep = 0 then (#[], #[], false)
-    else
-      let rest := base.extract (sep + 3) base.size
-      match firstByteIndex rest (47 : U8) with
-      | some sl =>
-        if sl == 0 || sl + 1 ≥ rest.size then (#[], #[], false)
-        else
-          (base.extract 0 sep ++ sColonSlashSlash ++ rest.extract 0 sl ++ qpart,
-           rest.extract (sl + 1) rest.size,
-           true)
-      | none => (#[], #[], false)
-  | none => (#[], #[], false)
-
 /-- Pure leading-slash trimmer (`strings.trim_left(s, "/")`). -/
 def trimLeftSlashList : List U8 → List U8
   | [] => []
@@ -126,12 +110,63 @@ def trimLeftSlashList : List U8 → List U8
 def trimLeftSlash (s : OdinString) : OdinString :=
   (trimLeftSlashList s.toList).toArray
 
-/-- Pure specification of `http_os.odin:full_s3_key` on a non-nil `DB`. -/
+/-- Pure trailing-slash trimmer (`strings.trim_right(s, "/")`). -/
+def trimRightSlash (s : OdinString) : OdinString :=
+  odinStringTrimRightAux s sSlash s.size
+
+/-- Pure specification of `http_os.odin:split_uri_key` (patched: strips `#frag`, drops dangling `?`,
+validates `s3`/`r2`/`http`/`https` schemes, handles HTTP path-style `/bucket/key`, trims leading `/` on key). -/
+def splitUriKeySpec (uri : OdinString) : OdinString × OdinString × Bool :=
+  let trimmed := odinStringTrimSpace uri
+  let base0 :=
+    match firstByteIndex trimmed (35 : U8) with
+    | some h => trimmed.extract 0 h
+    | none => trimmed
+  let (base, qpart) :=
+    match firstByteIndex base0 (63 : U8) with
+    | some q =>
+      (base0.extract 0 q, if q + 1 < base0.size then base0.extract q base0.size else #[])
+    | none => (base0, #[])
+  match firstSubIndex base sColonSlashSlash with
+  | some sep =>
+    if sep = 0 then (#[], #[], false)
+    else
+      let scheme := asciiToLowerStr (base.extract 0 sep)
+      let rest := base.extract (sep + 3) base.size
+      if scheme == sS3 || scheme == sR2 then
+        match firstByteIndex rest (47 : U8) with
+        | some sl =>
+          if sl = 0 then (#[], #[], false)
+          else
+            let k := trimLeftSlash (rest.extract (sl + 1) rest.size)
+            if k.size == 0 then (#[], #[], false)
+            else (scheme ++ sColonSlashSlash ++ rest.extract 0 sl ++ qpart, k, true)
+        | none => (#[], #[], false)
+      else if scheme == sHttp || scheme == sHttps then
+        match firstByteIndex rest (47 : U8) with
+        | some sl =>
+          if sl = 0 then (#[], #[], false)
+          else
+            let after := trimLeftSlash (rest.extract (sl + 1) rest.size)
+            match firstByteIndex after (47 : U8) with
+            | some bsl =>
+              if bsl = 0 then (#[], #[], false)
+              else
+                let k := trimLeftSlash (after.extract (bsl + 1) after.size)
+                if k.size == 0 then (#[], #[], false)
+                else (scheme ++ sColonSlashSlash ++ rest.extract 0 sl ++ sSlash ++ after.extract 0 bsl ++ qpart, k, true)
+            | none => (#[], #[], false)
+        | none => (#[], #[], false)
+      else (#[], #[], false)
+  | none => (#[], #[], false)
+
+/-- Pure specification of `http_os.odin:full_s3_key` on a non-nil `DB` (patched: trims trailing `/` from prefix). -/
 def fullS3KeySpec (pfx rel : OdinString) : OdinString :=
   let c := trimLeftSlash rel
-  if pfx == #[] then c
-  else if c == #[] then pfx ++ sSlash
-  else pfx ++ sSlash ++ c
+  let p := trimRightSlash pfx
+  if p == #[] then c
+  else if c == #[] then p ++ sSlash
+  else p ++ sSlash ++ c
 
 /-- Pure specification of `http_os.odin:is_retryable_status`. -/
 def isRetryableStatusSpec (status : I64) : Bool :=

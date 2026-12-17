@@ -258,37 +258,49 @@ private theorem odinAsciiToLower_no_upper (b : U8) :
   revert b
   decide
 
-private theorem stripSuffix9_step (b suf : OdinString)
-    (hb : (b.size : Int) ≤ i64MaxInt) (hsuf_sz : suf.size = 9) :
+private theorem hasSuffixOr_exact (b suf1 suf2 : OdinString)
+    (hb : (b.size : Int) ≤ i64MaxInt)
+    (hs1 : (suf1.size : Int) ≤ i64MaxInt) (hs2 : (suf2.size : Int) ≤ i64MaxInt) :
     (do
-      let cond ← strings_has_suffix b suf
-      if cond = true then do
-        let len ← sliceLen b
-        let sub ← sliceSub b (0 : I64) (len - (9 : I64))
-        pure (odinStringTrimSpace sub)
-      else pure b) =
-    .ok (if hasSuffixSpec b suf then odinStringTrimSpace (b.extract 0 (b.size - 9)) else b) := by
-  have hsuf_max : (suf.size : Int) ≤ i64MaxInt := by rw [hsuf_sz]; unfold i64MaxInt; decide
-  rw [strings_has_suffix_exact b suf hb hsuf_max, result_bind_ok]
-  cases hs : hasSuffixSpec b suf with
+      if (← strings_has_suffix b suf1) then pure true
+      else do pure (← strings_has_suffix b suf2)) =
+    .ok (hasSuffixSpec b suf1 || hasSuffixSpec b suf2) := by
+  rw [strings_has_suffix_exact b suf1 hb hs1, result_bind_ok]
+  cases hasSuffixSpec b suf1 with
+  | true => simp only [↓reduceIte, Bool.true_or, result_pure_eq]
   | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
-  | true =>
-    simp only [↓reduceIte]
-    have hge9 : 9 ≤ b.size := by
-      unfold hasSuffixSpec at hs
-      rw [hsuf_sz] at hs
-      split at hs
-      · omega
-      · cases hs
-    rw [sliceLen_ok b hb, result_bind_ok]
-    have h9 : (9 : I64) = Int64.ofInt (9 : Int) := rfl
-    have hsub := sliceSub_ok_toInt b (0 : I64) (Int64.ofInt (b.size : Int) - (9 : I64))
-      0 (b.size - 9) rfl (by rw [h9]; exact int64_sub_nat hge9 hb) (Nat.zero_le _) (by omega)
-    rw [hsub, result_bind_ok, result_pure_eq]
+    simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+    rw [strings_has_suffix_exact b suf2 hb hs2]
 
-/-- Theorem 2: `mysql.odin:base_type` matches `baseTypeSpec` on all ASCII inputs, shrinks length
-(`|out| ≤ |t|`), produces no uppercase ASCII bytes, and produces no `'('` byte. -/
+private theorem hasSuffixOr_ge {b suf1 suf2 : OdinString} {k : Nat}
+    (hs1 : suf1.size = k) (hs2 : suf2.size = k)
+    (h : (hasSuffixSpec b suf1 || hasSuffixSpec b suf2) = true) :
+    k ≤ b.size := by
+  rw [Bool.or_eq_true] at h
+  rcases h with h1 | h2
+  · unfold hasSuffixSpec at h1; rw [hs1] at h1
+    by_cases hge : b.size ≥ k
+    · omega
+    · simp only [hge, ↓reduceIte] at h1; cases h1
+  · unfold hasSuffixSpec at h2; rw [hs2] at h2
+    by_cases hge : b.size ≥ k
+    · omega
+    · simp only [hge, ↓reduceIte] at h2; cases h2
+
+private theorem trimRightAux_size_le (s cutset : OdinString) (n : Nat) (hn : n ≤ s.size) :
+    (odinStringTrimRightAux s cutset n).size ≤ s.size := by
+  induction n with
+  | zero => simp [odinStringTrimRightAux]
+  | succ k ih =>
+    unfold odinStringTrimRightAux
+    have hk : k < s.size := by omega
+    simp only [hk, ↓reduceDIte]
+    split
+    · exact ih (by omega)
+    · rw [Array.size_extract]; omega
+
+/-- Theorem 2: `mysql.odin:base_type` (patched) matches `baseTypeSpec` on all ASCII inputs,
+shrinks length (`|out| ≤ |t|`), produces no uppercase ASCII bytes, and produces no `'('` byte. -/
 theorem base_type_exact_and_invariants (t : OdinString)
     (hascii : isAsciiStr t) (hmax : (t.size : Int) ≤ i64MaxInt) :
     base_type t = .ok (baseTypeSpec t) ∧
@@ -317,52 +329,143 @@ theorem base_type_exact_and_invariants (t : OdinString)
     dsimp only
     rw [odinStringIndex_lparen_eq b0 hb0_max, result_bind_ok]
     have htail : ∀ (b1 : OdinString), b1.size ≤ t.size →
-        (let b2 := odinStringTrimSpace b1
-         do
-          let __c1 ← strings_has_suffix b2 sSpaceUnsigned
-          let b3 ← if __c1 = true then do
-              let __l1 ← sliceLen b2
-              let __s1 ← sliceSub b2 (0 : I64) (__l1 - (9 : I64))
-              pure (odinStringTrimSpace __s1)
-            else pure b2
-          let __c2 ← strings_has_suffix b3 sSpaceZerofill
-          if __c2 = true then do
-            let __l2 ← sliceLen b3
-            let __s2 ← sliceSub b3 (0 : I64) (__l2 - (9 : I64))
-            pure (odinStringTrimSpace __s2)
-          else pure b3) =
+        (do
+          let mut b : OdinString := odinStringTrimSpace b1
+          if (← (if (← strings_has_suffix b sSpaceZerofill) then pure true else (do pure (← strings_has_suffix b sTabZerofill)))) then do
+            let __asgn_6 : OdinString := odinStringTrimSpace (← sliceSub b (0 : I64) ((← sliceLen b) - (9 : I64)))
+            b := __asgn_6
+          if (← (if (← strings_has_suffix b sSpaceUnsigned) then pure true else (do pure (← strings_has_suffix b sTabUnsigned)))) then do
+            let __asgn_7 : OdinString := odinStringTrimSpace (← sliceSub b (0 : I64) ((← sliceLen b) - (9 : I64)))
+            b := __asgn_7
+          else do
+            if (← (if (← strings_has_suffix b sSpaceSigned) then pure true else (do pure (← strings_has_suffix b sTabSigned)))) then do
+              let __asgn_8 : OdinString := odinStringTrimSpace (← sliceSub b (0 : I64) ((← sliceLen b) - (7 : I64)))
+              b := __asgn_8
+          if (b == sDoublePrecision) then do
+            let __asgn_9 : OdinString := (← sliceSub b (0 : I64) (6 : I64))
+            b := __asgn_9
+          return b) =
         .ok (let b2 := odinStringTrimSpace b1
-             let b3 := if hasSuffixSpec b2 sSpaceUnsigned then odinStringTrimSpace (b2.extract 0 (b2.size - 9)) else b2
-             if hasSuffixSpec b3 sSpaceZerofill then odinStringTrimSpace (b3.extract 0 (b3.size - 9)) else b3) := by
+             let b3 := if hasSuffixSpec b2 sSpaceZerofill || hasSuffixSpec b2 sTabZerofill then odinStringTrimSpace (b2.extract 0 (b2.size - 9)) else b2
+             let b4 :=
+               if hasSuffixSpec b3 sSpaceUnsigned || hasSuffixSpec b3 sTabUnsigned then odinStringTrimSpace (b3.extract 0 (b3.size - 9))
+               else if hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned then odinStringTrimSpace (b3.extract 0 (b3.size - 7))
+               else b3
+             if b4 == sDoublePrecision then b4.extract 0 6 else b4) := by
       intro b1 hb1_sz
+      have hsz9_1 : (sSpaceZerofill.size : Int) ≤ i64MaxInt := by unfold sSpaceZerofill i64MaxInt; decide
+      have hsz9_2 : (sTabZerofill.size : Int) ≤ i64MaxInt := by unfold sTabZerofill i64MaxInt; decide
+      have hsz9_3 : (sSpaceUnsigned.size : Int) ≤ i64MaxInt := by unfold sSpaceUnsigned i64MaxInt; decide
+      have hsz9_4 : (sTabUnsigned.size : Int) ≤ i64MaxInt := by unfold sTabUnsigned i64MaxInt; decide
+      have hsz7_1 : (sSpaceSigned.size : Int) ≤ i64MaxInt := by unfold sSpaceSigned i64MaxInt; decide
+      have hsz7_2 : (sTabSigned.size : Int) ≤ i64MaxInt := by unfold sTabSigned i64MaxInt; decide
+      have h9 : (9 : I64) = Int64.ofInt (9 : Int) := rfl
+      have h7 : (7 : I64) = Int64.ofInt (7 : Int) := rfl
+      have h6 : (6 : I64) = Int64.ofInt (6 : Int) := rfl
+      have hdp_step : ∀ b4 : OdinString,
+          (do
+            let mut b : OdinString := b4
+            if (b == sDoublePrecision) then do
+              let __asgn_9 : OdinString := (← sliceSub b (0 : I64) (6 : I64))
+              b := __asgn_9
+            return b) =
+          .ok (if b4 == sDoublePrecision then b4.extract 0 6 else b4) := by
+        intro b4
+        dsimp only
+        cases hdp : (b4 == sDoublePrecision) with
+        | false => simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+        | true =>
+          simp only [↓reduceIte]
+          have heq : b4 = sDoublePrecision := beq_iff_eq.mp hdp
+          subst heq
+          have hsub := sliceSub_ok_toInt sDoublePrecision (0 : I64) (6 : I64) 0 6 rfl (by rw [h6]; decide) (by omega) (by decide)
+          rw [hsub, result_bind_ok, result_pure_eq]
+      have hb4_step : ∀ b3 : OdinString, b3.size ≤ t.size →
+          (do
+            let mut b : OdinString := b3
+            if (← (if (← strings_has_suffix b sSpaceUnsigned) then pure true else (do pure (← strings_has_suffix b sTabUnsigned)))) then do
+              let __asgn_7 : OdinString := odinStringTrimSpace (← sliceSub b (0 : I64) ((← sliceLen b) - (9 : I64)))
+              b := __asgn_7
+            else do
+              if (← (if (← strings_has_suffix b sSpaceSigned) then pure true else (do pure (← strings_has_suffix b sTabSigned)))) then do
+                let __asgn_8 : OdinString := odinStringTrimSpace (← sliceSub b (0 : I64) ((← sliceLen b) - (7 : I64)))
+                b := __asgn_8
+            if (b == sDoublePrecision) then do
+              let __asgn_9 : OdinString := (← sliceSub b (0 : I64) (6 : I64))
+              b := __asgn_9
+            return b) =
+          .ok (let b4 :=
+                 if hasSuffixSpec b3 sSpaceUnsigned || hasSuffixSpec b3 sTabUnsigned then odinStringTrimSpace (b3.extract 0 (b3.size - 9))
+                 else if hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned then odinStringTrimSpace (b3.extract 0 (b3.size - 7))
+                 else b3
+               if b4 == sDoublePrecision then b4.extract 0 6 else b4) := by
+        intro b3 hb3_sz
+        have hb3_max : (b3.size : Int) ≤ i64MaxInt := by omega
+        dsimp only
+        rw [strings_has_suffix_exact b3 sSpaceUnsigned hb3_max hsz9_3, result_bind_ok]
+        have hor1 : (if hasSuffixSpec b3 sSpaceUnsigned = true then pure true else strings_has_suffix b3 sTabUnsigned) =
+            .ok (hasSuffixSpec b3 sSpaceUnsigned || hasSuffixSpec b3 sTabUnsigned) := by
+          cases hasSuffixSpec b3 sSpaceUnsigned with
+          | true => simp only [↓reduceIte, Bool.true_or, result_pure_eq]
+          | false => simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]; exact strings_has_suffix_exact b3 sTabUnsigned hb3_max hsz9_4
+        rw [hor1, result_bind_ok]
+        cases hu : (hasSuffixSpec b3 sSpaceUnsigned || hasSuffixSpec b3 sTabUnsigned) with
+        | true =>
+          simp only [↓reduceIte]
+          have hge9 : 9 ≤ b3.size := hasSuffixOr_ge rfl rfl hu
+          rw [sliceLen_ok b3 hb3_max, result_bind_ok]
+          have hsub := sliceSub_ok_toInt b3 (0 : I64) (Int64.ofInt (b3.size : Int) - (9 : I64))
+            0 (b3.size - 9) rfl (by rw [h9]; exact int64_sub_nat hge9 hb3_max) (Nat.zero_le _) (by omega)
+          rw [hsub, result_bind_ok]
+          exact hdp_step _
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [strings_has_suffix_exact b3 sSpaceSigned hb3_max hsz7_1, result_bind_ok]
+          have hor2 : (if hasSuffixSpec b3 sSpaceSigned = true then pure true else strings_has_suffix b3 sTabSigned) =
+              .ok (hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned) := by
+            cases hasSuffixSpec b3 sSpaceSigned with
+            | true => simp only [↓reduceIte, Bool.true_or, result_pure_eq]
+            | false => simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]; exact strings_has_suffix_exact b3 sTabSigned hb3_max hsz7_2
+          rw [hor2, result_bind_ok]
+          cases hs : (hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned) with
+          | true =>
+            simp only [↓reduceIte]
+            have hge7 : 7 ≤ b3.size := hasSuffixOr_ge rfl rfl hs
+            rw [sliceLen_ok b3 hb3_max, result_bind_ok]
+            have hsub := sliceSub_ok_toInt b3 (0 : I64) (Int64.ofInt (b3.size : Int) - (7 : I64))
+              0 (b3.size - 7) rfl (by rw [h7]; exact int64_sub_nat hge7 hb3_max) (Nat.zero_le _) (by omega)
+            rw [hsub, result_bind_ok]
+            exact hdp_step _
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            exact hdp_step b3
       dsimp only
       have hb2_sz : (odinStringTrimSpace b1).size ≤ t.size := Nat.le_trans (trimSpace_size_le b1) hb1_sz
-      have hb2_max : ((odinStringTrimSpace b1).size : Int) ≤ i64MaxInt := by omega
-      have hsuf_max : (sSpaceUnsigned.size : Int) ≤ i64MaxInt := by unfold sSpaceUnsigned i64MaxInt; decide
-      rw [strings_has_suffix_exact (odinStringTrimSpace b1) sSpaceUnsigned hb2_max hsuf_max, result_bind_ok]
-      cases hs : hasSuffixSpec (odinStringTrimSpace b1) sSpaceUnsigned with
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok]
-        exact stripSuffix9_step (odinStringTrimSpace b1) sSpaceZerofill hb2_max rfl
+      generalize odinStringTrimSpace b1 = b2 at hb2_sz ⊢
+      have hb2_max : (b2.size : Int) ≤ i64MaxInt := by omega
+      rw [strings_has_suffix_exact b2 sSpaceZerofill hb2_max hsz9_1, result_bind_ok]
+      have hor0 : (if hasSuffixSpec b2 sSpaceZerofill = true then pure true else strings_has_suffix b2 sTabZerofill) =
+          .ok (hasSuffixSpec b2 sSpaceZerofill || hasSuffixSpec b2 sTabZerofill) := by
+        cases hasSuffixSpec b2 sSpaceZerofill with
+        | true => simp only [↓reduceIte, Bool.true_or, result_pure_eq]
+        | false => simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]; exact strings_has_suffix_exact b2 sTabZerofill hb2_max hsz9_2
+      rw [hor0, result_bind_ok]
+      cases hz : (hasSuffixSpec b2 sSpaceZerofill || hasSuffixSpec b2 sTabZerofill) with
       | true =>
         simp only [↓reduceIte]
-        have hge9 : 9 ≤ (odinStringTrimSpace b1).size := by
-          unfold hasSuffixSpec sSpaceUnsigned at hs
-          split at hs
-          · omega
-          · cases hs
-        rw [sliceLen_ok (odinStringTrimSpace b1) hb2_max, result_bind_ok]
-        have h9 : (9 : I64) = Int64.ofInt (9 : Int) := rfl
-        have hsub := sliceSub_ok_toInt (odinStringTrimSpace b1) (0 : I64)
-          (Int64.ofInt ((odinStringTrimSpace b1).size : Int) - (9 : I64))
-          0 ((odinStringTrimSpace b1).size - 9) rfl (by rw [h9]; exact int64_sub_nat hge9 hb2_max)
-          (Nat.zero_le _) (by omega)
-        rw [hsub, result_bind_ok, result_pure_eq, result_bind_ok]
-        have hb3_sz : (odinStringTrimSpace ((odinStringTrimSpace b1).extract 0 ((odinStringTrimSpace b1).size - 9))).size ≤ t.size := by
-          have h1 := trimSpace_size_le ((odinStringTrimSpace b1).extract 0 ((odinStringTrimSpace b1).size - 9))
+        have hge9 : 9 ≤ b2.size := hasSuffixOr_ge rfl rfl hz
+        rw [sliceLen_ok b2 hb2_max, result_bind_ok]
+        have hsub := sliceSub_ok_toInt b2 (0 : I64) (Int64.ofInt (b2.size : Int) - (9 : I64))
+          0 (b2.size - 9) rfl (by rw [h9]; exact int64_sub_nat hge9 hb2_max) (Nat.zero_le _) (by omega)
+        rw [hsub, result_bind_ok]
+        have hb3_sz : (odinStringTrimSpace (b2.extract 0 (b2.size - 9))).size ≤ t.size := by
+          have h1 := trimSpace_size_le (b2.extract 0 (b2.size - 9))
           rw [Array.size_extract] at h1
           omega
-        exact stripSuffix9_step _ sSpaceZerofill (by omega) rfl
+        exact hb4_step _ hb3_sz
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        exact hb4_step b2 hb2_sz
     cases hfb : firstByteIndex b0 (40 : U8) with
     | none =>
       have hneg : ¬ ((-1 : Int64) ≥ (0 : Int64)) := by decide
@@ -402,41 +505,74 @@ theorem base_type_exact_and_invariants (t : OdinString)
       rw [Array.getElem_extract]
       have hjlt : j < idx := by rw [Array.size_extract] at hj; omega
       exact firstByteIndexAux_some_before s (40 : U8) 0 s.size idx hfb (0 + j) (by omega) (Nat.zero_le _) (by omega)
-  let b0 := asciiToLowerStr (odinStringTrimSpace t)
-  let b1 := match firstByteIndex b0 (40 : U8) with | some idx => b0.extract 0 idx | none => b0
-  obtain ⟨hb1_sz, hb1_nu, hb1_nl⟩ := hb1_lem b0 hb0_sz hb0_noupper
-  have hstep_pres : ∀ (b suf : OdinString),
+  have hstep_pres : ∀ (b : OdinString) (cond : Bool) (k : Nat),
       b.size ≤ t.size →
       (∀ j (hj : j < b.size), ¬ ((65 : U8) ≤ b[j]'hj ∧ b[j]'hj ≤ (90 : U8))) →
       (∀ j (hj : j < b.size), b[j]'hj ≠ (40 : U8)) →
-      let b' := if hasSuffixSpec b suf then odinStringTrimSpace (b.extract 0 (b.size - 9)) else b
+      let b' := if cond then odinStringTrimSpace (b.extract 0 (b.size - k)) else b
       b'.size ≤ t.size ∧
       (∀ j (hj : j < b'.size), ¬ ((65 : U8) ≤ b'[j]'hj ∧ b'[j]'hj ≤ (90 : U8))) ∧
       (∀ j (hj : j < b'.size), b'[j]'hj ≠ (40 : U8)) := by
-    intro b suf hsz hnu hnl
+    intro b cond k hsz hnu hnl
     dsimp only
     split
-    · refine ⟨by have h1 := trimSpace_size_le (b.extract 0 (b.size - 9)); rw [Array.size_extract] at h1; omega,
+    · refine ⟨by have h1 := trimSpace_size_le (b.extract 0 (b.size - k)); rw [Array.size_extract] at h1; omega,
               no_upper_trimSpace (no_upper_extract hnu 0 _),
               no_byte_trimSpace (no_byte_extract hnl 0 _)⟩
     · exact ⟨hsz, hnu, hnl⟩
-  let b2 := odinStringTrimSpace b1
-  have hb2_sz : b2.size ≤ t.size := Nat.le_trans (trimSpace_size_le b1) hb1_sz
-  have hb2_nu := no_upper_trimSpace hb1_nu
-  have hb2_nl := no_byte_trimSpace hb1_nl
-  obtain ⟨hb3_sz, hb3_nu, hb3_nl⟩ := hstep_pres b2 sSpaceUnsigned hb2_sz hb2_nu hb2_nl
-  let b3 := if hasSuffixSpec b2 sSpaceUnsigned then odinStringTrimSpace (b2.extract 0 (b2.size - 9)) else b2
-  obtain ⟨hb4_sz, hb4_nu, hb4_nl⟩ := hstep_pres b3 sSpaceZerofill hb3_sz hb3_nu hb3_nl
-  exact ⟨hmain, hb4_sz, hb4_nu, hb4_nl⟩
+  have hinv_all : (baseTypeSpec t).size ≤ t.size ∧
+      (∀ j (hj : j < (baseTypeSpec t).size),
+        ¬ ((65 : U8) ≤ (baseTypeSpec t)[j]'hj ∧ (baseTypeSpec t)[j]'hj ≤ (90 : U8))) ∧
+      (∀ j (hj : j < (baseTypeSpec t).size), (baseTypeSpec t)[j]'hj ≠ (40 : U8)) := by
+    unfold baseTypeSpec
+    have hstep4 : ∀ (b4 : OdinString),
+        b4.size ≤ t.size →
+        (∀ j (hj : j < b4.size), ¬ ((65 : U8) ≤ b4[j]'hj ∧ b4[j]'hj ≤ (90 : U8))) →
+        (∀ j (hj : j < b4.size), b4[j]'hj ≠ (40 : U8)) →
+        let b5 := if b4 == sDoublePrecision then b4.extract 0 6 else b4
+        b5.size ≤ t.size ∧
+        (∀ j (hj : j < b5.size), ¬ ((65 : U8) ≤ b5[j]'hj ∧ b5[j]'hj ≤ (90 : U8))) ∧
+        (∀ j (hj : j < b5.size), b5[j]'hj ≠ (40 : U8)) := by
+      intro b4 hsz hnu hnl
+      dsimp only
+      split
+      · exact ⟨by rw [Array.size_extract]; omega, no_upper_extract hnu 0 6, no_byte_extract hnl 0 6⟩
+      · exact ⟨hsz, hnu, hnl⟩
+    have hstep3 : ∀ (b3 : OdinString),
+        b3.size ≤ t.size →
+        (∀ j (hj : j < b3.size), ¬ ((65 : U8) ≤ b3[j]'hj ∧ b3[j]'hj ≤ (90 : U8))) →
+        (∀ j (hj : j < b3.size), b3[j]'hj ≠ (40 : U8)) →
+        let b4 :=
+          if hasSuffixSpec b3 sSpaceUnsigned || hasSuffixSpec b3 sTabUnsigned then odinStringTrimSpace (b3.extract 0 (b3.size - 9))
+          else if hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned then odinStringTrimSpace (b3.extract 0 (b3.size - 7))
+          else b3
+        b4.size ≤ t.size ∧
+        (∀ j (hj : j < b4.size), ¬ ((65 : U8) ≤ b4[j]'hj ∧ b4[j]'hj ≤ (90 : U8))) ∧
+        (∀ j (hj : j < b4.size), b4[j]'hj ≠ (40 : U8)) := by
+      intro b3 hsz hnu hnl
+      dsimp only
+      split
+      · exact ⟨by have h1 := trimSpace_size_le (b3.extract 0 (b3.size - 9)); rw [Array.size_extract] at h1; omega,
+               no_upper_trimSpace (no_upper_extract hnu 0 _),
+               no_byte_trimSpace (no_byte_extract hnl 0 _)⟩
+      · exact hstep_pres b3 (hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned) 7 hsz hnu hnl
+    obtain ⟨hb1_sz, hb1_nu, hb1_nl⟩ := hb1_lem (asciiToLowerStr (odinStringTrimSpace t)) hb0_sz hb0_noupper
+    have hb2_sz : (odinStringTrimSpace _).size ≤ t.size := Nat.le_trans (trimSpace_size_le _) hb1_sz
+    have hb2_nu := no_upper_trimSpace hb1_nu
+    have hb2_nl := no_byte_trimSpace hb1_nl
+    obtain ⟨hb3_sz, hb3_nu, hb3_nl⟩ := hstep_pres _ _ 9 hb2_sz hb2_nu hb2_nl
+    obtain ⟨hb4_sz, hb4_nu, hb4_nl⟩ := hstep3 _ hb3_sz hb3_nu hb3_nl
+    exact hstep4 _ hb4_sz hb4_nu hb4_nl
+  exact ⟨hmain, hinv_all.1, hinv_all.2.1, hinv_all.2.2⟩
 
 /-! ## `is_int_type` and `is_float_type`: exactness, disjointness, and golden pipeline -/
 
-/-- Theorem 3: `mysql.odin:is_int_type` and `is_float_type` match their exact specs for all
-strings, are universally disjoint (`¬ (int ∧ float)`), and classify all standard MySQL types
-end-to-end through `base_type`. -/
+/-- Theorem 3: `mysql.odin:is_int_type` and `is_float_type` (patched) match their exact
+case-insensitive trimmed specs on all ASCII strings, are universally disjoint (`¬ (int ∧ float)`
+for ALL strings), and classify all standard MySQL types end-to-end through `base_type`. -/
 theorem is_int_and_float_exact_disjoint_and_pipeline :
-    (∀ t : OdinString, is_int_type t = .ok (isIntTypeSpec t)) ∧
-    (∀ t : OdinString, is_float_type t = .ok (isFloatTypeSpec t)) ∧
+    (∀ t : OdinString, isAsciiStr t → is_int_type t = .ok (isIntTypeSpec t)) ∧
+    (∀ t : OdinString, isAsciiStr t → is_float_type t = .ok (isFloatTypeSpec t)) ∧
     (∀ t : OdinString, ¬ (is_int_type t = .ok true ∧ is_float_type t = .ok true)) ∧
     -- End-to-end `base_type` → `is_int_type` / `is_float_type` golden witnesses
     (base_type wInt11Unsigned = .ok sInt ∧ is_int_type sInt = .ok true) ∧
@@ -447,43 +583,67 @@ theorem is_int_and_float_exact_disjoint_and_pipeline :
     (base_type wDoubleUnsigned = .ok sDouble ∧ is_float_type sDouble = .ok true) ∧
     (base_type wDecimal102 = .ok sDecimal ∧ is_int_type sDecimal = .ok false ∧ is_float_type sDecimal = .ok false) ∧
     (base_type wVarchar255 = .ok sVarchar ∧ is_int_type sVarchar = .ok false ∧ is_float_type sVarchar = .ok false) := by
-  have hint : ∀ t : OdinString, is_int_type t = .ok (isIntTypeSpec t) := by
-    intro t
+  have hint : ∀ t : OdinString, isAsciiStr t → is_int_type t = .ok (isIntTypeSpec t) := by
+    intro t ht
     unfold is_int_type isIntTypeSpec
-    change (if (t == sTinyint || t == sSmallint || t == sMediumint || t == sInt ||
-                t == sInteger || t == sBigint || t == sBit || t == sYear) = true
+    rw [odinStringToLower_ascii (isAscii_trimSpace ht), result_bind_ok]
+    generalize asciiToLowerStr (odinStringTrimSpace t) = s
+    change (if (s == sTinyint || s == sSmallint || s == sMediumint || s == sInt ||
+                s == sInteger || s == sBigint || s == sBit || s == sYear) = true
             then Result.ok true else Result.ok false) = _
-    cases (t == sTinyint || t == sSmallint || t == sMediumint || t == sInt ||
-           t == sInteger || t == sBigint || t == sBit || t == sYear) <;> rfl
-  have hflt : ∀ t : OdinString, is_float_type t = .ok (isFloatTypeSpec t) := by
-    intro t
+    cases (s == sTinyint || s == sSmallint || s == sMediumint || s == sInt ||
+           s == sInteger || s == sBigint || s == sBit || s == sYear) <;> rfl
+  have hflt : ∀ t : OdinString, isAsciiStr t → is_float_type t = .ok (isFloatTypeSpec t) := by
+    intro t ht
     unfold is_float_type isFloatTypeSpec
-    change (if (t == sFloat || t == sDouble || t == sReal) = true
+    rw [odinStringToLower_ascii (isAscii_trimSpace ht), result_bind_ok]
+    generalize asciiToLowerStr (odinStringTrimSpace t) = s
+    change (if (s == sFloat || s == sDouble || s == sDoublePrecision || s == sReal) = true
             then Result.ok true else Result.ok false) = _
-    cases (t == sFloat || t == sDouble || t == sReal) <;> rfl
+    cases (s == sFloat || s == sDouble || s == sDoublePrecision || s == sReal) <;> rfl
   have hdisj : ∀ t : OdinString, ¬ (is_int_type t = .ok true ∧ is_float_type t = .ok true) := by
     intro t ⟨hi, hf⟩
-    rw [hint t] at hi
-    rw [hflt t] at hf
-    have hi' : isIntTypeSpec t = true := Result.ok.inj hi
-    have hf' : isFloatTypeSpec t = true := Result.ok.inj hf
-    unfold isIntTypeSpec at hi'
-    unfold isFloatTypeSpec at hf'
-    simp only [Bool.or_eq_true, beq_iff_eq] at hi' hf'
-    rcases hf' with (rfl | rfl) | rfl
-    all_goals
-      rcases hi' with (((((((h | h) | h) | h) | h) | h) | h) | h) <;>
-        exact absurd h (by decide)
+    unfold is_int_type at hi
+    unfold is_float_type at hf
+    cases hlow : odinStringToLower (odinStringTrimSpace t) with
+    | ub msg =>
+      rw [hlow] at hi; cases hi
+    | ok s =>
+      rw [hlow, result_bind_ok] at hi hf
+      change (if (s == sTinyint || s == sSmallint || s == sMediumint || s == sInt ||
+                  s == sInteger || s == sBigint || s == sBit || s == sYear) = true
+              then Result.ok true else Result.ok false) = .ok true at hi
+      change (if (s == sFloat || s == sDouble || s == sDoublePrecision || s == sReal) = true
+              then Result.ok true else Result.ok false) = .ok true at hf
+      have hi' : (s == sTinyint || s == sSmallint || s == sMediumint || s == sInt ||
+                  s == sInteger || s == sBigint || s == sBit || s == sYear) = true := by
+        cases hc : (s == sTinyint || s == sSmallint || s == sMediumint || s == sInt ||
+                    s == sInteger || s == sBigint || s == sBit || s == sYear)
+        · rw [hc] at hi; cases hi
+        · rfl
+      have hf' : (s == sFloat || s == sDouble || s == sDoublePrecision || s == sReal) = true := by
+        cases hc : (s == sFloat || s == sDouble || s == sDoublePrecision || s == sReal)
+        · rw [hc] at hf; cases hf
+        · rfl
+      simp only [Bool.or_eq_true, beq_iff_eq] at hi' hf'
+      rcases hf' with ((rfl | rfl) | rfl) | rfl
+      all_goals
+        rcases hi' with (((((((h | h) | h) | h) | h) | h) | h) | h) <;>
+          exact absurd h (by decide)
   have hbt := fun s ha hm => (base_type_exact_and_invariants s ha hm).1
   refine ⟨hint, hflt, hdisj, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide, by decide⟩
-  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by decide, by decide⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by rw [hint _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by rw [hint _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by rw [hint _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by rw [hint _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by rw [hflt _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel, by rw [hflt _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel,
+           by rw [hint _ (isAscii_const (by decide))]; decide +kernel,
+           by rw [hflt _ (isAscii_const (by decide))]; decide +kernel⟩
+  · exact ⟨by rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel,
+           by rw [hint _ (isAscii_const (by decide))]; decide +kernel,
+           by rw [hflt _ (isAscii_const (by decide))]; decide +kernel⟩
 
 /-! ## `typed_script` exact verification & framing -/
 
@@ -525,131 +685,108 @@ private theorem odinStringConcatenate_eleven (p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 
     rw [hres_sz]; omega
   simp only [hngt, ↓reduceIte]
 
-/-- Theorem 4: `mysql.odin:typed_script` matches `typedScriptSpec` on all bounded SQL inputs,
-strips at most one trailing `;` with surrounding whitespace, and embeds the exact same `body` in
-both the `CREATE TEMPORARY TABLE ... AS SELECT * FROM (body)` probe and the trailing execution. -/
+/-- Theorem 4: `mysql.odin:typed_script` (patched) matches `typedScriptSpec` on all bounded SQL
+inputs, strips ALL trailing `;` and whitespace, and embeds the exact same `body` in both the
+`CREATE TEMPORARY TABLE ... AS SELECT * FROM (body)` probe and the trailing execution. -/
 theorem typed_script_exact_and_framing :
     (∀ sql : OdinString, ((2 * sql.size + 123 : Nat) : Int) ≤ i64MaxInt →
       typed_script sql = .ok (typedScriptSpec sql)) ∧
-    typed_script wSelect1 = typed_script wSelect1SemiSpaced := by
+    typed_script wSelect1 = typed_script wSelect1SemiSpaced ∧
+    typed_script wSelect1 = typed_script wSelect1DoubleSemi := by
   have hmain : ∀ sql : OdinString, ((2 * sql.size + 123 : Nat) : Int) ≤ i64MaxInt →
       typed_script sql = .ok (typedScriptSpec sql) := by
     intro sql hmax
     unfold typed_script typedScriptSpec typedScriptBody
-    have hb0_sz : (odinStringTrimSpace sql).size ≤ sql.size := trimSpace_size_le sql
-    have hb0_max : ((odinStringTrimSpace sql).size : Int) ≤ i64MaxInt := by omega
-    have hsemi_max : (sSemi.size : Int) ≤ i64MaxInt := by unfold sSemi i64MaxInt; decide
+    have htr : odinStringTrimRight (odinStringTrimSpace sql) sSemiCutset =
+        .ok (odinStringTrimRightAux (odinStringTrimSpace sql) sSemiCutset (odinStringTrimSpace sql).size) := by
+      unfold odinStringTrimRight sSemiCutset
+      have hno : (#[(59 : U8), 32, 9, 13, 10] : OdinString).any (fun b => b >= (128 : U8)) = false := by decide +kernel
+      simp only [hno, Bool.false_eq_true, ↓reduceIte]
     change (do
-      let __c ← strings_has_suffix (odinStringTrimSpace sql) sSemi
-      if __c = true then do
-        let __l ← sliceLen (odinStringTrimSpace sql)
-        let __s ← sliceSub (odinStringTrimSpace sql) (0 : I64) (__l - (1 : I64))
-        let body := odinStringTrimSpace __s
-        odinStringConcatenate #[sTsPart0, sProbeTable, sTsPart2, body, sTsPart4, sProbeTable,
-                                sTsPart6, sDataMarker, sTsPart8, body, sSemi]
-      else
-        let body := odinStringTrimSpace sql
-        odinStringConcatenate #[sTsPart0, sProbeTable, sTsPart2, body, sTsPart4, sProbeTable,
-                                sTsPart6, sDataMarker, sTsPart8, body, sSemi]) = _
-    rw [strings_has_suffix_exact (odinStringTrimSpace sql) sSemi hb0_max hsemi_max, result_bind_ok]
-    have hcat : ∀ body : OdinString, body.size ≤ sql.size →
-        odinStringConcatenate #[sTsPart0, sProbeTable, sTsPart2, body, sTsPart4, sProbeTable,
-                                sTsPart6, sDataMarker, sTsPart8, body, sSemi] =
-          .ok (sTypedPrefix ++ body ++ sTypedMiddle ++ body ++ sSemi) := by
-      intro body hbody_sz
-      unfold sTypedPrefix sTypedMiddle
-      exact odinStringConcatenate_eleven sTsPart0 sProbeTable sTsPart2 body sTsPart4 sProbeTable
-        sTsPart6 sDataMarker sTsPart8 body sSemi (by
-          have h0 : sTsPart0.size = 23 := rfl
-          have h1 : sProbeTable.size = 13 := rfl
-          have h2 : sTsPart2.size = 19 := rfl
-          have h4 : sTsPart4.size = 30 := rfl
-          have h6 : sTsPart6.size = 10 := rfl
-          have h7 : sDataMarker.size = 11 := rfl
-          have h8 : sTsPart8.size = 3 := rfl
-          have h10 : sSemi.size = 1 := rfl
-          omega)
-    by_cases hs : hasSuffixSpec (odinStringTrimSpace sql) sSemi = true
-    · simp only [hs, ↓reduceIte]
-      have hge1 : 1 ≤ (odinStringTrimSpace sql).size := by
-        unfold hasSuffixSpec sSemi at hs
-        split at hs
-        · omega
-        · cases hs
-      rw [sliceLen_ok (odinStringTrimSpace sql) hb0_max, result_bind_ok]
-      have h1_i64 : (1 : I64) = Int64.ofInt (1 : Int) := rfl
-      have hsub := sliceSub_ok_toInt (odinStringTrimSpace sql) (0 : I64)
-        (Int64.ofInt ((odinStringTrimSpace sql).size : Int) - (1 : I64))
-        0 ((odinStringTrimSpace sql).size - 1) rfl (by rw [h1_i64]; exact int64_sub_nat hge1 hb0_max)
-        (Nat.zero_le _) (by omega)
-      rw [hsub, result_bind_ok]
-      have hb1_sz : (odinStringTrimSpace ((odinStringTrimSpace sql).extract 0 ((odinStringTrimSpace sql).size - 1))).size ≤ sql.size := by
-        have h1 := trimSpace_size_le ((odinStringTrimSpace sql).extract 0 ((odinStringTrimSpace sql).size - 1))
-        rw [Array.size_extract] at h1
-        omega
-      exact hcat _ hb1_sz
-    · simp only [hs]
-      exact hcat (odinStringTrimSpace sql) hb0_sz
-  refine ⟨hmain, ?_⟩
-  rw [hmain wSelect1 (by unfold wSelect1 i64MaxInt; decide),
-      hmain wSelect1SemiSpaced (by unfold wSelect1SemiSpaced i64MaxInt; decide)]
-  unfold typedScriptSpec
-  have hbody : typedScriptBody wSelect1 = typedScriptBody wSelect1SemiSpaced := by decide +kernel
-  rw [hbody]
+      let body ← odinStringTrimRight (odinStringTrimSpace sql) sSemiCutset
+      odinStringConcatenate #[sTsPart0, sProbeTable, sTsPart2, body, sTsPart4, sProbeTable,
+                              sTsPart6, sDataMarker, sTsPart8, body, sSemi]) = _
+    rw [htr, result_bind_ok]
+    have hbody_sz : (odinStringTrimRightAux (odinStringTrimSpace sql) sSemiCutset (odinStringTrimSpace sql).size).size ≤ sql.size :=
+      Nat.le_trans (trimRightAux_size_le _ _ _ (Nat.le_refl _)) (trimSpace_size_le sql)
+    unfold sTypedPrefix sTypedMiddle
+    exact odinStringConcatenate_eleven sTsPart0 sProbeTable sTsPart2 _ sTsPart4 sProbeTable
+      sTsPart6 sDataMarker sTsPart8 _ sSemi (by
+        have h0 : sTsPart0.size = 23 := rfl
+        have h1 : sProbeTable.size = 13 := rfl
+        have h2 : sTsPart2.size = 19 := rfl
+        have h4 : sTsPart4.size = 30 := rfl
+        have h6 : sTsPart6.size = 10 := rfl
+        have h7 : sDataMarker.size = 11 := rfl
+        have h8 : sTsPart8.size = 3 := rfl
+        have h10 : sSemi.size = 1 := rfl
+        omega)
+  refine ⟨hmain, ?_, ?_⟩
+  · rw [hmain wSelect1 (by unfold wSelect1 i64MaxInt; decide),
+        hmain wSelect1SemiSpaced (by unfold wSelect1SemiSpaced i64MaxInt; decide)]
+    unfold typedScriptSpec
+    have hbody : typedScriptBody wSelect1 = typedScriptBody wSelect1SemiSpaced := by decide +kernel
+    rw [hbody]
+  · rw [hmain wSelect1 (by unfold wSelect1 i64MaxInt; decide),
+        hmain wSelect1DoubleSemi (by unfold wSelect1DoubleSemi i64MaxInt; decide)]
+    unfold typedScriptSpec
+    have hbody : typedScriptBody wSelect1 = typedScriptBody wSelect1DoubleSemi := by decide +kernel
+    rw [hbody]
 
-/-! ## Machine-checked bug-witness theorems for unmodified `mysql.odin` -/
+/-! ## Machine-checked fix-correctness theorems for patched `mysql.odin` -/
 
-/-- Theorem 5: Concrete machine-checked proofs of 5 real bugs in unmodified `mysql.odin`:
-1. **`base_type` strips `" unsigned"` before `" zerofill"` (wrong order!)**: MySQL 8.0+
-   `DESCRIBE` reports `int unsigned zerofill` / `float unsigned zerofill` (without display width),
-   so `" unsigned"` check fails first, `" zerofill"` is stripped, leaving `"int unsigned"` /
-   `"float unsigned"` which `is_int_type` / `is_float_type` REJECT (`false`) — silently decoding
-   unsigned zerofill numeric columns as text! This also breaks idempotence:
-   `base_type("int unsigned zerofill") = "int unsigned" ≠ "int" = base_type("int unsigned")`.
-2. **`base_type` / `is_float_type` reject `"DOUBLE PRECISION"`**: returns `"double precision"`,
-   which `is_float_type` classifies as `false`.
-3. **`base_type` misses `"int signed"` and tab-separated `"int\tunsigned"`**: both fail
-   `is_int_type` (`false`).
-4. **`is_int_type` / `is_float_type` are strictly lowercase**: `"INT"` and `"FLOAT"` return
-   `false` unless pre-normalized via `base_type`.
-5. **`typed_script` strips only one trailing semicolon**: `"SELECT 1;;"` yields `body = "SELECT 1;"`,
-   embedding an invalid semicolon inside `SELECT * FROM (SELECT 1;) AS tq_sub LIMIT 0; ...`. -/
-theorem mysql_real_bugs :
-    -- Bug 1: Wrong strip order on `unsigned zerofill` + non-idempotence of `base_type`
-    base_type wIntUnsignedZerofill = .ok wIntUnsigned ∧
-    is_int_type wIntUnsigned = .ok false ∧
+/-- Theorem 5: Machine-checked fix-correctness proofs verifying all 5 Stage 23 MySQL bugs are
+eliminated in patched `mysql.odin`:
+1. **`base_type` strips `" zerofill"` BEFORE `" unsigned"`**: `"int unsigned zerofill"` → `"int"`
+   (classified as int) and `"float unsigned zerofill"` → `"float"` (classified as float);
+   idempotence restored (`base_type("int unsigned zerofill") = "int" = base_type("int unsigned")`).
+2. **`"DOUBLE PRECISION"` normalized & classified**: `base_type("DOUBLE PRECISION") = "double"`
+   and `is_float_type("double precision") = true` & `is_float_type("DOUBLE PRECISION") = true`.
+3. **`"int signed"` and tab-separated `"int\tunsigned"` handled**: both normalize to `"int"` and
+   are classified as int.
+4. **`is_int_type` / `is_float_type` are case-insensitive**: `"INT"` and `"FLOAT"` return `true`.
+5. **`typed_script` strips ALL trailing semicolons**: `"SELECT 1;;"` yields clean `body = "SELECT 1"`
+   (identical to `"SELECT 1"`). -/
+theorem mysql_bugfixes :
+    -- Fix 1: `unsigned zerofill` strips cleanly & idempotently
+    base_type wIntUnsignedZerofill = .ok sInt ∧
+    is_int_type sInt = .ok true ∧
     base_type wIntUnsigned = .ok sInt ∧
-    base_type wFloatUnsignedZerofill = .ok wFloatUnsigned ∧
-    is_float_type wFloatUnsigned = .ok false ∧
-    -- Bug 2: `DOUBLE PRECISION` not recognized as float
-    base_type wDoublePrecisionUpper = .ok wDoublePrecisionLower ∧
-    is_float_type wDoublePrecisionLower = .ok false ∧
-    -- Bug 3: `int signed` and tab-separated `int\tunsigned` rejected
-    base_type wIntSigned = .ok wIntSigned ∧
-    is_int_type wIntSigned = .ok false ∧
-    base_type wIntTabUnsigned = .ok wIntTabUnsigned ∧
-    is_int_type wIntTabUnsigned = .ok false ∧
-    -- Bug 4: `is_int_type` and `is_float_type` are case-sensitive
-    is_int_type wIntUpper = .ok false ∧
-    is_float_type wFloatUpper = .ok false ∧
-    -- Bug 5: `typed_script` strips only a single trailing `;`
+    base_type wFloatUnsignedZerofill = .ok sFloat ∧
+    is_float_type sFloat = .ok true ∧
+    -- Fix 2: `DOUBLE PRECISION` normalized to `double` and recognized as float
+    base_type wDoublePrecisionUpper = .ok sDouble ∧
+    is_float_type wDoublePrecisionLower = .ok true ∧
+    is_float_type wDoublePrecisionUpper = .ok true ∧
+    -- Fix 3: `int signed` and tab-separated `int\tunsigned` normalized to `int`
+    base_type wIntSigned = .ok sInt ∧
+    base_type wIntTabUnsigned = .ok sInt ∧
+    -- Fix 4: `is_int_type` and `is_float_type` are case-insensitive
+    is_int_type wIntUpper = .ok true ∧
+    is_float_type wFloatUpper = .ok true ∧
+    -- Fix 5: `typed_script` strips all trailing `;` cleanly
     typed_script wSelect1DoubleSemi =
-      .ok (sTypedPrefix ++ wSelect1SingleSemi ++ sTypedMiddle ++ wSelect1SingleSemi ++ sSemi) := by
+      .ok (sTypedPrefix ++ wSelect1 ++ sTypedMiddle ++ wSelect1 ++ sSemi) := by
   have hbt := fun s ha hm => (base_type_exact_and_invariants s ha hm).1
+  have hint := is_int_and_float_exact_disjoint_and_pipeline.1
+  have hflt := is_int_and_float_exact_disjoint_and_pipeline.2.1
   have hts := typed_script_exact_and_framing.1
-  refine ⟨?_, by decide, ?_, ?_, by decide,
-          ?_, by decide,
-          ?_, by decide, ?_, by decide,
-          by decide, by decide, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
+  · rw [hint _ (isAscii_const (by decide))]; decide +kernel
   · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
   · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
+  · rw [hflt _ (isAscii_const (by decide))]; decide +kernel
+  · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
+  · rw [hflt _ (isAscii_const (by decide))]; decide +kernel
+  · rw [hflt _ (isAscii_const (by decide))]; decide +kernel
   · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
   · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
-  · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
-  · rw [hbt _ (isAscii_const (by decide)) (by unfold i64MaxInt; decide)]; decide +kernel
+  · rw [hint _ (isAscii_const (by decide))]; decide +kernel
+  · rw [hflt _ (isAscii_const (by decide))]; decide +kernel
   · rw [hts wSelect1DoubleSemi (by unfold wSelect1DoubleSemi i64MaxInt; decide)]
     unfold typedScriptSpec
-    have hbody : typedScriptBody wSelect1DoubleSemi = wSelect1SingleSemi := by decide +kernel
+    have hbody : typedScriptBody wSelect1DoubleSemi = wSelect1 := by decide +kernel
     rw [hbody]
 
 end TinyQueryVerified.Stage23MysqlProof

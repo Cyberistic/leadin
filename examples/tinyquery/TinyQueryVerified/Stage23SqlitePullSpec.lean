@@ -82,6 +82,7 @@ def sSelectSpace : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (
 def sSpaceFromSpace : OdinString := #[(32 : U8), (70 : U8), (82 : U8), (79 : U8), (77 : U8), (32 : U8)]
 def sSpaceWhereSpace : OdinString := #[(32 : U8), (87 : U8), (72 : U8), (69 : U8), (82 : U8), (69 : U8), (32 : U8)]
 def sSpaceAndSpace : OdinString := #[(32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8)]
+def sRParenAndSpace : OdinString := #[(41 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8)]
 def sRowidBetween : OdinString :=
   #[(114 : U8), (111 : U8), (119 : U8), (105 : U8), (100 : U8), (32 : U8),
     (66 : U8), (69 : U8), (84 : U8), (87 : U8), (69 : U8), (69 : U8), (78 : U8), (32 : U8),
@@ -143,21 +144,25 @@ def pullColsSpec (pulled : OdinSlice OdinString) : OdinString :=
 
 def pullFromSpec (table alias : OdinString) : OdinString :=
   let base := quoteTableSpec table .SQLITE
-  if alias != #[] && alias != table then
-    base ++ sSpaceAsSpace ++ quoteIdentSpec alias .SQLITE
+  let table_alias := (splitAliasSpec table).2
+  let a := odinStringTrimSpace alias
+  if a != #[] && a != table && table_alias == #[] then
+    base ++ sSpaceAsSpace ++ quoteIdentSpec a .SQLITE
   else
     base
 
 def pullQueryWhereSpec (pulled : OdinSlice OdinString) (table alias predicate : OdinString) : OdinString :=
   let cols := pullColsSpec pulled
   let from_ := pullFromSpec table alias
-  if predicate.size == 0 then
+  let pred := odinStringTrimSpace predicate
+  if pred.size == 0 then
     sSelectSpace ++ cols ++ sSpaceFromSpace ++ from_
   else
-    sSelectSpace ++ cols ++ sSpaceFromSpace ++ from_ ++ sSpaceWhereSpace ++ predicate
+    sSelectSpace ++ cols ++ sSpaceFromSpace ++ from_ ++ sSpaceWhereSpace ++ pred
 
 def pullQueryRangeSpec (pulled : OdinSlice OdinString) (table alias narrow : OdinString) : OdinString :=
-  let pred := if narrow.size == 0 then sRowidBetween else narrow ++ sSpaceAndSpace ++ sRowidBetween
+  let n := odinStringTrimSpace narrow
+  let pred := if n.size == 0 then sRowidBetween else sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween
   pullQueryWhereSpec pulled table alias pred
 
 /-- Exact size budget needed so every intermediate `odinStringConcatenate` / `sliceLen` stays ≤ `i64MaxInt`. -/
@@ -198,17 +203,17 @@ def wSelectQuotedSqlite : OdinString := #[(34 : U8), (115 : U8), (101 : U8), (10
 -- '`select`'
 def wSelectQuotedMysql : OdinString := #[(96 : U8), (115 : U8), (101 : U8), (108 : U8), (101 : U8), (99 : U8), (116 : U8), (96 : U8)]
 
--- Bug 1: CRITICAL OR/AND precedence bug in `pull_query_range` (`columns.odin:32`)
+-- Fix 1: OR/AND precedence fix in `pull_query_range` (`columns.odin`)
 -- 'a = 1 OR b = 2'
 def wOrNarrow : OdinString := #[(97 : U8), (32 : U8), (61 : U8), (32 : U8), (49 : U8), (32 : U8), (79 : U8), (82 : U8), (32 : U8), (98 : U8), (32 : U8), (61 : U8), (32 : U8), (50 : U8)]
--- 'SELECT id FROM t WHERE a = 1 OR b = 2 AND rowid BETWEEN ?1 AND ?2'
-def wOrRangeBug : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (67 : U8), (84 : U8), (32 : U8), (105 : U8), (100 : U8), (32 : U8), (70 : U8), (82 : U8), (79 : U8), (77 : U8), (32 : U8), (116 : U8), (32 : U8), (87 : U8), (72 : U8), (69 : U8), (82 : U8), (69 : U8), (32 : U8), (97 : U8), (32 : U8), (61 : U8), (32 : U8), (49 : U8), (32 : U8), (79 : U8), (82 : U8), (32 : U8), (98 : U8), (32 : U8), (61 : U8), (32 : U8), (50 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (114 : U8), (111 : U8), (119 : U8), (105 : U8), (100 : U8), (32 : U8), (66 : U8), (69 : U8), (84 : U8), (87 : U8), (69 : U8), (69 : U8), (78 : U8), (32 : U8), (63 : U8), (49 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (63 : U8), (50 : U8)]
+-- 'SELECT id FROM t WHERE (a = 1 OR b = 2) AND rowid BETWEEN ?1 AND ?2'
+def wOrRangeFixed : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (67 : U8), (84 : U8), (32 : U8), (105 : U8), (100 : U8), (32 : U8), (70 : U8), (82 : U8), (79 : U8), (77 : U8), (32 : U8), (116 : U8), (32 : U8), (87 : U8), (72 : U8), (69 : U8), (82 : U8), (69 : U8), (32 : U8), (40 : U8), (97 : U8), (32 : U8), (61 : U8), (32 : U8), (49 : U8), (32 : U8), (79 : U8), (82 : U8), (32 : U8), (98 : U8), (32 : U8), (61 : U8), (32 : U8), (50 : U8), (41 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (114 : U8), (111 : U8), (119 : U8), (105 : U8), (100 : U8), (32 : U8), (66 : U8), (69 : U8), (84 : U8), (87 : U8), (69 : U8), (69 : U8), (78 : U8), (32 : U8), (63 : U8), (49 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (63 : U8), (50 : U8)]
 
--- Bug 2: Double `AS` clause bug in `pull_query_where` (`columns.odin:46-49`)
+-- Fix 2: No double `AS` clause in `pull_query_where` (`columns.odin`)
 -- 'users AS u'
 def wUsersAsU : OdinString := #[(117 : U8), (115 : U8), (101 : U8), (114 : U8), (115 : U8), (32 : U8), (65 : U8), (83 : U8), (32 : U8), (117 : U8)]
--- 'SELECT * FROM users AS u AS u'
-def wDoubleAsBug : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (67 : U8), (84 : U8), (32 : U8), (42 : U8), (32 : U8), (70 : U8), (82 : U8), (79 : U8), (77 : U8), (32 : U8), (117 : U8), (115 : U8), (101 : U8), (114 : U8), (115 : U8), (32 : U8), (65 : U8), (83 : U8), (32 : U8), (117 : U8), (32 : U8), (65 : U8), (83 : U8), (32 : U8), (117 : U8)]
+-- 'SELECT * FROM users AS u'
+def wNoDoubleAsFixed : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (67 : U8), (84 : U8), (32 : U8), (42 : U8), (32 : U8), (70 : U8), (82 : U8), (79 : U8), (77 : U8), (32 : U8), (117 : U8), (115 : U8), (101 : U8), (114 : U8), (115 : U8), (32 : U8), (65 : U8), (83 : U8), (32 : U8), (117 : U8)]
 
 -- Bug 3: Unquoted special identifiers, SQL injection & missing SQLite reserved words (`dialect.odin:48-52`)
 -- 'my col'

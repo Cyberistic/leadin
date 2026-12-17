@@ -51,11 +51,11 @@ def expectedIndexName (table : OdinString) (idx : Index) : OdinString :=
   if idx.name != #[] then idx.name
   else sIdxPrefix ++ table ++ sUnderscore ++ joinBytes idx.cols sUnderscore
 
-/-- Pure per-op rebuild necessity predicate for SQLite (`migrate_sql.odin:29-35`). -/
+/-- Pure per-op rebuild necessity predicate for SQLite (`migrate_sql.odin:29-36`). -/
 def opForcesSqliteRebuild (op : Migration_Op) : Bool :=
   match op.kind with
   | .ALTER_TYPE | .SET_NOT_NULL | .DROP_NOT_NULL | .SET_DEFAULT | .ADD_KEY | .DROP_KEY => true
-  | .ADD_COLUMN => !op.col.nullable && (op.col.default == #[])
+  | .ADD_COLUMN => op.col.auto_increment || (!op.col.nullable && (odinStringTrimSpace op.col.default == #[]))
   | .CREATE_TABLE | .DROP_TABLE | .DROP_COLUMN | .ADD_INDEX | .DROP_INDEX => false
 
 /-- Reference specification of `migrate_sql.odin:sqlite_needs_rebuild` on ASCII table names. -/

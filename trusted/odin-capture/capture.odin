@@ -1541,6 +1541,9 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		if !p_ok {
 			return Odin_Type{}, pos_err(e.pos, "unsupported qualified type expression")
 		}
+		if !ctx.sep_heap && pident.name == "strings" && n.field.name == "Builder" {
+			return Odin_Type{kind = .STRING_BUILDER}, ""
+		}
 		tpkg := (pident.name == ctx.primary_pkg_name) ? "" : pident.name
 		return resolve_named_type(ctx, tpkg, n.field.name, e.pos)
 
@@ -1604,6 +1607,19 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 			return Odin_Type{}, pos_err(e.pos, "array length must be a non-negative integer constant")
 		}
 		return Odin_Type{kind = .ARRAY, elem = elem_ptr, arr_len = arr_len}, ""
+
+	case ^ast.Dynamic_Array_Type:
+		if ctx.sep_heap || n.tag != nil {
+			return Odin_Type{}, pos_err(e.pos, "dynamic array type is unsupported")
+		}
+		elem_t, err := resolve_type_expr(ctx, pkg, n.elem)
+		if err != "" { return Odin_Type{}, err }
+		if type_contains_opaque(ctx, elem_t) {
+			return Odin_Type{}, pos_err(e.pos, "dynamic array of opaque element type is unsupported")
+		}
+		elem_ptr := new(Odin_Type)
+		elem_ptr^ = elem_t
+		return Odin_Type{kind = .SLICE, elem = elem_ptr, is_dyn = true}, ""
 
 	case ^ast.Pointer_Type:
 		if n.tag != nil {
@@ -1817,6 +1833,12 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 					pt_resolved = true
 				}
 			}
+			if pt.is_dyn || (pt.kind == .PTR && pt.elem != nil && pt.elem.is_dyn) {
+				return pos_err(fld.pos, "dynamic array parameter is unsupported (fail-closed)")
+			}
+			if pt.kind == .STRING_BUILDER {
+				return pos_err(fld.pos, "by-value strings.Builder parameter is unsupported (fail-closed)")
+			}
 			if pt.kind == .PTR {
 				if ctx.sep_heap && pt.elem != nil && pt.elem.kind == .ARRAY && pt.elem.elem != nil && (pt.elem.elem.kind == .U64 || pt.elem.elem.kind == .U32 || pt.elem.elem.kind == .U8) {
 					if is_default_nil {
@@ -1956,6 +1978,9 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		for rfld in lit.type.results.list {
 			rt, rerr := resolve_type_expr(ctx, info.pkg, rfld.type)
 			if rerr != "" { return rerr }
+			if rt.is_dyn || rt.kind == .STRING_BUILDER || (rt.kind == .PTR && rt.elem != nil && (rt.elem.is_dyn || rt.elem.kind == .STRING_BUILDER)) {
+				return pos_err(rfld.pos, "dynamic array or strings.Builder return type is unsupported (fail-closed)")
+			}
 			if ctx.sep_heap && rt.kind == .PTR && rt.elem != nil && rt.elem.kind == .ARRAY && rt.elem.elem != nil && (rt.elem.elem.kind == .U64 || rt.elem.elem.kind == .U8) {
 				elem_copy := new(Odin_Type)
 				elem_copy^ = rt.elem.elem^
@@ -2103,7 +2128,7 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	for k, v in ctx.consts {
 		saved_consts[k] = v
 	}
-	serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb)
+	serr := translate_block_stmts(ctx, info, &locals, body_blk.stmts, 2, 0, nil, &sb, true)
 	extra_const_keys: [dynamic]Sym_Key
 	for k in ctx.consts {
 		if _, kept := saved_consts[k]; !kept { append(&extra_const_keys, k) }
@@ -2603,7 +2628,7 @@ scan_heap_expr :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, expr: ^ast.Expr, us
 					return ""
 				} else if pid.name == "strings" && (is_builtin_strings_proc(ctx, sel.field.name) || sel.field.name == "builder_destroy") {
 					return ""
-				} else if pid.name == "slice" && (sel.field.name == "contains" || sel.field.name == "binary_search") {
+				} else if pid.name == "slice" && (sel.field.name == "contains" || sel.field.name == "binary_search" || sel.field.name == "linear_search") {
 					return ""
 				} else if pid.name == "fmt" && (sel.field.name == "tprintf" || sel.field.name == "aprintf") {
 					return ""
@@ -2955,8 +2980,23 @@ translate_block_stmts :: proc(
 	loop_depth: int,
 	loop_mut_vars: []string,
 	sb: ^strings.Builder,
+	is_proc_body: bool = false,
 ) -> string {
-	for s in stmts {
+	for s, si in stmts {
+		if is_proc_body && loop_depth == 0 {
+			if base_var, field_name, dok := is_pure_dyn_delete_stmt(ctx, pinfo, locals, s); dok {
+				is_named_ret := false
+				for rn in pinfo.named_ret_names {
+					if rn == base_var { is_named_ret = true; break }
+				}
+				if !is_named_ret &&
+				   !stmts_ref_dyn_target(stmts[si + 1:], base_var, field_name) &&
+				   !stmts_ref_dyn_target(pinfo.defers[:], base_var, field_name) {
+					continue
+				}
+				return pos_err(s.pos, "delete of dynamic array followed by subsequent use is unsupported (fail-closed)")
+			}
+		}
 		if err := translate_stmt(ctx, pinfo, locals, s, indent, loop_depth, loop_mut_vars, sb); err != "" {
 			return err
 		}
@@ -3118,6 +3158,9 @@ translate_stmt :: proc(
 			}
 		}
 		if is_builder_destroy_stmt(locals, s.stmt) {
+			return ""
+		}
+		if _, _, dok := is_pure_dyn_delete_stmt(ctx, pinfo, locals, s.stmt); dok {
 			return ""
 		}
 		append(&pinfo.defers, s.stmt)
@@ -3781,7 +3824,7 @@ is_builtin_strings_proc :: proc(ctx: ^Capture_Ctx, name: string) -> bool {
 		"contains", "contains_any", "clone", "to_upper", "to_lower", "join", "concatenate",
 		"builder_make", "builder_make_len_cap", "to_string",
 		"trim_left", "trim_right", "trim_space", "trim_right_space", "replace_all", "equal_fold",
-		"write_byte", "write_string", "write_bytes":
+		"fields_iterator", "write_byte", "write_string", "write_bytes", "write_i64":
 		return true
 	case "has_prefix":
 		_, has_extra := ctx.procs[canonical_key(ctx, Sym_Key{pkg = "strings", name = "has_prefix"})]
@@ -3815,7 +3858,7 @@ try_resolve_mut_user_call :: proc(
 		if pid.name == "strings" && (is_builtin_strings_proc(ctx, sel.field.name) || sel.field.name == "builder_destroy") {
 			return nil, call, false, ""
 		}
-		if pid.name == "slice" && (sel.field.name == "contains" || sel.field.name == "binary_search") {
+		if pid.name == "slice" && (sel.field.name == "contains" || sel.field.name == "binary_search" || sel.field.name == "linear_search") {
 			return nil, call, false, ""
 		}
 		if pid.name == "fmt" && (sel.field.name == "tprintf" || sel.field.name == "aprintf") {
@@ -4216,6 +4259,50 @@ emit_mut_user_call :: proc(
 }
 
 @(private)
+try_emit_fields_iterator :: proc(
+	ctx: ^Capture_Ctx,
+	locals: ^map[string]Local_Info,
+	expr: ^ast.Expr,
+	indent: int,
+	sb: ^strings.Builder,
+) -> (string, Odin_Type, bool, string) {
+	e := ast.unparen_expr(expr)
+	call, cok := e.derived.(^ast.Call_Expr)
+	if !cok { return "", Odin_Type{}, false, "" }
+	sel, sok := ast.unparen_expr(call.expr).derived.(^ast.Selector_Expr)
+	if !sok { return "", Odin_Type{}, false, "" }
+	pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+	if !pok || pid.name != "strings" || sel.field.name != "fields_iterator" {
+		return "", Odin_Type{}, false, ""
+	}
+	if len(call.args) != 1 {
+		return "", Odin_Type{}, true, pos_err(call.pos, "strings.fields_iterator expects exactly 1 argument (&local)")
+	}
+	uarg, uok := ast.unparen_expr(call.args[0]).derived.(^ast.Unary_Expr)
+	if !uok || uarg.op.kind != .And {
+		return "", Odin_Type{}, true, pos_err(call.args[0].pos, "strings.fields_iterator argument must be &local")
+	}
+	sid, sid_ok := ast.unparen_expr(uarg.expr).derived.(^ast.Ident)
+	if !sid_ok {
+		return "", Odin_Type{}, true, pos_err(call.args[0].pos, "strings.fields_iterator argument must be &ident")
+	}
+	li, lok := locals[sid.name]
+	if !lok || !li.is_mut || li.type.kind != .STRING {
+		return "", Odin_Type{}, true, pos_err(call.args[0].pos, "strings.fields_iterator target '%s' must be a mutable string local", sid.name)
+	}
+	sl := local_lean_name(locals, sid.name)
+	tmp := next_tmp(ctx, "fi")
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s := odinStringFieldsIterator (%s)\n", tmp, sl)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "%s := %s.2.2\n", sl, tmp)
+	elems := make([]Odin_Type, 2)
+	elems[0] = Odin_Type{kind = .STRING}
+	elems[1] = Odin_Type{kind = .BOOL}
+	return fmt.tprintf("(%s.1, %s.2.1)", tmp, tmp), Odin_Type{kind = .TUPLE, elems = elems}, true, ""
+}
+
+@(private)
 hoist_mut_expr :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -4244,10 +4331,9 @@ hoist_mut_expr :: proc(
 				inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : to_t, indent, sb)
 				if ierr != "" { return "", Odin_Type{}, ierr }
 				if from_t.kind == .ENUM {
-					if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
-						inner = fmt.tprintf("((%s).raw)", inner)
-						from_t = einfo.backing_type
-					}
+					l_inner, l_t, l_err := lower_enum_cast_source(ctx, from_t, to_t, inner, n.pos)
+					if l_err != "" { return "", Odin_Type{}, l_err }
+					inner, from_t = l_inner, l_t
 				}
 				if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
 				casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
@@ -4429,10 +4515,9 @@ hoist_mut_expr :: proc(
 				inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.expr, iok ? inferred : to_t, indent, sb)
 				if ierr != "" { return "", Odin_Type{}, ierr }
 				if from_t.kind == .ENUM {
-					if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
-						inner = fmt.tprintf("((%s).raw)", inner)
-						from_t = einfo.backing_type
-					}
+					l_inner, l_t, l_err := lower_enum_cast_source(ctx, from_t, to_t, inner, n.pos)
+					if l_err != "" { return "", Odin_Type{}, l_err }
+					inner, from_t = l_inner, l_t
 				}
 				if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
 				casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
@@ -4862,21 +4947,109 @@ translate_expr_stmt :: proc(
 	if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "copy" {
 		return translate_copy_call(ctx, pinfo, locals, call, indent, sb)
 	}
-	// strings.write_byte(&b, x) / strings.write_string(&b, s) / strings.write_bytes(&b, bs)
-	if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok && len(call.args) == 2 {
-		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && pid.name == "strings" &&
-		   (sel.field.name == "write_byte" || sel.field.name == "write_string" || sel.field.name == "write_bytes") {
+	// Stage 24: pure value-mode 2-arg `append(&v, x)` / `append(&s.field, x)` on local mutable dynamic arrays
+	if !ctx.sep_heap {
+		if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "append" {
+			if len(call.args) != 2 {
+				return pos_err(call.pos, "append only supports 2-argument single-element form (fail-closed)")
+			}
+			if vu, vu_ok := ast.unparen_expr(call.args[1]).derived.(^ast.Unary_Expr); vu_ok && vu.op.kind == .Ellipsis {
+				return pos_err(call.args[1].pos, "append spread '..slice' is unsupported (fail-closed)")
+			}
 			uarg, uok := ast.unparen_expr(call.args[0]).derived.(^ast.Unary_Expr)
 			if !uok || uarg.op.kind != .And {
-				return pos_err(call.args[0].pos, "strings.%s first argument must be &builder", sel.field.name)
+				return pos_err(call.args[0].pos, "append first argument must be &target (fail-closed)")
 			}
-			bid, bid_ok := ast.unparen_expr(uarg.expr).derived.(^ast.Ident)
-			if !bid_ok {
-				return pos_err(call.args[0].pos, "strings.%s first argument must be &ident", sel.field.name)
+			target_u := ast.unparen_expr(uarg.expr)
+			if vid, vid_ok := target_u.derived.(^ast.Ident); vid_ok {
+				li, lok := locals[vid.name]
+				if !lok || !li.is_mut || is_proc_param(pinfo, vid.name) || li.type.kind != .SLICE || !li.type.is_dyn || li.type.elem == nil {
+					return pos_err(call.args[0].pos, "append target '%s' must be a mutable local [dynamic]T variable", vid.name)
+				}
+				vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], li.type.elem^)
+				if verr != "" { return verr }
+				if !types_equal(vt, li.type.elem^) {
+					return pos_err(call.args[1].pos, "append element type mismatch")
+				}
+				bl := local_lean_name(locals, vid.name)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := (%s).push (%s)\n", bl, bl, vs)
+				return ""
 			}
-			li, lok := locals[bid.name]
-			if !lok || !li.is_mut || li.type.kind != .STRING_BUILDER {
-				return pos_err(call.args[0].pos, "strings.%s target '%s' must be a mutable strings.Builder local", sel.field.name, bid.name)
+			if sel, sel_ok := target_u.derived.(^ast.Selector_Expr); sel_ok {
+				sid, sid_ok := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+				if !sid_ok {
+					return pos_err(call.args[0].pos, "append struct target must be &local.field (fail-closed)")
+				}
+				li, lok := locals[sid.name]
+				if !lok || !li.is_mut || is_proc_param(pinfo, sid.name) || li.type.kind != .STRUCT {
+					return pos_err(call.args[0].pos, "append struct target '%s' must be a mutable local struct variable", sid.name)
+				}
+				sinfo, sok := find_struct_info(ctx, li.type)
+				if !sok {
+					return pos_err(call.args[0].pos, "missing struct info for append target '%s'", sid.name)
+				}
+				fld_t := Odin_Type{}
+				found := false
+				for f in sinfo.fields {
+					if f.name == sel.field.name { fld_t = f.type; found = true; break }
+				}
+				if !found || fld_t.kind != .SLICE || !fld_t.readonly_dyn || fld_t.elem == nil {
+					return pos_err(call.args[0].pos, "append field '%s.%s' must be a [dynamic]T struct field", sid.name, sel.field.name)
+				}
+				vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], fld_t.elem^)
+				if verr != "" { return verr }
+				if !types_equal(vt, fld_t.elem^) {
+					return pos_err(call.args[1].pos, "append element type mismatch")
+				}
+				sl := local_lean_name(locals, sid.name)
+				fl := lean_ident(sel.field.name)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := (%c %s with %s := ((%s).%s).push (%s) } : %s)\n", sl, '{', sl, fl, sl, fl, vs, sinfo.lean_name)
+				return ""
+			}
+			return pos_err(call.args[0].pos, "unsupported append target (only &local or &local.field supported)")
+		}
+	}
+	// strings.write_byte / strings.write_string / strings.write_bytes / strings.write_i64
+	if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok && len(call.args) == 2 {
+		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && pid.name == "strings" &&
+		   (sel.field.name == "write_byte" || sel.field.name == "write_string" || sel.field.name == "write_bytes" || sel.field.name == "write_i64") {
+			b_name := ""
+			b_is_ptr := false
+			arg0_u := ast.unparen_expr(call.args[0])
+			if uarg, uok := arg0_u.derived.(^ast.Unary_Expr); uok && uarg.op.kind == .And {
+				bid, bid_ok := ast.unparen_expr(uarg.expr).derived.(^ast.Ident)
+				if !bid_ok {
+					return pos_err(call.args[0].pos, "strings.%s first argument must be &ident or builder pointer", sel.field.name)
+				}
+				li, lok := locals[bid.name]
+				if !lok || !li.is_mut || li.type.kind != .STRING_BUILDER {
+					return pos_err(call.args[0].pos, "strings.%s target '%s' must be a mutable strings.Builder local", sel.field.name, bid.name)
+				}
+				b_name = bid.name
+			} else if bid, bid_ok := arg0_u.derived.(^ast.Ident); bid_ok {
+				li, lok := locals[bid.name]
+				if !lok || !li.is_mut || li.type.kind != .PTR || li.type.elem == nil || li.type.elem.kind != .STRING_BUILDER {
+					return pos_err(call.args[0].pos, "strings.%s target '%s' must be a mutable ^strings.Builder pointer", sel.field.name, bid.name)
+				}
+				b_name = bid.name
+				b_is_ptr = true
+			} else {
+				return pos_err(call.args[0].pos, "strings.%s first argument must be &builder or ^strings.Builder", sel.field.name)
+			}
+			bl := local_lean_name(locals, b_name)
+			emit_sb_update :: proc(ctx: ^Capture_Ctx, sb: ^strings.Builder, indent: int, bl: string, is_ptr: bool, suffix_op: string) {
+				if is_ptr {
+					dtmp := next_tmp(ctx, "sb")
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "let %s : OdinString := (← derefMut (%s))\n", dtmp, bl)
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "%s := (some (%s%s))\n", bl, dtmp, suffix_op)
+				} else {
+					write_indent(sb, indent)
+					fmt.sbprintf(sb, "%s := %s%s\n", bl, bl, suffix_op)
+				}
 			}
 			if sel.field.name == "write_byte" {
 				vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], Odin_Type{kind = .U8})
@@ -4884,9 +5057,16 @@ translate_expr_stmt :: proc(
 				if vt.kind != .U8 {
 					return pos_err(call.args[1].pos, "strings.write_byte value must have type u8")
 				}
-				write_indent(sb, indent)
-				bl := local_lean_name(locals, bid.name)
-				fmt.sbprintf(sb, "%s := %s.push (%s)\n", bl, bl, vs)
+				emit_sb_update(ctx, sb, indent, bl, b_is_ptr, fmt.tprintf(".push (%s)", vs))
+				return ""
+			}
+			if sel.field.name == "write_i64" {
+				vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], Odin_Type{kind = .I64})
+				if verr != "" { return verr }
+				if vt.kind != .I64 {
+					return pos_err(call.args[1].pos, "strings.write_i64 value must have type i64/int")
+				}
+				emit_sb_update(ctx, sb, indent, bl, b_is_ptr, fmt.tprintf(" ++ (odinFormatI64 (%s))", vs))
 				return ""
 			}
 			if sel.field.name == "write_bytes" {
@@ -4897,9 +5077,7 @@ translate_expr_stmt :: proc(
 				if !is_slice_u8_or_string(vt) {
 					return pos_err(call.args[1].pos, "strings.write_bytes value must have type []u8")
 				}
-				write_indent(sb, indent)
-				bl := local_lean_name(locals, bid.name)
-				fmt.sbprintf(sb, "%s := %s ++ (%s)\n", bl, bl, vs)
+				emit_sb_update(ctx, sb, indent, bl, b_is_ptr, fmt.tprintf(" ++ (%s)", vs))
 				return ""
 			}
 			vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], Odin_Type{kind = .STRING})
@@ -4907,9 +5085,7 @@ translate_expr_stmt :: proc(
 			if vt.kind != .STRING {
 				return pos_err(call.args[1].pos, "strings.write_string value must have type string")
 			}
-			write_indent(sb, indent)
-			bl := local_lean_name(locals, bid.name)
-			fmt.sbprintf(sb, "%s := %s ++ (%s)\n", bl, bl, vs)
+			emit_sb_update(ctx, sb, indent, bl, b_is_ptr, fmt.tprintf(" ++ (%s)", vs))
 			return ""
 		}
 	}
@@ -5263,7 +5439,18 @@ translate_local_decl :: proc(
 		rhs_t := Odin_Type{}
 		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[0])
 		if merr != "" { return merr }
-		if mis_mut && !mcallee.is_void && (mcallee.mut_param_name != "" || mcallee.mutates_heap) {
+		handled_fi := false
+		if len(vd.names) == 2 {
+			if fi_s, fi_t, fi_ok, fi_err := try_emit_fields_iterator(ctx, locals, vd.values[0], indent, sb); fi_ok {
+				if fi_err != "" { return fi_err }
+				rhs_lean = fi_s
+				rhs_t = fi_t
+				handled_fi = true
+			}
+		}
+		if handled_fi {
+			// already emitted above
+		} else if mis_mut && !mcallee.is_void && (mcallee.mut_param_name != "" || mcallee.mutates_heap) {
 			mut_tmp, uerr := emit_mut_user_call(ctx, pinfo, locals, mcallee, mcall, indent, sb, "mcall", nil)
 			if uerr != "" { return uerr }
 			rhs_lean = fmt.tprintf("%s.1", mut_tmp)
@@ -5565,6 +5752,38 @@ find_enum_by_lean :: proc(ctx: ^Capture_Ctx, lean_name: string) -> (^Enum_Info, 
 }
 
 @(private)
+lower_enum_cast_source :: proc(
+	ctx: ^Capture_Ctx,
+	from_t: Odin_Type,
+	to_t: Odin_Type,
+	inner: string,
+	pos: tokenizer.Pos,
+) -> (string, Odin_Type, string) {
+	einfo, eok := find_enum_by_lean(ctx, from_t.name)
+	if !eok {
+		return inner, from_t, ""
+	}
+	if einfo.is_backed {
+		return fmt.tprintf("((%s).raw)", inner), einfo.backing_type, ""
+	}
+	if !is_int_kind(to_t.kind) || einfo.backed_err != "" || len(einfo.variants) == 0 {
+		return inner, from_t, ""
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	fmt.sbprintf(&sb, "(match (%s) with", inner)
+	for v, vi in einfo.variants {
+		if v == "" {
+			return "", Odin_Type{}, pos_err(pos, "enum '%s' has non-sequential variant values (unsupported cast)", einfo.odin_name)
+		}
+		fmt.sbprintf(&sb, " | %s.%s => (%d : I64)", einfo.lean_name, v, vi)
+	}
+	strings.write_byte(&sb, ')')
+	return strings.clone(strings.to_string(sb)), Odin_Type{kind = .I64}, ""
+}
+
+@(private)
 tuple_proj_str :: proc(base: string, idx: int, total: int) -> string {
 	sb := strings.builder_make()
 	strings.write_string(&sb, base)
@@ -5588,8 +5807,23 @@ translate_assign_stmt :: proc(
 ) -> string {
 	// Multi-return tuple assignment: `x0, x4, x8, x12 = quarter_round(...)` or `lo, c = bits.add_u64(...)`
 	if len(asgn.lhs) > 1 && len(asgn.rhs) == 1 && asgn.op.kind == .Eq {
-		rl, rt, rerr := hoist_mut_expr(ctx, pinfo, locals, asgn.rhs[0], Odin_Type{}, indent, sb)
-		if rerr != "" { return rerr }
+		rl := ""
+		rt := Odin_Type{}
+		handled_fi := false
+		if len(asgn.lhs) == 2 {
+			if fi_s, fi_t, fi_ok, fi_err := try_emit_fields_iterator(ctx, locals, asgn.rhs[0], indent, sb); fi_ok {
+				if fi_err != "" { return fi_err }
+				rl = fi_s
+				rt = fi_t
+				handled_fi = true
+			}
+		}
+		if !handled_fi {
+			hrl, hrt, rerr := hoist_mut_expr(ctx, pinfo, locals, asgn.rhs[0], Odin_Type{}, indent, sb)
+			if rerr != "" { return rerr }
+			rl = hrl
+			rt = hrt
+		}
 		if rt.kind != .TUPLE || len(rt.elems) != len(asgn.lhs) {
 			return pos_err(asgn.pos, "multi-value assignment arity mismatch")
 		}
@@ -6347,7 +6581,7 @@ infer_expr_type :: proc(
 				if pid.name == "slice" && sel.field.name == "contains" {
 					return Odin_Type{kind = .BOOL}, true
 				}
-				if pid.name == "slice" && sel.field.name == "binary_search" {
+				if pid.name == "slice" && (sel.field.name == "binary_search" || sel.field.name == "linear_search") {
 					elems := make([]Odin_Type, 2)
 					elems[0] = Odin_Type{kind = .I64}
 					elems[1] = Odin_Type{kind = .BOOL}
@@ -6368,7 +6602,7 @@ infer_expr_type :: proc(
 				if pid.name == "strings" && (sel.field.name == "clone" || sel.field.name == "to_upper" || sel.field.name == "to_lower" || sel.field.name == "join" || sel.field.name == "concatenate" || sel.field.name == "trim_space" || sel.field.name == "trim_right_space" || sel.field.name == "trim_left" || sel.field.name == "trim_right" || sel.field.name == "to_string") {
 					return Odin_Type{kind = .STRING}, true
 				}
-				if pid.name == "strings" && sel.field.name == "replace_all" {
+				if pid.name == "strings" && (sel.field.name == "replace_all" || sel.field.name == "fields_iterator") {
 					elems := make([]Odin_Type, 2)
 					elems[0] = Odin_Type{kind = .STRING}
 					elems[1] = Odin_Type{kind = .BOOL}
@@ -7563,10 +7797,9 @@ translate_scalar_conv :: proc(
 	inner, from_t, ierr := translate_expr(ctx, pinfo, locals, arg, iok ? inferred : to_t)
 	if ierr != "" { return "", Odin_Type{}, ierr }
 	if from_t.kind == .ENUM {
-		if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
-			inner = fmt.tprintf("((%s).raw)", inner)
-			from_t = einfo.backing_type
-		}
+		l_inner, l_t, l_err := lower_enum_cast_source(ctx, from_t, to_t, inner, pos)
+		if l_err != "" { return "", Odin_Type{}, l_err }
+		inner, from_t = l_inner, l_t
 	}
 	if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
 	casted, cerr := emit_scalar_cast(from_t, to_t, inner, pos)
@@ -7958,6 +8191,31 @@ translate_call_expr :: proc(
 			}
 			return fmt.tprintf("((%s).contains (%s))", a0, a1), Odin_Type{kind = .BOOL}, ""
 		}
+		if pid.name == "slice" && sel.field.name == "linear_search" && len(n.args) == 2 {
+			a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			if t0.kind != .SLICE || t0.nullable || t0.elem == nil {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "slice.linear_search first argument must be a non-nullable slice")
+			}
+			et := t0.elem^
+			if type_contains_f64(ctx, et) || type_contains_opaque(ctx, et) {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "slice.linear_search element type cannot contain f64 or opaque fields")
+			}
+			#partial switch et.kind {
+			case .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .STRING, .ENUM, .STRUCT, .ARRAY, .SLICE:
+			case:
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "slice.linear_search unsupported element type")
+			}
+			a1, t1, e1 := translate_expr(ctx, pinfo, locals, n.args[1], et)
+			if e1 != "" { return "", Odin_Type{}, e1 }
+			if !types_equal(t1, et) {
+				return "", Odin_Type{}, pos_err(n.args[1].pos, "slice.linear_search value type mismatch")
+			}
+			elems := make([]Odin_Type, 2)
+			elems[0] = Odin_Type{kind = .I64}
+			elems[1] = Odin_Type{kind = .BOOL}
+			return fmt.tprintf("(← odinSliceLinearSearch (%s) (%s))", a0, a1), Odin_Type{kind = .TUPLE, elems = elems}, ""
+		}
 		if pid.name == "slice" && sel.field.name == "binary_search" && len(n.args) == 2 {
 			str_elem := new(Odin_Type); str_elem^ = Odin_Type{kind = .STRING}
 			str_slice_t := Odin_Type{kind = .SLICE, elem = str_elem}
@@ -8074,6 +8332,15 @@ translate_call_expr :: proc(
 			elems[0] = Odin_Type{kind = .I64}
 			elems[1] = Odin_Type{kind = .BOOL}
 			return fmt.tprintf("(← odinStrconvParseInt (%s) (%s))", a0, a1), Odin_Type{kind = .TUPLE, elems = elems}, ""
+		}
+		if pid.name == "strconv" && sel.field.name == "parse_u64" && len(n.args) == 1 {
+			a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .STRING})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			if t0.kind != .STRING { return "", Odin_Type{}, pos_err(n.args[0].pos, "strconv.parse_u64 first argument must have type string") }
+			elems := make([]Odin_Type, 2)
+			elems[0] = Odin_Type{kind = .U64}
+			elems[1] = Odin_Type{kind = .BOOL}
+			return fmt.tprintf("(← odinStrconvParseU64MaybePrefixed (%s))", a0), Odin_Type{kind = .TUPLE, elems = elems}, ""
 		}
 		if pid.name == "strconv" && sel.field.name == "parse_u64" && len(n.args) == 2 {
 			a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .STRING})
@@ -8381,6 +8648,7 @@ translate_fmt_tprintf :: proc(
 	ref_count := make([]int, num_args)
 	cached_arg := make([]string, num_args)
 	has_cached := make([]bool, num_args)
+	cached_is_hex16 := make([]bool, num_args)
 	next_arg := 0
 	is_in_order_once := true
 	is_pure_tprintf_arg :: proc(expr: ^ast.Expr) -> bool {
@@ -8429,8 +8697,15 @@ translate_fmt_tprintf :: proc(
 				digits += 1
 				j += 1
 			}
+			is_hex16 := false
+			if digits > 0 && j + 5 < len(fmt_bytes) &&
+			   fmt_bytes[j] == ':' && fmt_bytes[j + 1] == '0' && fmt_bytes[j + 2] == '1' &&
+			   fmt_bytes[j + 3] == '6' && fmt_bytes[j + 4] == 'x' && fmt_bytes[j + 5] == '}' {
+				is_hex16 = true
+				j += 5
+			}
 			if digits == 0 || j >= len(fmt_bytes) || fmt_bytes[j] != '}' {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf only supports plain positional {0}..{k} placeholders")
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf only supports plain positional {{0}}..{{k}} or {{k:016x}} placeholders")
 			}
 			if idx >= num_args {
 				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholder index out of range")
@@ -8440,13 +8715,35 @@ translate_fmt_tprintf :: proc(
 			}
 			flush_lit(&parts, &lit_buf)
 			if !has_cached[idx] {
-				arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, n.args[1 + idx], Odin_Type{kind = .STRING})
-				if arg_err != "" { return "", Odin_Type{}, arg_err }
-				if arg_t.kind != .STRING {
-					return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf only supports string arguments (fail-closed)")
+				if is_hex16 {
+					arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, n.args[1 + idx], Odin_Type{kind = .U64})
+					if arg_err != "" { return "", Odin_Type{}, arg_err }
+					if arg_t.kind != .U64 {
+						return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf {{:016x}} requires a u64 argument (fail-closed)")
+					}
+					cached_arg[idx] = fmt.tprintf("(odinU64ToHexLower16 (%s))", arg_s)
+					cached_is_hex16[idx] = true
+				} else {
+					arg_expected := Odin_Type{kind = .STRING}
+					if inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[1 + idx]); iok {
+						arg_expected = inferred
+					} else if bl, is_bl := ast.unparen_expr(n.args[1 + idx]).derived.(^ast.Basic_Lit); is_bl && bl.tok.kind == .Integer {
+						arg_expected = Odin_Type{kind = .I64}
+					}
+					arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, n.args[1 + idx], arg_expected)
+					if arg_err != "" { return "", Odin_Type{}, arg_err }
+					if arg_t.kind == .STRING {
+						cached_arg[idx] = arg_s
+					} else if arg_t.kind == .I64 {
+						cached_arg[idx] = fmt.tprintf("(odinFormatI64 (%s))", arg_s)
+					} else {
+						return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf only supports string or i64 arguments (fail-closed)")
+					}
+					cached_is_hex16[idx] = false
 				}
-				cached_arg[idx] = arg_s
 				has_cached[idx] = true
+			} else if cached_is_hex16[idx] != is_hex16 {
+				return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf inconsistent placeholder format for same argument (fail-closed)")
 			}
 			append(&parts, cached_arg[idx])
 			ref_count[idx] += 1
@@ -10389,6 +10686,144 @@ is_builder_destroy_stmt :: proc(locals: ^map[string]Local_Info, stmt: ^ast.Stmt)
 	if !is_bid { return false }
 	li, lok := locals[bid.name]
 	return lok && li.is_mut && li.type.kind == .STRING_BUILDER
+}
+
+@(private)
+is_proc_param :: proc(pinfo: ^Proc_Info, name: string) -> bool {
+	for prm in pinfo.params {
+		if prm.name == name { return true }
+	}
+	return false
+}
+
+@(private)
+is_pure_dyn_delete_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	stmt: ^ast.Stmt,
+) -> (base_var: string, field_name: string, ok: bool) {
+	if ctx.sep_heap || stmt == nil { return "", "", false }
+	es, is_es := stmt.derived.(^ast.Expr_Stmt)
+	if !is_es { return "", "", false }
+	call, is_call := ast.unparen_expr(es.expr).derived.(^ast.Call_Expr)
+	if !is_call || len(call.args) != 1 { return "", "", false }
+	cid, is_cid := ast.unparen_expr(call.expr).derived.(^ast.Ident)
+	if !is_cid || cid.name != "delete" { return "", "", false }
+	arg := ast.unparen_expr(call.args[0])
+	if vid, is_vid := arg.derived.(^ast.Ident); is_vid {
+		li, lok := locals[vid.name]
+		if lok && !is_proc_param(pinfo, vid.name) && li.type.kind == .SLICE && li.type.is_dyn {
+			return vid.name, "", true
+		}
+		return "", "", false
+	}
+	if sel, is_sel := arg.derived.(^ast.Selector_Expr); is_sel {
+		sid, is_sid := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+		if !is_sid { return "", "", false }
+		li, lok := locals[sid.name]
+		if !lok || is_proc_param(pinfo, sid.name) || li.type.kind != .STRUCT { return "", "", false }
+		sinfo, sok := find_struct_info(ctx, li.type)
+		if !sok { return "", "", false }
+		for f in sinfo.fields {
+			if f.name == sel.field.name && f.type.kind == .SLICE && f.type.readonly_dyn {
+				return sid.name, sel.field.name, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+@(private)
+expr_refs_dyn_target :: proc(expr: ^ast.Expr, base_var, field_name: string) -> bool {
+	if expr == nil { return false }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Ident:
+		return n.name == base_var
+	case ^ast.Selector_Expr:
+		if field_name != "" {
+			if sid, is_sid := ast.unparen_expr(n.expr).derived.(^ast.Ident); is_sid && sid.name == base_var {
+				return n.field.name == field_name
+			}
+		}
+		return expr_refs_dyn_target(n.expr, base_var, field_name)
+	case ^ast.Unary_Expr:
+		return expr_refs_dyn_target(n.expr, base_var, field_name)
+	case ^ast.Binary_Expr:
+		return expr_refs_dyn_target(n.left, base_var, field_name) || expr_refs_dyn_target(n.right, base_var, field_name)
+	case ^ast.Ternary_If_Expr:
+		return expr_refs_dyn_target(n.cond, base_var, field_name) || expr_refs_dyn_target(n.x, base_var, field_name) || expr_refs_dyn_target(n.y, base_var, field_name)
+	case ^ast.Call_Expr:
+		if expr_refs_dyn_target(n.expr, base_var, field_name) { return true }
+		for a in n.args { if expr_refs_dyn_target(a, base_var, field_name) { return true } }
+		return false
+	case ^ast.Index_Expr:
+		return expr_refs_dyn_target(n.expr, base_var, field_name) || expr_refs_dyn_target(n.index, base_var, field_name)
+	case ^ast.Slice_Expr:
+		return expr_refs_dyn_target(n.expr, base_var, field_name) || expr_refs_dyn_target(n.low, base_var, field_name) || expr_refs_dyn_target(n.high, base_var, field_name)
+	case ^ast.Deref_Expr:
+		return expr_refs_dyn_target(n.expr, base_var, field_name)
+	case ^ast.Type_Cast:
+		return expr_refs_dyn_target(n.expr, base_var, field_name)
+	case ^ast.Comp_Lit:
+		for el in n.elems { if expr_refs_dyn_target(el, base_var, field_name) { return true } }
+		return false
+	case ^ast.Field_Value:
+		return expr_refs_dyn_target(n.value, base_var, field_name)
+	case ^ast.Basic_Lit, ^ast.Implicit_Selector_Expr:
+		return false
+	}
+	return true // fail-closed on any unrecognized expression node
+}
+
+@(private)
+stmt_refs_dyn_target :: proc(stmt: ^ast.Stmt, base_var, field_name: string) -> bool {
+	if stmt == nil { return false }
+	#partial switch s in stmt.derived {
+	case ^ast.Empty_Stmt, ^ast.Branch_Stmt:
+		return false
+	case ^ast.Block_Stmt:
+		return stmts_ref_dyn_target(s.stmts, base_var, field_name)
+	case ^ast.Return_Stmt:
+		for r in s.results { if expr_refs_dyn_target(r, base_var, field_name) { return true } }
+		return false
+	case ^ast.Expr_Stmt:
+		return expr_refs_dyn_target(s.expr, base_var, field_name)
+	case ^ast.Value_Decl:
+		for v in s.values { if expr_refs_dyn_target(v, base_var, field_name) { return true } }
+		return false
+	case ^ast.Assign_Stmt:
+		for l in s.lhs { if expr_refs_dyn_target(l, base_var, field_name) { return true } }
+		for r in s.rhs { if expr_refs_dyn_target(r, base_var, field_name) { return true } }
+		return false
+	case ^ast.If_Stmt:
+		return stmt_refs_dyn_target(s.init, base_var, field_name) || expr_refs_dyn_target(s.cond, base_var, field_name) ||
+			stmt_refs_dyn_target(s.body, base_var, field_name) || stmt_refs_dyn_target(s.else_stmt, base_var, field_name)
+	case ^ast.Switch_Stmt:
+		return stmt_refs_dyn_target(s.init, base_var, field_name) || expr_refs_dyn_target(s.cond, base_var, field_name) ||
+			stmt_refs_dyn_target(s.body, base_var, field_name)
+	case ^ast.Case_Clause:
+		for e in s.list { if expr_refs_dyn_target(e, base_var, field_name) { return true } }
+		return stmts_ref_dyn_target(s.body, base_var, field_name)
+	case ^ast.For_Stmt:
+		return stmt_refs_dyn_target(s.init, base_var, field_name) || expr_refs_dyn_target(s.cond, base_var, field_name) ||
+			stmt_refs_dyn_target(s.post, base_var, field_name) || stmt_refs_dyn_target(s.body, base_var, field_name)
+	case ^ast.Range_Stmt:
+		return stmt_refs_dyn_target(s.init, base_var, field_name) || expr_refs_dyn_target(s.expr, base_var, field_name) ||
+			stmt_refs_dyn_target(s.body, base_var, field_name)
+	case ^ast.Defer_Stmt:
+		return stmt_refs_dyn_target(s.stmt, base_var, field_name)
+	}
+	return true // fail-closed on any unrecognized statement node
+}
+
+@(private)
+stmts_ref_dyn_target :: proc(stmts: []^ast.Stmt, base_var, field_name: string) -> bool {
+	for s in stmts {
+		if stmt_refs_dyn_target(s, base_var, field_name) { return true }
+	}
+	return false
 }
 
 @(private)

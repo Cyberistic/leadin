@@ -8,19 +8,19 @@ namespace TinyQueryVerified.Stage23CatalogSpec
 
 /-! ## SQL literal escaping reference specification -/
 
-/-- Pure byte-level ANSI SQL single-quote escaper: doubles every `'` (`39 : U8`). -/
+/-- Pure byte-level dual ANSI + MySQL SQL string escaper: strips NUL (`0x00`),
+doubles every `\` (`92 : U8`), and doubles every `'` (`39 : U8`). -/
 def escSqlBytes : List U8 → List U8
   | [] => []
-  | b :: bs => if b == (39 : U8) then (39 : U8) :: (39 : U8) :: escSqlBytes bs else b :: escSqlBytes bs
+  | b :: bs =>
+    if b == (0 : U8) then escSqlBytes bs
+    else if b == (92 : U8) then (92 : U8) :: (92 : U8) :: escSqlBytes bs
+    else if b == (39 : U8) then (39 : U8) :: (39 : U8) :: escSqlBytes bs
+    else b :: escSqlBytes bs
 
 /-- Reference specification of `catalog.odin:esc_sql_str`. -/
 def escSqlStrSpec (s : OdinString) : OdinString :=
   (escSqlBytes s.toList).toArray
-
-/-- Count of ASCII single-quote bytes (`39 : U8`) in a byte list. -/
-def countQuotes : List U8 → Nat
-  | [] => 0
-  | b :: bs => (if b == (39 : U8) then 1 else 0) + countQuotes bs
 
 /-- ANSI SQL single-quote safety: every `'` in a string body occurs in a doubled `''` pair. -/
 def noUnescapedSingleQuote : List U8 → Prop
@@ -30,12 +30,25 @@ def noUnescapedSingleQuote : List U8 → Prop
     if b1 == (39 : U8) then b2 = (39 : U8) ∧ noUnescapedSingleQuote rest
     else noUnescapedSingleQuote (b2 :: rest)
 
-/-- Exact ANSI SQL single-quote unescaper (left inverse of `escSqlBytes`). -/
+/-- MySQL backslash-escape safety: every `\` in a string body occurs in a doubled `\\` pair,
+so no backslash can ever escape a following quote delimiter. -/
+def noUnescapedBackslash : List U8 → Prop
+  | [] => True
+  | [b] => b ≠ (92 : U8)
+  | b1 :: b2 :: rest =>
+    if b1 == (92 : U8) then b2 = (92 : U8) ∧ noUnescapedBackslash rest
+    else noUnescapedBackslash (b2 :: rest)
+
+/-- Exact dual SQL unescaper (left inverse of `escSqlBytes` on NUL-free byte lists). -/
 def unescapeSqlBytes : List U8 → Option (List U8)
   | [] => some []
-  | [b] => if b == (39 : U8) then none else some [b]
+  | [b] => if b == (0 : U8) || b == (39 : U8) || b == (92 : U8) then none else some [b]
   | b1 :: b2 :: rest =>
-    if b1 == (39 : U8) then
+    if b1 == (0 : U8) then none
+    else if b1 == (92 : U8) then
+      if b2 == (92 : U8) then (unescapeSqlBytes rest).map ((92 : U8) :: ·)
+      else none
+    else if b1 == (39 : U8) then
       if b2 == (39 : U8) then (unescapeSqlBytes rest).map ((39 : U8) :: ·)
       else none
     else
@@ -170,26 +183,33 @@ def schemaNormalizeSpec (t : OdinString) : schema_Type :=
     | none => u
   classifyTypeName name
 
+/-- Pure ASCII case-insensitive equality matching `odinStringEqualFold` on ASCII inputs. -/
+def asciiEqualFold (u v : OdinString) : Bool :=
+  u.size == v.size && odinAsciiEqualFoldAux u v 0 u.size
+
 /-- Reference specification of `catalog.odin:information_schema_column`. -/
 def informationSchemaColumnSpec (name data_type null_flag : OdinString) : schema_Column :=
-  { name := name, typ := schemaNormalizeSpec data_type, nullable := (null_flag == sYES) }
+  { name := name, typ := schemaNormalizeSpec data_type,
+    nullable := asciiEqualFold (odinStringTrimSpace null_flag) sYES }
 
 /-- Reference specification of `catalog.odin:constraint_kind`. -/
 def constraintKindSpec (constraint_type : OdinString) : schema_Key_Kind × OdinBool :=
-  if constraint_type == sPRIMARY_KEY then (.PRIMARY, true)
-  else if constraint_type == sUNIQUE then (.UNIQUE, true)
+  let t := odinStringTrimSpace constraint_type
+  if asciiEqualFold t sPRIMARY_KEY then (.PRIMARY, true)
+  else if asciiEqualFold t sUNIQUE then (.UNIQUE, true)
+  else if asciiEqualFold t sFOREIGN_KEY then (.FOREIGN, true)
   else (.PRIMARY, false)
 
-/-! ## Concrete golden & bug witnesses -/
+/-! ## Concrete golden & fix-correctness witnesses -/
 
 def wColId : OdinString := #[105, 100]
 def wUsers : OdinString := #[117, 115, 101, 114, 115]
 def wUserQuote : OdinString := #[111, 39, 114, 101, 105, 108, 108, 121]
 def wUserQuoteEsc : OdinString := #[111, 39, 39, 114, 101, 105, 108, 108, 121]
 def wMysqlBackslashPayload : OdinString := #[92, 39, 32, 79, 82, 32, 49, 61, 49, 32, 45, 45, 32]
-def wMysqlBackslashEscaped : OdinString := #[92, 39, 39, 32, 79, 82, 32, 49, 61, 49, 32, 45, 45, 32]
+def wMysqlBackslashFixed : OdinString := #[92, 92, 39, 39, 32, 79, 82, 32, 49, 61, 49, 32, 45, 45, 32]
 def wNulTable : OdinString := #[117, 115, 101, 114, 115, 0, 39]
-def wNulTableEsc : OdinString := #[117, 115, 101, 114, 115, 0, 39, 39]
+def wNulTableFixed : OdinString := #[117, 115, 101, 114, 115, 39, 39]
 def wYesLower : OdinString := #[121, 101, 115]
 def wYesMixed : OdinString := #[89, 101, 115]
 def wYesSpaced : OdinString := #[32, 89, 69, 83, 32]

@@ -78,6 +78,7 @@ Odin_Type :: struct {
 	elems:        []Odin_Type,
 	nullable:     bool,
 	readonly_dyn: bool,
+	is_dyn:       bool,
 }
 
 Enum_Info :: struct {

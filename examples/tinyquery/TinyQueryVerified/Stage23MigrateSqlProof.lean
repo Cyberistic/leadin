@@ -254,7 +254,7 @@ private theorem op_switch_eq (op : Migration_Op) :
           __sw_5 == Migration_Op_Kind.ADD_KEY || __sw_5 == Migration_Op_Kind.DROP_KEY) then do
         return LoopStep.ret true
       else if (__sw_5 == Migration_Op_Kind.ADD_COLUMN) then do
-        if ((!op.col.nullable) && (op.col.default == (#[] : OdinString))) then do
+        if (op.col.auto_increment || ((!op.col.nullable) && (odinStringTrimSpace op.col.default == (#[] : OdinString)))) then do
           return LoopStep.ret true
       else pure ()
       return LoopStep.cont () : Result (LoopStep Unit OdinBool)) =
@@ -263,11 +263,14 @@ private theorem op_switch_eq (op : Migration_Op) :
   cases kind <;> simp only [opForcesSqliteRebuild, result_pure]
   all_goals
     try rfl
-  · by_cases h1 : col.nullable = false
-    · by_cases h2 : col.default = #[]
-      · simp [h1, h2]
-      · simp [h1, h2]
-    · simp [h1]
+  · by_cases ha : col.auto_increment = true
+    · simp [ha]
+    · have haf : col.auto_increment = false := Bool.eq_false_iff.mpr ha
+      by_cases h1 : col.nullable = false
+      · by_cases h2 : odinStringTrimSpace col.default = #[]
+        · simp [haf, h1, h2]
+        · simp [haf, h1, h2]
+      · simp [haf, h1]
 
 private theorem sqlite_loop_aux_exact (ops : OdinSlice Migration_Op) (table : OdinString)
     (htable : isAsciiStr table)
@@ -283,7 +286,7 @@ private theorem sqlite_loop_aux_exact (ops : OdinSlice Migration_Op) (table : Od
               __sw_5 == Migration_Op_Kind.ADD_KEY || __sw_5 == Migration_Op_Kind.DROP_KEY) then do
             return LoopStep.ret true
           else if (__sw_5 == Migration_Op_Kind.ADD_COLUMN) then do
-            if ((!op.col.nullable) && (op.col.default == (#[] : OdinString))) then do
+            if (op.col.auto_increment || ((!op.col.nullable) && (odinStringTrimSpace op.col.default == (#[] : OdinString)))) then do
               return LoopStep.ret true
           else pure ()
           return LoopStep.cont ()) with
@@ -540,8 +543,8 @@ theorem sqlite_needs_rebuild_exact (ops : OdinSlice Migration_Op) (table : OdinS
     exact Array.getElem_mem_toList hj
 
 /-- Exact classification of all 12 `Migration_Op_Kind` variants on a matching table:
-    6 unconditionally force rebuild, `ADD_COLUMN` forces rebuild iff `NOT NULL` without default,
-    and 5 never force rebuild. -/
+    6 unconditionally force rebuild, `ADD_COLUMN` forces rebuild iff `auto_increment` or `NOT NULL`
+    without non-whitespace default, and 5 never force rebuild. -/
 theorem sqlite_needs_rebuild_variant_classification (op : Migration_Op) (table : OdinString)
     (htable : isAsciiStr table) (hop : isAsciiStr op.table)
     (hmatch : asciiEqualFold op.table table = true) :
@@ -549,7 +552,8 @@ theorem sqlite_needs_rebuild_variant_classification (op : Migration_Op) (table :
      op.kind = .SET_DEFAULT ∨ op.kind = .ADD_KEY ∨ op.kind = .DROP_KEY →
       sqlite_needs_rebuild #[op] table = Result.ok true) ∧
     (op.kind = .ADD_COLUMN →
-      sqlite_needs_rebuild #[op] table = Result.ok (!op.col.nullable && (op.col.default == #[]))) ∧
+      sqlite_needs_rebuild #[op] table =
+        Result.ok (op.col.auto_increment || (!op.col.nullable && (odinStringTrimSpace op.col.default == #[])))) ∧
     (op.kind = .CREATE_TABLE ∨ op.kind = .DROP_TABLE ∨ op.kind = .DROP_COLUMN ∨
      op.kind = .ADD_INDEX ∨ op.kind = .DROP_INDEX →
       sqlite_needs_rebuild #[op] table = Result.ok false) := by
@@ -676,16 +680,15 @@ theorem sqlite_needs_rebuild_append_and_monotone :
       rfl
     · rw [hconcat extra ops table hszRev htable hextra hops, hval, Bool.or_true]
 
-/-- Machine-checked counterexamples for real bugs/edge cases in `migrate_sql.odin:sqlite_needs_rebuild`:
-    1. `ADD_COLUMN` with `nullable = false` and whitespace-only `default = "   "` returns `false`
-       (emits invalid SQLite `ADD COLUMN ... NOT NULL DEFAULT    ` instead of rebuilding).
-    2. `ADD_COLUMN` with `auto_increment = true` returns `false` (SQLite forbids `ADD COLUMN ... AUTOINCREMENT`).
-    3. `DROP_COLUMN` unconditionally returns `false` (misses PK/UNIQUE/indexed column drops).
-    4. Case-insensitive trigger (`op.table = "Users"` matches `"users"`, mismatched with case-sensitive
-       `plan.source[op.table]` lookup at `migrate_sql.odin:87-88`) and order-blindness across `DROP_TABLE`/`CREATE_TABLE`. -/
-theorem sqlite_needs_rebuild_bugs :
-    sqlite_needs_rebuild #[opAddNotNullBlankDefault] strUsers = Result.ok false ∧
-    sqlite_needs_rebuild #[opAddAutoIncCol] strUsers = Result.ok false ∧
+/-- Machine-checked fix-correctness theorems for Stage 23 bugs patched in `migrate_sql.odin`:
+    1. **FIXED**: `ADD_COLUMN` with `nullable = false` and whitespace-only `default = "   "` now
+       returns `true` (forces SQLite shadow-table rebuild instead of invalid `DEFAULT    `).
+    2. **FIXED**: `ADD_COLUMN` with `auto_increment = true` now returns `true` (forces SQLite
+       shadow-table rebuild instead of invalid `ADD COLUMN ... AUTOINCREMENT`).
+    3. Case-insensitive table matching (`"Users"` matches `"users"`) and remaining structural notes. -/
+theorem sqlite_needs_rebuild_fixes :
+    sqlite_needs_rebuild #[opAddNotNullBlankDefault] strUsers = Result.ok true ∧
+    sqlite_needs_rebuild #[opAddAutoIncCol] strUsers = Result.ok true ∧
     sqlite_needs_rebuild #[opDropPkCol] strUsers = Result.ok false ∧
     (strUsersCap ≠ strUsers ∧
       sqlite_needs_rebuild #[opAlterCapTable] strUsers = Result.ok true) ∧
@@ -727,6 +730,6 @@ theorem sqlite_needs_rebuild_bugs :
       (sqlite_needs_rebuild_exact _ _ (hsz1 _) hUsers h3).1,
       (sqlite_needs_rebuild_exact _ _ (hsz1 _) hUsers h4).1,
       (sqlite_needs_rebuild_exact _ _ hsz3 hUsers h5).1]
-  refine ⟨by decide, by decide, by decide, ⟨by decide, by decide⟩, by decide⟩
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, ⟨by decide, by decide +kernel⟩, by decide +kernel⟩
 
 end TinyQueryVerified.Stage23MigrateSqlProof

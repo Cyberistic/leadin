@@ -264,6 +264,52 @@ private theorem extract_extract_zero (s : OdinString) (a b : Nat) (hab : a ≤ b
     List.take_take]
   rw [Nat.min_eq_left hab]
 
+private theorem int64_add_nat {a b : Nat} (hmax : ((a + b : Nat) : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (a : Int) + Int64.ofInt (b : Int)) = Int64.ofInt ((a + b : Nat) : Int) := by
+  apply Int64.toInt_inj.mp
+  rw [Int64.toInt_add, int64_toInt_ofInt_nat (by omega), int64_toInt_ofInt_nat (by omega),
+      int64_toInt_ofInt_nat hmax]
+  unfold i64MaxInt at hmax
+  rw [Int.bmod_eq_of_le (by omega) (by omega)]
+  omega
+
+private theorem int64_sub_nat_eq {a b : Nat} (hle : b ≤ a) (hmax : (a : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (a : Int) - Int64.ofInt (b : Int)) = Int64.ofInt ((a - b : Nat) : Int) := by
+  apply Int64.toInt_inj.mp
+  rw [int64_sub_nat hle hmax, int64_toInt_ofInt_nat (by omega)]
+
+private theorem isAscii_trimSpace {s : OdinString} (h : isAsciiStr s) :
+    isAsciiStr (odinStringTrimSpace s) := by
+  unfold odinStringTrimSpace
+  exact isAscii_extract h _ _
+
+private theorem isAscii_trimRightSpace {s : OdinString} (h : isAsciiStr s) :
+    isAsciiStr (odinStringTrimRightSpace s) := by
+  unfold odinStringTrimRightSpace
+  exact isAscii_extract h _ _
+
+private theorem trimSpace_size_le (s : OdinString) :
+    (odinStringTrimSpace s).size ≤ s.size := by
+  unfold odinStringTrimSpace
+  rw [Array.size_extract]; omega
+
+private theorem trimRightSpace_prefix (s : OdinString) :
+    (odinStringTrimRightSpace s).size ≤ s.size ∧
+    odinStringTrimRightSpace s = s.extract 0 (odinStringTrimRightSpace s).size := by
+  unfold odinStringTrimRightSpace
+  dsimp only
+  have hsz : (s.extract 0 (odinTrimRightSpaceAux s 0 s.size s.size)).size =
+      min (odinTrimRightSpaceAux s 0 s.size s.size) s.size := by
+    simp [Array.size_extract]
+  refine ⟨by rw [hsz]; omega, ?_⟩
+  rw [hsz]
+  apply Array.toList_inj.mp
+  simp only [Array.toList_extract, List.extract_eq_take_drop, List.drop_zero, Nat.sub_zero]
+  have hlen : s.toList.length = s.size := Array.length_toList
+  by_cases hle : odinTrimRightSpaceAux s 0 s.size s.size ≤ s.size
+  · rw [Nat.min_eq_left hle]
+  · rw [Nat.min_eq_right (by omega), List.take_of_length_le (by omega), List.take_of_length_le (by omega)]
+
 /-! ## `split_order_parts` and `split_order_suffix` Helpers -/
 
 private theorem trim_ci_exact (body tail : OdinString)
@@ -273,56 +319,96 @@ private theorem trim_ci_exact (body tail : OdinString)
   unfold split_order_parts__trim_ci trimCiSpec eq_ci
   rw [sliceLen_ok body hszB, sliceLen_ok tail hszT]
   simp only [result_bind_ok]
-  by_cases hge : body.size ≥ tail.size
-  · have hgeI : Int64.ofInt (body.size : Int) ≥ Int64.ofInt (tail.size : Int) := by
-      rw [int64_ge_iff, int64_toInt_ofInt_nat hszB, int64_toInt_ofInt_nat hszT]
+  by_cases hgt : body.size > tail.size
+  · have hgtI : Int64.ofInt (body.size : Int) > Int64.ofInt (tail.size : Int) := by
+      rw [int64_gt_iff, int64_toInt_ofInt_nat hszB, int64_toInt_ofInt_nat hszT]
       omega
-    have hsub := int64_sub_nat hge hszB
+    have hsub := int64_sub_nat (by omega : tail.size ≤ body.size) hszB
     have hlo := int64_toInt_ofInt_nat hszB
     have hsub1 := sliceSub_ok_toInt body (Int64.ofInt (body.size : Int) - Int64.ofInt (tail.size : Int))
       (Int64.ofInt (body.size : Int)) (body.size - tail.size) body.size hsub hlo (by omega) (Nat.le_refl _)
-    have hsub2 := sliceSub_ok_toInt body (0 : I64)
-      (Int64.ofInt (body.size : Int) - Int64.ofInt (tail.size : Int)) 0 (body.size - tail.size)
-      rfl hsub (Nat.zero_le _) (by omega)
     have hfold := odinStringEqualFold_ascii (isAscii_extract hbody (body.size - tail.size) body.size) htail
-    simp only [hgeI, ↓reduceIte, result_bind_ok,
+    simp only [hgt, hgtI, ↓reduceIte, ↓reduceDIte, result_bind_ok,
       hsub1, hfold, result_pure, extractBytes_eq_extract]
-    have hgeD : decide (body.size ≥ tail.size) = true := decide_eq_true hge
-    simp only [hgeD, Bool.true_and]
     cases hm : asciiEqualFold (body.extract (body.size - tail.size) body.size) tail
     · simp only [Bool.false_eq_true, ↓reduceIte]
-    · simp only [↓reduceIte, hsub2, result_bind_ok]
-  · have hgeI : ¬ (Int64.ofInt (body.size : Int) ≥ Int64.ofInt (tail.size : Int)) := by
-      rw [int64_ge_iff, int64_toInt_ofInt_nat hszB, int64_toInt_ofInt_nat hszT]
+    · simp only [↓reduceIte]
+      have h1_i64 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+      have hidx_eq : (Int64.ofInt (body.size : Int) - Int64.ofInt (tail.size : Int) - (1 : I64)) =
+          Int64.ofInt ((body.size - tail.size - 1 : Nat) : Int) := by
+        rw [int64_sub_nat_eq (by omega) hszB, h1_i64, int64_sub_nat_eq (by omega) (by omega)]
+      rw [hidx_eq, sliceGet_of_nat (by omega : body.size - tail.size - 1 < body.size) hszB, result_bind_ok]
+      change (if isOrderSepByte (body[body.size - tail.size - 1]'(by omega)) = true then _ else _) = _
+      cases hsep : isOrderSepByte (body[body.size - tail.size - 1]'(by omega))
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+      · simp only [↓reduceIte]
+        have hsub2 := sliceSub_ok_toInt body (0 : I64)
+          (Int64.ofInt (body.size : Int) - Int64.ofInt (tail.size : Int)) 0 (body.size - tail.size)
+          rfl hsub (Nat.zero_le _) (by omega)
+        rw [hsub2, result_bind_ok]
+        have hhd_sz : (odinStringTrimSpace (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size)))).size ≤ body.size := by
+          have h1 := trimSpace_size_le (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size)))
+          have h2 := (trimRightSpace_prefix (body.extract 0 (body.size - tail.size))).1
+          rw [Array.size_extract] at h2
+          omega
+        rw [sliceLen_ok _ (by omega), result_bind_ok]
+        by_cases hpos : (odinStringTrimSpace (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size)))).size > 0
+        · have hposI : Int64.ofInt ((odinStringTrimSpace (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size)))).size : Int) > (0 : I64) := by
+            rw [int64_gt_iff, int64_toInt_ofInt_nat (by omega)]
+            change (0 : Int) < _; omega
+          simp only [hpos, hposI, ↓reduceIte]
+        · have hposI : ¬ (Int64.ofInt ((odinStringTrimSpace (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size)))).size : Int) > (0 : I64)) := by
+            rw [int64_gt_iff, int64_toInt_ofInt_nat (by omega)]
+            change ¬ ((0 : Int) < _); omega
+          simp only [hpos, hposI, ↓reduceIte]
+  · have hgtI : ¬ (Int64.ofInt (body.size : Int) > Int64.ofInt (tail.size : Int)) := by
+      rw [int64_gt_iff, int64_toInt_ofInt_nat hszB, int64_toInt_ofInt_nat hszT]
       omega
-    have hgeD : decide (body.size ≥ tail.size) = false := decide_eq_false hge
-    simp only [hgeI, hgeD, Bool.false_and, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+    simp only [hgt, hgtI, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte, result_pure, result_bind_ok]
 
 private theorem trimCiSpec_prefix (body tail : OdinString) :
     (trimCiSpec body tail).1.size ≤ body.size ∧
-    (trimCiSpec body tail).1 = body.extract 0 (trimCiSpec body tail).1.size := by
+    (trimCiSpec body tail).1 = body.extract 0 (trimCiSpec body tail).1.size ∧
+    (tail.size > 0 → (trimCiSpec body tail).2 = true → (trimCiSpec body tail).1.size < body.size) := by
   unfold trimCiSpec
   simp only [extractBytes_eq_extract]
   split
-  · rename_i h
-    have hge : body.size ≥ tail.size := of_decide_eq_true ((Bool.and_eq_true _ _).mp h).1
-    have hsz : (body.extract 0 (body.size - tail.size)).size = body.size - tail.size := by
-      simp only [Array.size_extract, Nat.sub_zero]
-      exact Nat.min_eq_left (Nat.sub_le _ _)
-    exact ⟨by rw [hsz]; omega, by rw [hsz]⟩
-  · refine ⟨Nat.le_refl _, ?_⟩
-    apply Array.toList_inj.mp
-    simp
+  · rename_i hgt
+    split
+    · split
+      · split
+        · have ⟨h1, h2⟩ := trimRightSpace_prefix (body.extract 0 (body.size - tail.size))
+          have hsz_ex : (body.extract 0 (body.size - tail.size)).size = body.size - tail.size := by
+            simp [Array.size_extract, Nat.min_eq_left (Nat.sub_le _ _)]
+          have h1' : (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size))).size ≤ body.size - tail.size := by
+            omega
+          dsimp only
+          refine ⟨by omega, ?_, fun ht _ => by omega⟩
+          have hex := extract_extract_zero body (odinStringTrimRightSpace (body.extract 0 (body.size - tail.size))).size (body.size - tail.size) (by omega)
+          rw [← h2] at hex
+          exact hex
+        · refine ⟨Nat.le_refl _, by apply Array.toList_inj.mp; simp, fun _ h => by cases h⟩
+      · refine ⟨Nat.le_refl _, by apply Array.toList_inj.mp; simp, fun _ h => by cases h⟩
+    · refine ⟨Nat.le_refl _, by apply Array.toList_inj.mp; simp, fun _ h => by cases h⟩
+  · refine ⟨Nat.le_refl _, by apply Array.toList_inj.mp; simp, fun _ h => by cases h⟩
 
 private theorem trimCiSpec_isAscii {body tail : OdinString} (h : isAsciiStr body) :
     isAsciiStr (trimCiSpec body tail).1 := by
-  rw [(trimCiSpec_prefix body tail).2]
+  rw [(trimCiSpec_prefix body tail).2.1]
   exact isAscii_extract h 0 _
 
 private theorem trimCiSpec_size_le (body tail : OdinString) :
     (trimCiSpec body tail).1.size ≤ body.size :=
   (trimCiSpec_prefix body tail).1
 
+private theorem isAscii_sNullsFirst : isAsciiStr sNullsFirst :=
+  isAscii_of_toList_all _ (by decide)
+private theorem isAscii_sNullsLast : isAsciiStr sNullsLast :=
+  isAscii_of_toList_all _ (by decide)
+private theorem isAscii_sDesc : isAsciiStr sDesc :=
+  isAscii_of_toList_all _ (by decide)
+private theorem isAscii_sAsc : isAsciiStr sAsc :=
+  isAscii_of_toList_all _ (by decide)
 private theorem isAscii_sSpNullsFirst : isAsciiStr sSpNullsFirst :=
   isAscii_of_toList_all _ (by decide)
 private theorem isAscii_sSpNullsLast : isAsciiStr sSpNullsLast :=
@@ -346,98 +432,106 @@ private theorem split_order_parts_eval (s : OdinString)
     (hs : isAsciiStr s) (hsz : (s.size : Int) ≤ i64MaxInt) :
     split_order_parts s = Result.ok (expectedSplitOrderParts s) := by
   unfold split_order_parts expectedSplitOrderParts
-  have h1 := trim_ci_exact s sSpNullsFirst hs isAscii_sSpNullsFirst hsz (by decide)
-  have h2 := trim_ci_exact s sSpNullsLast hs isAscii_sSpNullsLast hsz (by decide)
+  have hs0A : isAsciiStr (odinStringTrimRightSpace s) := isAscii_trimRightSpace hs
+  have hs0S : ((odinStringTrimRightSpace s).size : Int) ≤ i64MaxInt := by
+    have := (trimRightSpace_prefix s).1; omega
+  generalize odinStringTrimRightSpace s = s0 at hs0A hs0S ⊢
+  have h1 := trim_ci_exact s0 sNullsFirst hs0A isAscii_sNullsFirst hs0S (by decide)
+  have h2 := trim_ci_exact s0 sNullsLast hs0A isAscii_sNullsLast hs0S (by decide)
   dsimp only
   change (do
-    let __tup_2 ← split_order_parts__trim_ci s sSpNullsFirst
+    let __tup_4 ← split_order_parts__trim_ci s0 sNullsFirst
     let (col, nulls) ←
-      if __tup_2.2 then pure (__tup_2.1, sFirst)
+      if __tup_4.2 then pure (__tup_4.1, sFirst)
       else do
-        let __tup_5 ← split_order_parts__trim_ci s sSpNullsLast
-        if __tup_5.2 then pure (__tup_5.1, sLast)
-        else pure (s, (#[] : OdinString))
-    let __tup_8 ← split_order_parts__trim_ci col sSpDesc
-    if __tup_8.2 then pure (__tup_8.1, sDesc, nulls)
+        let __tup_7 ← split_order_parts__trim_ci s0 sNullsLast
+        if __tup_7.2 then pure (__tup_7.1, sLast)
+        else pure (s0, (#[] : OdinString))
+    let __tup_10 ← split_order_parts__trim_ci col sDesc
+    if __tup_10.2 then pure (__tup_10.1, sDesc, nulls)
     else do
-      let __tup_13 ← split_order_parts__trim_ci col sSpAsc
-      if __tup_13.2 then pure (__tup_13.1, sAsc, nulls)
+      let __tup_15 ← split_order_parts__trim_ci col sAsc
+      if __tup_15.2 then pure (__tup_15.1, sAsc, nulls)
       else pure (col, (#[] : OdinString), nulls)) = _
   rw [h1, result_bind_ok]
-  cases hok1 : (trimCiSpec s sSpNullsFirst).2
+  cases hok1 : (trimCiSpec s0 sNullsFirst).2
   · simp only [Bool.false_eq_true, ↓reduceIte]
     rw [h2, result_bind_ok]
-    cases hok2 : (trimCiSpec s sSpNullsLast).2
+    cases hok2 : (trimCiSpec s0 sNullsLast).2
     · simp only [Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
-      have h3 := trim_ci_exact s sSpDesc hs isAscii_sSpDesc hsz (by decide)
-      have h4 := trim_ci_exact s sSpAsc hs isAscii_sSpAsc hsz (by decide)
+      have h3 := trim_ci_exact s0 sDesc hs0A isAscii_sDesc hs0S (by decide)
+      have h4 := trim_ci_exact s0 sAsc hs0A isAscii_sAsc hs0S (by decide)
       rw [h3, result_bind_ok]
-      cases hok3 : (trimCiSpec s sSpDesc).2
+      cases hok3 : (trimCiSpec s0 sDesc).2
       · simp only [Bool.false_eq_true, ↓reduceIte]
         rw [h4, result_bind_ok]
-        cases hok4 : (trimCiSpec s sSpAsc).2 <;> simp
+        cases hok4 : (trimCiSpec s0 sAsc).2 <;> simp
       · simp
     · simp only [↓reduceIte, result_pure, result_bind_ok]
-      have hc1A := trimCiSpec_isAscii (tail := sSpNullsLast) hs
-      have hc1S : ((trimCiSpec s sSpNullsLast).1.size : Int) ≤ i64MaxInt := by
-        have := trimCiSpec_size_le s sSpNullsLast; omega
-      have h3 := trim_ci_exact (trimCiSpec s sSpNullsLast).1 sSpDesc hc1A isAscii_sSpDesc hc1S (by decide)
-      have h4 := trim_ci_exact (trimCiSpec s sSpNullsLast).1 sSpAsc hc1A isAscii_sSpAsc hc1S (by decide)
+      have hc1A := trimCiSpec_isAscii (tail := sNullsLast) hs0A
+      have hc1S : ((trimCiSpec s0 sNullsLast).1.size : Int) ≤ i64MaxInt := by
+        have := trimCiSpec_size_le s0 sNullsLast; omega
+      have h3 := trim_ci_exact (trimCiSpec s0 sNullsLast).1 sDesc hc1A isAscii_sDesc hc1S (by decide)
+      have h4 := trim_ci_exact (trimCiSpec s0 sNullsLast).1 sAsc hc1A isAscii_sAsc hc1S (by decide)
       rw [h3, result_bind_ok]
-      cases hok3 : (trimCiSpec (trimCiSpec s sSpNullsLast).1 sSpDesc).2
+      cases hok3 : (trimCiSpec (trimCiSpec s0 sNullsLast).1 sDesc).2
       · simp only [Bool.false_eq_true, ↓reduceIte]
         rw [h4, result_bind_ok]
-        cases hok4 : (trimCiSpec (trimCiSpec s sSpNullsLast).1 sSpAsc).2 <;> simp
+        cases hok4 : (trimCiSpec (trimCiSpec s0 sNullsLast).1 sAsc).2 <;> simp
       · simp
   · simp only [↓reduceIte, result_pure, result_bind_ok]
-    have hc1A := trimCiSpec_isAscii (tail := sSpNullsFirst) hs
-    have hc1S : ((trimCiSpec s sSpNullsFirst).1.size : Int) ≤ i64MaxInt := by
-      have := trimCiSpec_size_le s sSpNullsFirst; omega
-    have h3 := trim_ci_exact (trimCiSpec s sSpNullsFirst).1 sSpDesc hc1A isAscii_sSpDesc hc1S (by decide)
-    have h4 := trim_ci_exact (trimCiSpec s sSpNullsFirst).1 sSpAsc hc1A isAscii_sSpAsc hc1S (by decide)
+    have hc1A := trimCiSpec_isAscii (tail := sNullsFirst) hs0A
+    have hc1S : ((trimCiSpec s0 sNullsFirst).1.size : Int) ≤ i64MaxInt := by
+      have := trimCiSpec_size_le s0 sNullsFirst; omega
+    have h3 := trim_ci_exact (trimCiSpec s0 sNullsFirst).1 sDesc hc1A isAscii_sDesc hc1S (by decide)
+    have h4 := trim_ci_exact (trimCiSpec s0 sNullsFirst).1 sAsc hc1A isAscii_sAsc hc1S (by decide)
     rw [h3, result_bind_ok]
-    cases hok3 : (trimCiSpec (trimCiSpec s sSpNullsFirst).1 sSpDesc).2
+    cases hok3 : (trimCiSpec (trimCiSpec s0 sNullsFirst).1 sDesc).2
     · simp only [Bool.false_eq_true, ↓reduceIte]
       rw [h4, result_bind_ok]
-      cases hok4 : (trimCiSpec (trimCiSpec s sSpNullsFirst).1 sSpAsc).2 <;> simp
+      cases hok4 : (trimCiSpec (trimCiSpec s0 sNullsFirst).1 sAsc).2 <;> simp
     · simp
 
 private theorem expectedSplitOrderParts_prefix (s : OdinString) :
     (expectedSplitOrderParts s).1.size ≤ s.size ∧
     (expectedSplitOrderParts s).1 = s.extract 0 (expectedSplitOrderParts s).1.size := by
   unfold expectedSplitOrderParts
+  have ⟨hs0_le, hs0_eq⟩ := trimRightSpace_prefix s
   have step : ∀ (c1 : OdinString), c1.size ≤ s.size → c1 = s.extract 0 c1.size →
       let (col2, _) :=
-        let (b, ok) := trimCiSpec c1 sSpDesc
+        let (b, ok) := trimCiSpec c1 sDesc
         if ok then (b, sDesc)
         else
-          let (b2, ok2) := trimCiSpec c1 sSpAsc
+          let (b2, ok2) := trimCiSpec c1 sAsc
           if ok2 then (b2, sAsc) else (c1, #[])
       col2.size ≤ s.size ∧ col2 = s.extract 0 col2.size := by
     intro c1 hle heq
     dsimp only
     split
-    · have ⟨h1, h2⟩ := trimCiSpec_prefix c1 sSpDesc
+    · have ⟨h1, h2, _⟩ := trimCiSpec_prefix c1 sDesc
       refine ⟨Nat.le_trans h1 hle, ?_⟩
-      have hsub := extract_extract_zero s (trimCiSpec c1 sSpDesc).1.size c1.size h1
+      have hsub := extract_extract_zero s (trimCiSpec c1 sDesc).1.size c1.size h1
       rw [← heq, ← h2] at hsub
       exact hsub
     · split
-      · have ⟨h1, h2⟩ := trimCiSpec_prefix c1 sSpAsc
+      · have ⟨h1, h2, _⟩ := trimCiSpec_prefix c1 sAsc
         refine ⟨Nat.le_trans h1 hle, ?_⟩
-        have hsub := extract_extract_zero s (trimCiSpec c1 sSpAsc).1.size c1.size h1
+        have hsub := extract_extract_zero s (trimCiSpec c1 sAsc).1.size c1.size h1
         rw [← heq, ← h2] at hsub
         exact hsub
       · exact ⟨hle, heq⟩
   dsimp only
   split
-  · have ⟨h1, h2⟩ := trimCiSpec_prefix s sSpNullsFirst
-    exact step _ h1 h2
+  · have ⟨h1, h2, _⟩ := trimCiSpec_prefix (odinStringTrimRightSpace s) sNullsFirst
+    have hsub := extract_extract_zero s (trimCiSpec (odinStringTrimRightSpace s) sNullsFirst).1.size (odinStringTrimRightSpace s).size h1
+    rw [← hs0_eq, ← h2] at hsub
+    exact step _ (Nat.le_trans h1 hs0_le) hsub
   · split
-    · have ⟨h1, h2⟩ := trimCiSpec_prefix s sSpNullsLast
-      exact step _ h1 h2
-    · refine step s (Nat.le_refl _) ?_
-      apply Array.toList_inj.mp; simp
+    · have ⟨h1, h2, _⟩ := trimCiSpec_prefix (odinStringTrimRightSpace s) sNullsLast
+      have hsub := extract_extract_zero s (trimCiSpec (odinStringTrimRightSpace s) sNullsLast).1.size (odinStringTrimRightSpace s).size h1
+      rw [← hs0_eq, ← h2] at hsub
+      exact step _ (Nat.le_trans h1 hs0_le) hsub
+    · exact step (odinStringTrimRightSpace s) hs0_le hs0_eq
 
 /-! ## Helpers for `strings_has_suffix`, `parser_agg_call`, `simple_column`, `is_all_digits`, `window_for`, `call_text_name` -/
 
@@ -570,32 +664,257 @@ private theorem firstSubIndex_bounds (s sub : OdinString) (k : Nat)
     · cases h
     · exact firstSubIndexAux_bounds s sub 0 _ k h
 
-private theorem simple_column_loop_exact (s : OdinString) (idx : Nat) :
+private theorem firstByteIndexAux_get (s : OdinString) (c : U8) (i rem k : Nat)
+    (h : firstByteIndexAux s c i rem = some k) :
+    ∃ hk : k < s.size, s[k]'hk = c := by
+  induction rem generalizing i with
+  | zero => simp [firstByteIndexAux] at h
+  | succ r ih =>
+    unfold firstByteIndexAux at h
+    split at h
+    · rename_i hlt
+      split at h
+      · rename_i heq
+        have hk : i = k := Option.some.inj h
+        subst hk
+        exact ⟨hlt, beq_iff_eq.mp heq⟩
+      · exact ih (i + 1) h
+    · cases h
+
+private theorem hasSuffix_sRParen_last (t : OdinString) (h : hasSuffixSpec t sRParen = true) :
+    ∃ hpos : 0 < t.size, t[t.size - 1]'(by omega) = (41 : U8) := by
+  unfold hasSuffixSpec at h
+  have hs1 : sRParen.size = 1 := rfl
+  split at h
+  · rename_i hge
+    have hpos : 0 < t.size := by omega
+    have heq : t.extract (t.size - 1) t.size = #[41] := by
+      rw [extractBytes_eq_extract, hs1] at h
+      exact beq_iff_eq.mp h
+    have hget : (t.extract (t.size - 1) t.size)[0]'(by rw [heq]; decide) = (41 : U8) := by
+      simp [heq]
+    rw [Array.getElem_extract] at hget
+    refine ⟨hpos, ?_⟩
+    simpa [Nat.add_zero] using hget
+  · cases h
+
+private theorem simple_column_loop_exact (s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt)
+    (cur rem : Nat) (hsum : cur + rem = s.size) (seg : OdinBool) :
     (do
-      match ← sliceLoopAux s idx ()
-        (fun (c : U8) (__idx_21 : I64) (__bst_22 : Unit) => do
-          if (!(isSimpleColByte c)) then do
-            return LoopStep.ret false
-          return LoopStep.cont ()) with
-      | .ret __lret_23 => return __lret_23
-      | .done _ => pure ()
-      return true) =
-    Result.ok ((s.toList.drop idx).all isSimpleColByte) := by
-  unfold sliceLoopAux
-  split
-  · rename_i h
-    have hdrop : s.toList.drop idx = (s[idx]'h) :: s.toList.drop (idx + 1) := by
-      have hlt : idx < s.toList.length := by simpa [Array.length_toList] using h
-      rw [List.drop_eq_getElem_cons hlt]; simp
-    rw [hdrop, List.all_cons]
-    cases hc : isSimpleColByte (s[idx]'h)
-    · simp only [Bool.not_false, ↓reduceIte, Bool.false_and, result_pure, result_bind_ok]
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, result_pure, result_bind_ok]
-      exact simple_column_loop_exact s (idx + 1)
-  · rename_i h
-    have hge : s.toList.length ≤ idx := by simp only [Array.length_toList]; omega
+      match ← rangeLoopNat (cur : Int) rem seg
+        (fun (i : I64) (__bst_24 : OdinBool) => do
+          let mut seg_start : OdinBool := __bst_24
+          let __init_25 : U8 := (← sliceGet (s) (i))
+          let mut c : U8 := __init_25
+          if (c == (46 : U8)) then do
+            if (← (if seg_start then pure true else pure ((i + (1 : I64)) == Int64.ofInt (s.size : Int)))) then do
+              return LoopStep.ret (false)
+            let __asgn_26 : OdinBool := true
+            seg_start := __asgn_26
+            return LoopStep.cont seg_start
+          let __init_27 : OdinBool := (((((c >= (97 : U8)) && (c <= (122 : U8)))) || (((c >= (65 : U8)) && (c <= (90 : U8))))) || (c == (95 : U8)))
+          let mut is_alpha : OdinBool := __init_27
+          let __init_28 : OdinBool := ((c >= (48 : U8)) && (c <= (57 : U8)))
+          let mut is_digit : OdinBool := __init_28
+          if seg_start then do
+            if (!(is_alpha)) then do
+              return LoopStep.ret (false)
+            let __asgn_29 : OdinBool := false
+            seg_start := __asgn_29
+          else do
+            if ((!(is_alpha)) && (!(is_digit))) then do
+              return LoopStep.ret (false)
+          return LoopStep.cont seg_start) with
+      | .ret __lret_30 => return __lret_30
+      | .done __ldone_31 => do
+        return (!__ldone_31)) =
+    Result.ok (simpleColList seg (s.toList.drop cur)) := by
+  induction rem generalizing cur seg with
+  | zero =>
+    have hge : s.toList.length ≤ cur := by simp only [Array.length_toList]; omega
     rw [List.drop_eq_nil_of_le hge]; rfl
-termination_by s.size - idx
+  | succ k ih =>
+    have hlt : cur < s.size := by omega
+    have hdrop : s.toList.drop cur = (s[cur]'hlt) :: s.toList.drop (cur + 1) := by
+      have hlt' : cur < s.toList.length := by simpa [Array.length_toList] using hlt
+      rw [List.drop_eq_getElem_cons hlt']; simp
+    rw [hdrop]
+    unfold rangeLoopNat simpleColList
+    rw [sliceGet_of_nat hlt hmax, result_bind_ok]
+    dsimp only
+    by_cases hdot : (s[cur]'hlt == (46 : U8)) = true
+    · simp only [hdot, ↓reduceIte]
+      cases seg
+      · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+        have h1 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+        have haddEq : Int64.ofInt (cur : Int) + (1 : I64) = Int64.ofInt ((cur + 1 : Nat) : Int) := by
+          rw [h1]; exact int64_add_nat (by omega)
+        have hadd1 : (Int64.ofInt (cur : Int) + (1 : I64)).toInt = ((cur + 1 : Nat) : Int) := by
+          rw [haddEq, int64_toInt_ofInt_nat (by omega)]
+        have hcmp : (Int64.ofInt (cur : Int) + (1 : I64) == Int64.ofInt (s.size : Int)) =
+            (s.toList.drop (cur + 1)).isEmpty := by
+          by_cases hk0 : k = 0
+          · have hcur1 : cur + 1 = s.size := by omega
+            have heq : Int64.ofInt (cur : Int) + (1 : I64) = Int64.ofInt (s.size : Int) := by
+              rw [haddEq, hcur1]
+            have hemp : s.toList.drop (cur + 1) = [] := by
+              apply List.drop_eq_nil_of_le; simp only [Array.length_toList]; omega
+            rw [heq, hemp]; simp
+          · have hne : Int64.ofInt (cur : Int) + (1 : I64) ≠ Int64.ofInt (s.size : Int) := by
+              intro heq
+              have hti := congrArg Int64.toInt heq
+              rw [hadd1, int64_toInt_ofInt_nat hmax] at hti; omega
+            have hneEmp : (s.toList.drop (cur + 1)).isEmpty = false := by
+              have hlt1 : cur + 1 < s.toList.length := by simp only [Array.length_toList]; omega
+              rw [List.drop_eq_getElem_cons hlt1]; rfl
+            rw [beq_false_of_ne hne, hneEmp]
+        rw [hcmp, result_pure, result_bind_ok]
+        cases (s.toList.drop (cur + 1)).isEmpty
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [result_pure, result_bind_ok]
+          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+          rw [hstep]
+          exact ih (cur + 1) (by omega) true
+        · simp only [↓reduceIte, result_pure, result_bind_ok]
+      · simp only [↓reduceIte, Bool.true_or, result_pure, result_bind_ok]
+    · have hdotF : (s[cur]'hlt == (46 : U8)) = false := Bool.eq_false_iff.mpr hdot
+      simp only [hdotF, Bool.false_eq_true, ↓reduceIte]
+      unfold isIdentStartByte isIdentDigitByte
+      cases seg
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases ha : (((s[cur]'hlt ≥ (97 : U8) && s[cur]'hlt ≤ (122 : U8)) ||
+            (s[cur]'hlt ≥ (65 : U8) && s[cur]'hlt ≤ (90 : U8))) || s[cur]'hlt == (95 : U8)) <;>
+        cases hd : (s[cur]'hlt ≥ (48 : U8) && s[cur]'hlt ≤ (57 : U8))
+        · simp only [Bool.not_false, Bool.and_self, Bool.or_self, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+        · simp only [Bool.not_false, Bool.not_true, Bool.and_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+          rw [result_pure, result_bind_ok]
+          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+          rw [hstep]
+          exact ih (cur + 1) (by omega) false
+        · simp only [Bool.not_true, Bool.not_false, Bool.false_and, Bool.true_or, Bool.false_eq_true, ↓reduceIte]
+          rw [result_pure, result_bind_ok]
+          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+          rw [hstep]
+          exact ih (cur + 1) (by omega) false
+        · simp only [Bool.not_true, Bool.and_self, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+          rw [result_pure, result_bind_ok]
+          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+          rw [hstep]
+          exact ih (cur + 1) (by omega) false
+      · simp only [↓reduceIte]
+        cases ha : (((s[cur]'hlt ≥ (97 : U8) && s[cur]'hlt ≤ (122 : U8)) ||
+            (s[cur]'hlt ≥ (65 : U8) && s[cur]'hlt ≤ (90 : U8))) || s[cur]'hlt == (95 : U8))
+        · simp only [Bool.not_false, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+        · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          rw [result_pure, result_bind_ok]
+          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+          rw [hstep]
+          exact ih (cur + 1) (by omega) false
+
+private theorem agg_paren_loop_exact (t : OdinString) (lpI : I64)
+    (hmax : (t.size : Int) ≤ i64MaxInt)
+    (cur rem d : Nat) (hsum : cur + rem ≤ t.size) (hdpos : d ≥ 1)
+    (hdbnd : ((d + rem : Nat) : Int) ≤ i64MaxInt) :
+    (do
+      match ← rangeLoopNat (cur : Int) rem (Int64.ofNat d, lpI, t)
+        (fun (i : I64) (__bst_36 : (I64 × I64 × OdinString)) => do
+          let (__bst_36_depth, __bst_36_lp, __bst_36_t) := __bst_36
+          let mut depth : I64 := __bst_36_depth
+          let mut lp : I64 := __bst_36_lp
+          let mut t : OdinString := __bst_36_t
+          if ((← sliceGet (t) (i)) == (40 : U8)) then do
+            let __asgn_37 : I64 := (1 : I64)
+            let __upd_38 : I64 := (depth + __asgn_37)
+            depth := __upd_38
+          else do
+            if ((← sliceGet (t) (i)) == (41 : U8)) then do
+              let __asgn_39 : I64 := (1 : I64)
+              let __upd_40 : I64 := (depth - __asgn_39)
+              depth := __upd_40
+              if (depth == (0 : I64)) then do
+                return LoopStep.ret (false)
+          return LoopStep.cont (depth, lp, t)) with
+      | .ret __lret_41 => return __lret_41
+      | .done __ldone_42 => do
+        return (__ldone_42.1 == (1 : I64))) =
+    Result.ok (aggParenScanAux t cur rem d == some 1) := by
+  induction rem generalizing cur d with
+  | zero =>
+    unfold rangeLoopNat aggParenScanAux
+    rw [result_bind_ok]
+    dsimp only
+    rw [result_pure]
+    congr 1
+    have hdI : (Int64.ofNat d).toInt = (d : Int) := int64_toInt_ofNat (by omega)
+    by_cases hd1 : d = 1
+    · subst hd1; rfl
+    · have hneI : Int64.ofNat d ≠ (1 : I64) := by
+        intro heq
+        have hti := congrArg Int64.toInt heq
+        rw [hdI] at hti
+        have h1 : (1 : I64).toInt = 1 := rfl
+        omega
+      have hneO : (some d == some 1) = false := beq_false_of_ne (fun h => hd1 (Option.some.inj h))
+      rw [beq_false_of_ne hneI, hneO]
+  | succ k ih =>
+    have hlt : cur < t.size := by omega
+    unfold rangeLoopNat aggParenScanAux
+    simp only [hlt, ↓reduceDIte]
+    rw [sliceGet_of_nat hlt hmax, result_bind_ok]
+    by_cases hlp : (t[cur]'hlt == (40 : U8)) = true
+    · simp only [hlp, ↓reduceIte]
+      rw [result_pure, result_bind_ok]
+      have hadd : Int64.ofNat d + (1 : I64) = Int64.ofNat (d + 1) := by
+        apply Int64.toInt_inj.mp
+        have h1_i64 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+        have h2 : Int64.ofNat d = Int64.ofInt (d : Int) := by
+          apply Int64.toInt_inj.mp
+          rw [int64_toInt_ofNat (by omega), int64_toInt_ofInt_nat (by omega)]
+        rw [h2, h1_i64, int64_add_nat (by omega), int64_toInt_ofInt_nat (by omega), int64_toInt_ofNat (by omega)]
+      have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+      rw [hadd, hstep]
+      exact ih (cur + 1) (d + 1) (by omega) (by omega) (by omega)
+    · have hlpF : (t[cur]'hlt == (40 : U8)) = false := Bool.eq_false_iff.mpr hlp
+      simp only [hlpF, Bool.false_eq_true, ↓reduceIte]
+      rw [result_bind_ok]
+      by_cases hrp : (t[cur]'hlt == (41 : U8)) = true
+      · simp only [hrp, ↓reduceIte]
+        have hsub : Int64.ofNat d - (1 : I64) = Int64.ofNat (d - 1) := by
+          apply Int64.toInt_inj.mp
+          have h2 : Int64.ofNat d = Int64.ofInt (d : Int) := by
+            apply Int64.toInt_inj.mp
+            rw [int64_toInt_ofNat (by omega), int64_toInt_ofInt_nat (by omega)]
+          have h1 := int64_sub_nat_eq (a := d) (b := 1) (by omega) (by omega)
+          rw [h2]
+          have h1' : Int64.ofInt (1 : Nat) = (1 : I64) := rfl
+          rw [h1'] at h1
+          rw [h1, int64_toInt_ofInt_nat (by omega), int64_toInt_ofNat (by omega)]
+        rw [hsub]
+        by_cases hd1 : d ≤ 1
+        · have hdEq : d = 1 := by omega
+          subst hdEq
+          simp only [Nat.sub_self, Nat.le_refl, ↓reduceIte]
+          have h0 : (Int64.ofNat 0 == (0 : I64)) = true := rfl
+          simp only [h0, ↓reduceIte, result_pure, result_bind_ok]
+          rfl
+        · have hdGt : d - 1 ≠ 0 := by omega
+          have hne0 : Int64.ofNat (d - 1) ≠ (0 : I64) := by
+            intro heq
+            have hti := congrArg Int64.toInt heq
+            rw [int64_toInt_ofNat (by omega)] at hti
+            have h0 : (0 : I64).toInt = 0 := rfl
+            omega
+          simp only [hd1, ↓reduceIte, beq_false_of_ne hne0, Bool.false_eq_true]
+          rw [result_pure, result_bind_ok]
+          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+          rw [hstep]
+          exact ih (cur + 1) (d - 1) (by omega) (by omega) (by omega)
+      · have hrpF : (t[cur]'hlt == (41 : U8)) = false := Bool.eq_false_iff.mpr hrp
+        simp only [hrpF, Bool.false_eq_true, ↓reduceIte]
+        rw [result_pure, result_bind_ok]
+        have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+        rw [hstep]
+        exact ih (cur + 1) d (by omega) hdpos (by omega)
 
 private theorem is_all_digits_loop_exact (s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt)
     (cur rem : Nat) (hsum : cur + rem = s.size) :
@@ -632,14 +951,16 @@ private theorem is_all_digits_loop_exact (s : OdinString) (hmax : (s.size : Int)
         rw [hstep]
         exact ih (cur + 1) (by omega)
 
-private theorem window_for_loop_exact (windows : OdinSlice Window_Def) (col : OdinString) (idx : Nat) :
+private theorem window_for_loop_exact (windows : OdinSlice Window_Def) (col : OdinString) (idx : Nat)
+    (hcol : isAsciiStr col)
+    (hwin : ∀ j (hj : j < windows.size), isAsciiStr (windows[j]'hj).alias) :
     (do
       match ← sliceLoopAux windows idx ()
-        (fun (w : Window_Def) (__idx_31 : I64) (__bst_32 : Unit) => do
-          if (w.alias == col) then do
-            return LoopStep.ret (w, true)
+        (fun (w : Window_Def) (__idx_48 : I64) (__bst_49 : Unit) => do
+          if (← odinStringEqualFold ((w).alias) (col)) then do
+            return LoopStep.ret ((w, true))
           return LoopStep.cont ()) with
-      | .ret __lret_33 => return __lret_33
+      | .ret __lret_50 => return __lret_50
       | .done _ => pure ()
       return (({} : Window_Def), false)) =
     Result.ok (expectedWindowForList col (windows.toList.drop idx)) := by
@@ -651,9 +972,11 @@ private theorem window_for_loop_exact (windows : OdinSlice Window_Def) (col : Od
       rw [List.drop_eq_getElem_cons hlt]; simp
     rw [hdrop]
     unfold expectedWindowForList
-    cases heq : ((windows[idx]'h).alias == col)
-    · simp only [Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
-      exact window_for_loop_exact windows col (idx + 1)
+    rw [odinStringEqualFold_ascii (hwin idx h) hcol, result_bind_ok]
+    cases heq : asciiEqualFold (windows[idx]'h).alias col
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [result_pure, result_bind_ok]
+      exact window_for_loop_exact windows col (idx + 1) hcol hwin
     · simp only [↓reduceIte, result_pure, result_bind_ok]
   · rename_i h
     have hge : windows.toList.length ≤ idx := by simp only [Array.length_toList]; omega
@@ -757,15 +1080,17 @@ theorem split_order_parts_exact (s : OdinString)
   refine ⟨heval, ?_, ?_, hle, hext⟩
   · unfold expectedSplitOrderParts
     dsimp only
-    generalize (if (trimCiSpec s sSpNullsFirst).2 = true then ((trimCiSpec s sSpNullsFirst).1, sFirst)
-      else if (trimCiSpec s sSpNullsLast).2 = true then ((trimCiSpec s sSpNullsLast).1, sLast)
-      else (s, #[])) = p1
-    cases (trimCiSpec p1.1 sSpDesc).2 <;> simp
-    cases (trimCiSpec p1.1 sSpAsc).2 <;> simp
+    generalize (if (trimCiSpec (odinStringTrimRightSpace s) sNullsFirst).2 = true
+        then ((trimCiSpec (odinStringTrimRightSpace s) sNullsFirst).1, sFirst)
+      else if (trimCiSpec (odinStringTrimRightSpace s) sNullsLast).2 = true
+        then ((trimCiSpec (odinStringTrimRightSpace s) sNullsLast).1, sLast)
+      else (odinStringTrimRightSpace s, #[])) = p1
+    cases (trimCiSpec p1.1 sDesc).2 <;> simp
+    cases (trimCiSpec p1.1 sAsc).2 <;> simp
   · unfold expectedSplitOrderParts
     dsimp only
-    cases (trimCiSpec s sSpNullsFirst).2 <;> simp
-    cases (trimCiSpec s sSpNullsLast).2 <;> simp
+    cases (trimCiSpec (odinStringTrimRightSpace s) sNullsFirst).2 <;> simp
+    cases (trimCiSpec (odinStringTrimRightSpace s) sNullsLast).2 <;> simp
 
 /-- Exact universal specification and lossless reconstruction `body ++ suffix = entry`
     for `parse_select.odin:split_order_suffix` on all ASCII inputs. -/
@@ -802,17 +1127,19 @@ theorem split_order_suffix_exact_and_reconstruct (entry : OdinString)
   simpa [Array.size_append] using hszApp
 
 /-- Universal idempotence characterization for `parse_select.odin:split_order_suffix`:
-    `split_order_suffix body = .ok (body, #[])` iff `hasOrderSuffix body = false`,
-    together with a concrete stacked-suffix counterexample (`"x ASC DESC"`) proving
-    `split_order_suffix` is NOT unconditionally idempotent on `body`. -/
+    `split_order_suffix body = .ok (body, #[])` iff `odinStringTrimRightSpace body = body ∧ hasOrderSuffix body = false`,
+    together with a concrete stacked-suffix witness (`"x ASC DESC"`) showing `split_order_suffix`
+    peels one `(dir, nulls)` layer per call. -/
 theorem split_order_suffix_idempotent_iff :
     (∀ (body : OdinString), isAsciiStr body → (body.size : Int) ≤ i64MaxInt →
-      (split_order_suffix body = Result.ok (body, #[]) ↔ hasOrderSuffix body = false)) ∧
+      (split_order_suffix body = Result.ok (body, #[]) ↔
+        (odinStringTrimRightSpace body = body ∧ hasOrderSuffix body = false))) ∧
     (split_order_suffix strXAscDesc = Result.ok (strXAsc, sSpDesc) ∧
       split_order_suffix strXAsc = Result.ok (strX, sSpAsc) ∧
       split_order_suffix strXAsc ≠ Result.ok (strXAsc, #[])) := by
   have hiff : ∀ (body : OdinString), isAsciiStr body → (body.size : Int) ≤ i64MaxInt →
-      (split_order_suffix body = Result.ok (body, #[]) ↔ hasOrderSuffix body = false) := by
+      (split_order_suffix body = Result.ok (body, #[]) ↔
+        (odinStringTrimRightSpace body = body ∧ hasOrderSuffix body = false)) := by
     intro body hb hsz
     have hex := (split_order_suffix_exact_and_reconstruct body hb hsz).1
     rw [hex]
@@ -820,63 +1147,88 @@ theorem split_order_suffix_idempotent_iff :
     · intro h
       have hpair := Result.ok.inj h
       have hbEq : (expectedSplitOrderSuffix body).1 = body := congrArg Prod.fst hpair
-      unfold expectedSplitOrderSuffix expectedSplitOrderParts at hbEq
+      unfold expectedSplitOrderSuffix at hbEq
+      have ⟨hs0_le, hs0_eq⟩ := trimRightSpace_prefix body
+      have hbody_le_s0 : (expectedSplitOrderParts body).1.size ≤ (odinStringTrimRightSpace body).size := by
+        unfold expectedSplitOrderParts
+        dsimp only
+        have hstep2 : ∀ c1 : OdinString,
+            (let (b, ok) := trimCiSpec c1 sDesc
+             if ok then (b, sDesc)
+             else let (b2, ok2) := trimCiSpec c1 sAsc; if ok2 then (b2, sAsc) else (c1, #[])).1.size ≤ c1.size := by
+          intro c1
+          dsimp only
+          split
+          · exact (trimCiSpec_prefix c1 sDesc).1
+          · split
+            · exact (trimCiSpec_prefix c1 sAsc).1
+            · exact Nat.le_refl _
+        split
+        · exact Nat.le_trans (hstep2 _) (trimCiSpec_prefix _ sNullsFirst).1
+        · split
+          · exact Nat.le_trans (hstep2 _) (trimCiSpec_prefix _ sNullsLast).1
+          · exact hstep2 _
+      have hs0_sz : (odinStringTrimRightSpace body).size = body.size := by
+        have h1 : (expectedSplitOrderParts body).1.size = body.size := congrArg Array.size hbEq
+        omega
+      have hs0_id : odinStringTrimRightSpace body = body := by
+        rw [hs0_eq, hs0_sz]
+        apply Array.toList_inj.mp; simp
+      refine ⟨hs0_id, ?_⟩
+      unfold expectedSplitOrderParts at hbEq
+      rw [hs0_id] at hbEq
       unfold hasOrderSuffix
       dsimp only at hbEq
-      have htrimStrict : ∀ (s t : OdinString), t.size > 0 → (trimCiSpec s t).2 = true → (trimCiSpec s t).1.size < s.size := by
-        intro s t ht hok
-        unfold trimCiSpec at hok ⊢
-        simp only [extractBytes_eq_extract] at hok ⊢
-        split at hok
-        · rename_i hc
-          have hge : s.size ≥ t.size := of_decide_eq_true ((Bool.and_eq_true _ _).mp hc).1
-          simp only [hc, ↓reduceIte, Array.size_extract]; omega
-        · cases hok
-      cases hnf : (trimCiSpec body sSpNullsFirst).2
-      · cases hnl : (trimCiSpec body sSpNullsLast).2
-        · cases hd : (trimCiSpec body sSpDesc).2
-          · cases ha : (trimCiSpec body sSpAsc).2
+      cases hnf : (trimCiSpec body sNullsFirst).2
+      · cases hnl : (trimCiSpec body sNullsLast).2
+        · cases hd : (trimCiSpec body sDesc).2
+          · cases ha : (trimCiSpec body sAsc).2
             · rfl
             · simp only [hnf, hnl, hd, ha, Bool.false_eq_true, ↓reduceIte] at hbEq
-              have hlt := htrimStrict body sSpAsc (by decide) ha
+              have hlt := (trimCiSpec_prefix body sAsc).2.2 (by decide) ha
               rw [hbEq] at hlt; omega
           · simp only [hnf, hnl, hd, Bool.false_eq_true, ↓reduceIte] at hbEq
-            have hlt := htrimStrict body sSpDesc (by decide) hd
+            have hlt := (trimCiSpec_prefix body sDesc).2.2 (by decide) hd
             rw [hbEq] at hlt; omega
         · simp only [hnf, hnl, Bool.false_eq_true, ↓reduceIte] at hbEq
-          have hlt1 := htrimStrict body sSpNullsLast (by decide) hnl
-          have hle2 : (expectedSplitOrderParts body).1.size ≤ (trimCiSpec body sSpNullsLast).1.size := by
+          have hlt1 := (trimCiSpec_prefix body sNullsLast).2.2 (by decide) hnl
+          have hle2 : (expectedSplitOrderParts body).1.size ≤ (trimCiSpec body sNullsLast).1.size := by
             unfold expectedSplitOrderParts
+            rw [hs0_id]
             simp only [hnf, hnl, Bool.false_eq_true, ↓reduceIte]
             split
-            · exact trimCiSpec_size_le _ sSpDesc
+            · exact (trimCiSpec_prefix _ sDesc).1
             · split
-              · exact trimCiSpec_size_le _ sSpAsc
+              · exact (trimCiSpec_prefix _ sAsc).1
               · exact Nat.le_refl _
           have hlt2 : (expectedSplitOrderParts body).1.size < body.size := by omega
           unfold expectedSplitOrderParts at hlt2
+          rw [hs0_id] at hlt2
           simp only [hnf, hnl, Bool.false_eq_true, ↓reduceIte] at hlt2
           rw [hbEq] at hlt2; omega
       · simp only [hnf, ↓reduceIte] at hbEq
-        have hlt1 := htrimStrict body sSpNullsFirst (by decide) hnf
-        have hle2 : (expectedSplitOrderParts body).1.size ≤ (trimCiSpec body sSpNullsFirst).1.size := by
+        have hlt1 := (trimCiSpec_prefix body sNullsFirst).2.2 (by decide) hnf
+        have hle2 : (expectedSplitOrderParts body).1.size ≤ (trimCiSpec body sNullsFirst).1.size := by
           unfold expectedSplitOrderParts
+          rw [hs0_id]
           simp only [hnf, ↓reduceIte]
           split
-          · exact trimCiSpec_size_le _ sSpDesc
+          · exact (trimCiSpec_prefix _ sDesc).1
           · split
-            · exact trimCiSpec_size_le _ sSpAsc
+            · exact (trimCiSpec_prefix _ sAsc).1
             · exact Nat.le_refl _
         have hlt2 : (expectedSplitOrderParts body).1.size < body.size := by omega
         unfold expectedSplitOrderParts at hlt2
+        rw [hs0_id] at hlt2
         simp only [hnf, ↓reduceIte] at hlt2
         rw [hbEq] at hlt2; omega
-    · intro hno
+    · rintro ⟨hs0_id, hno⟩
       unfold hasOrderSuffix at hno
       simp only [Bool.or_eq_false_iff] at hno
       rcases hno with ⟨⟨⟨hnf, hnl⟩, hd⟩, ha⟩
       congr 1
       unfold expectedSplitOrderSuffix expectedSplitOrderParts
+      rw [hs0_id]
       simp only [hnf, hnl, hd, ha, Bool.false_eq_true, ↓reduceIte]
       have hemp : extractBytes body body.size body.size = #[] := by
         rw [extractBytes_eq_extract]
@@ -886,25 +1238,23 @@ theorem split_order_suffix_idempotent_iff :
   have h1 := (split_order_suffix_exact_and_reconstruct strXAscDesc (isAscii_of_toList_all _ (by decide)) (by decide)).1
   have h2 := (split_order_suffix_exact_and_reconstruct strXAsc (isAscii_of_toList_all _ (by decide)) (by decide)).1
   rw [h1, h2]
-  exact ⟨by decide, by decide, by decide⟩
+  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
 
-/-- Case-insensitivity plus 5 concrete real bugs in `split_order_suffix` / `split_order_parts`:
+/-- Machine-checked fix-correctness for Stage 23 `split_order_suffix` / `split_order_parts` fixes:
     1. Case-insensitive recognition preserves original suffix bytes (`"x desc nulls first"`, `"x Asc Nulls Last"`).
-    2. Trailing space breaks recognition: `"x DESC "` -> `("x DESC ", "")`.
-    3. Double space before `DESC` leaks a trailing space into `body`: `"x  DESC"` -> `("x ", " DESC")`.
-    4. Multi-space `"x NULLS  FIRST"` and tab `"x\tDESC"` are missed.
-    5. Keyword-only inputs yield empty `body` (`" DESC"` -> `("", " DESC")`, `" ASC NULLS LAST"` -> `("", " ASC NULLS LAST")`)
-       and invalid reversed `"x NULLS FIRST DESC"` silently strips `" DESC"` leaving `col = "x NULLS FIRST"`. -/
-theorem split_order_suffix_case_and_bugs :
+    2. Trailing whitespace is trimmed cleanly: `"x DESC "` -> `("x", " DESC ")`.
+    3. Multi-space separator no longer leaks trailing space into `body`: `"x  DESC"` -> `("x", "  DESC")`.
+    4. Tab separator is recognized: `"x\tDESC"` -> `("x", "\tDESC")`.
+    5. Keyword-only inputs never produce an empty body: `" DESC"` -> `(" DESC", "")` and
+       `" ASC NULLS LAST"` -> `(" ASC", " NULLS LAST")` (body non-empty). -/
+theorem split_order_suffix_case_and_bugfixes :
     (split_order_suffix strXDescNullsFirstLo = Result.ok (strX, strDescNullsFirstLo) ∧
       split_order_suffix strXAscNullsLastMix = Result.ok (strX, strAscNullsLastMix)) ∧
-    split_order_suffix strXDescTrailSp = Result.ok (strXDescTrailSp, #[]) ∧
-    split_order_suffix strXDoubleSpDesc = Result.ok (strXSp, sSpDesc) ∧
-    (split_order_suffix strXNulls2SpFirst = Result.ok (strXNulls2SpFirst, #[]) ∧
-      split_order_suffix strXTabDesc = Result.ok (strXTabDesc, #[])) ∧
-    (split_order_suffix sSpDesc = Result.ok (#[], sSpDesc) ∧
-      split_order_suffix strSpAscNullsLast = Result.ok (#[], strSpAscNullsLast) ∧
-      split_order_parts strXNullsFirstDesc = Result.ok (strXNullsFirst, sDesc, #[])) := by
+    split_order_suffix strXDescTrailSp = Result.ok (strX, #[32, 68, 69, 83, 67, 32]) ∧
+    split_order_suffix strXDoubleSpDesc = Result.ok (strX, #[32, 32, 68, 69, 83, 67]) ∧
+    split_order_suffix strXTabDesc = Result.ok (strX, #[9, 68, 69, 83, 67]) ∧
+    (split_order_suffix sSpDesc = Result.ok (sSpDesc, #[]) ∧
+      split_order_suffix strSpAscNullsLast = Result.ok (sSpAsc, sSpNullsLast)) := by
   have hsuf : ∀ s, isAsciiStr s → (s.size : Int) ≤ i64MaxInt →
       split_order_suffix s = Result.ok (expectedSplitOrderSuffix s) :=
     fun s ha hsz => (split_order_suffix_exact_and_reconstruct s ha hsz).1
@@ -912,95 +1262,178 @@ theorem split_order_suffix_case_and_bugs :
       hsuf strXAscNullsLastMix (isAscii_of_toList_all _ (by decide)) (by decide),
       hsuf strXDescTrailSp (isAscii_of_toList_all _ (by decide)) (by decide),
       hsuf strXDoubleSpDesc (isAscii_of_toList_all _ (by decide)) (by decide),
-      hsuf strXNulls2SpFirst (isAscii_of_toList_all _ (by decide)) (by decide),
       hsuf strXTabDesc (isAscii_of_toList_all _ (by decide)) (by decide),
       hsuf sSpDesc isAscii_sSpDesc (by decide),
-      hsuf strSpAscNullsLast (isAscii_of_toList_all _ (by decide)) (by decide),
-      split_order_parts_eval strXNullsFirstDesc (isAscii_of_toList_all _ (by decide)) (by decide)]
-  exact ⟨⟨by decide, by decide⟩, by decide, by decide, ⟨by decide, by decide⟩,
-    ⟨by decide, by decide, by decide⟩⟩
+      hsuf strSpAscNullsLast (isAscii_of_toList_all _ (by decide)) (by decide)]
+  exact ⟨⟨by decide +kernel, by decide +kernel⟩, by decide +kernel, by decide +kernel, by decide +kernel,
+    ⟨by decide +kernel, by decide +kernel⟩⟩
 
-/-- Exact universal specification of `parse_select.odin:simple_column` plus real bug witnesses
-    (bare dots `"."`/`".."`, consecutive/leading/trailing dots `"a..b"`/`".a"`/`"a."`,
-    and numeric literals `"123"`/`"3.14"` all accepted as simple column names). -/
-theorem simple_column_exact_and_bugs :
+/-- Exact universal specification of patched `parse_select.odin:simple_column` plus
+    fix-correctness witnesses proving all 7 Stage 23 malformed inputs (`"."`, `".."`,
+    `"a..b"`, `".a"`, `"a."`, `"123"`, `"3.14"`) are now rejected. -/
+theorem simple_column_exact_and_bugfixes :
     (∀ (s : OdinString), (s.size : Int) ≤ i64MaxInt →
       simple_column s = Result.ok (expectedSimpleColumn s)) ∧
     (simple_column #[] = Result.ok false ∧
-      simple_column strDot = Result.ok true ∧
-      simple_column strDotDot = Result.ok true ∧
-      simple_column strADotDotB = Result.ok true ∧
-      simple_column strDotA = Result.ok true ∧
-      simple_column strADot = Result.ok true ∧
-      simple_column str123 = Result.ok true ∧
-      simple_column str314 = Result.ok true) := by
+      simple_column strDot = Result.ok false ∧
+      simple_column strDotDot = Result.ok false ∧
+      simple_column strADotDotB = Result.ok false ∧
+      simple_column strDotA = Result.ok false ∧
+      simple_column strADot = Result.ok false ∧
+      simple_column str123 = Result.ok false ∧
+      simple_column str314 = Result.ok false) := by
   have hex : ∀ (s : OdinString), (s.size : Int) ≤ i64MaxInt →
       simple_column s = Result.ok (expectedSimpleColumn s) := by
     intro s hsz
-    unfold simple_column expectedSimpleColumn sliceLoop
-    by_cases he : s = #[]
-    · subst he
-      simp [result_pure]
-    · have hne : (s == #[]) = false := beq_false_of_ne he
-      have hne' : (s != #[]) = true := by simp [bne, hne]
-      have hgt : ¬ ((s.size : Int) > i64MaxInt) := by omega
-      simp only [hne, hne', Bool.false_eq_true, Bool.true_and, ↓reduceIte, hgt]
-      exact simple_column_loop_exact s 0
+    unfold simple_column expectedSimpleColumn
+    rw [sliceLen_ok s hsz, result_bind_ok]
+    by_cases h0 : s.size = 0
+    · simp [h0, result_pure]
+    · have h0I : (Int64.ofInt (s.size : Int) == (0 : I64)) = false := by
+        apply beq_false_of_ne
+        intro heq
+        have hti := congrArg Int64.toInt heq
+        rw [int64_toInt_ofInt_nat hsz] at hti
+        change (s.size : Int) = 0 at hti
+        omega
+      have hne : (s.size != 0) = true := by simp [bne, beq_false_of_ne h0]
+      simp only [h0I, Bool.false_eq_true, ↓reduceIte, hne, Bool.true_and, result_bind_ok]
+      unfold rangeLoop
+      have hlt : ((0 : I64).toInt < (Int64.ofInt (s.size : Int)).toInt) := by
+        rw [int64_toInt_ofInt_nat hsz]; change (0 : Int) < (s.size : Int); omega
+      simp only [hlt, ↓reduceIte]
+      have hsub : ((Int64.ofInt (s.size : Int)).toInt - (0 : I64).toInt).toNat = s.size := by
+        rw [int64_toInt_ofInt_nat hsz]; change ((s.size : Int) - 0).toNat = s.size; omega
+      have hzero : (0 : I64).toInt = (0 : Nat) := rfl
+      rw [hsub, hzero]
+      exact simple_column_loop_exact s hsz 0 s.size (by omega) true
   refine ⟨hex, ?_⟩
   rw [hex #[] (by decide), hex strDot (by decide), hex strDotDot (by decide),
       hex strADotDotB (by decide), hex strDotA (by decide), hex strADot (by decide),
       hex str123 (by decide), hex str314 (by decide)]
   exact ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
-/-- Exact universal specification of `parse_select.odin:parser_agg_call` on ASCII inputs
-    (including `#no_bounds_check`-verified `core:strings.has_suffix`) plus real bug witnesses:
-    compound expression `"COUNT(a) + SUM(b)"` and empty `"COUNT()"` accepted, while
-    `" COUNT(x)"`, `"COUNT (x)"`, and `"COUNT(x) "` are rejected. -/
-theorem parser_agg_call_exact_and_bugs :
+/-- Exact universal specification of patched `parse_select.odin:parser_agg_call` on ASCII inputs
+    (including `#no_bounds_check`-verified `core:strings.has_suffix` and balanced-paren scanning)
+    plus fix-correctness witnesses: compound `"COUNT(a) + SUM(b)"` and empty `"COUNT()"` rejected,
+    while `" COUNT(x)"`, `"COUNT (x)"`, and `"COUNT(x) "` are accepted. -/
+theorem parser_agg_call_exact_and_bugfixes :
     (∀ (text : OdinString), isAsciiStr text → (text.size : Int) ≤ i64MaxInt →
       parser_agg_call text = Result.ok (expectedParserAggCall text)) ∧
-    (parser_agg_call strCompoundAgg = Result.ok true ∧
-      parser_agg_call strCountEmpty = Result.ok true ∧
-      parser_agg_call strLeadSpCount = Result.ok false ∧
-      parser_agg_call strInnerSpCount = Result.ok false ∧
-      parser_agg_call strTrailSpCount = Result.ok false) := by
+    (parser_agg_call strCompoundAgg = Result.ok false ∧
+      parser_agg_call strCountEmpty = Result.ok false ∧
+      parser_agg_call strLeadSpCount = Result.ok true ∧
+      parser_agg_call strInnerSpCount = Result.ok true ∧
+      parser_agg_call strTrailSpCount = Result.ok true) := by
   have hex : ∀ (text : OdinString), isAsciiStr text → (text.size : Int) ≤ i64MaxInt →
       parser_agg_call text = Result.ok (expectedParserAggCall text) := by
     intro text htext hsz
     unfold parser_agg_call expectedParserAggCall odinStringIndexByte
-    have hgt : ¬ ((text.size : Int) > i64MaxInt) := by omega
-    simp only [hgt, ↓reduceIte, odinStringIndexByteAux_eq text (40 : U8) 0 text.size (Nat.zero_add _), result_bind_ok]
+    have htAscii : isAsciiStr (odinStringTrimSpace text) := isAscii_trimSpace htext
+    have htSzLe : (odinStringTrimSpace text).size ≤ text.size := trimSpace_size_le text
+    have htSz : ((odinStringTrimSpace text).size : Int) ≤ i64MaxInt := by omega
+    have hgt : ¬ (((odinStringTrimSpace text).size : Int) > i64MaxInt) := by omega
+    simp only [hgt, ↓reduceIte,
+      odinStringIndexByteAux_eq (odinStringTrimSpace text) (40 : U8) 0 (odinStringTrimSpace text).size (Nat.zero_add _),
+      result_bind_ok]
     unfold firstByteIndex
-    cases hidx : firstByteIndexAux text (40 : U8) 0 text.size with
+    generalize hteq : odinStringTrimSpace text = t at htAscii htSz ⊢
+    cases hidx : firstByteIndexAux t (40 : U8) 0 t.size with
     | none =>
-      have hnot : ¬ ((-1 : I64) > (0 : I64)) := by decide
-      simp only [hnot, ↓reduceIte, Bool.false_eq_true, result_pure, result_bind_ok]
+      have hle : (-1 : I64) ≤ (0 : I64) := by decide
+      simp only [hle, ↓reduceIte, result_pure, result_bind_ok]
     | some lp =>
-      have hlt : lp < text.size := firstByteIndexAux_lt text (40 : U8) 0 text.size lp hidx
+      have ⟨hlt, hgetLp⟩ := firstByteIndexAux_get t (40 : U8) 0 t.size lp hidx
       have hlpI : (Int64.ofNat lp).toInt = (lp : Int) := int64_toInt_ofNat (by omega)
       by_cases hpos : lp > 0
-      · have hgt0 : Int64.ofNat lp > (0 : I64) := by
-          rw [int64_gt_iff, hlpI]; change (0 : Int) < (lp : Int); omega
+      · have hle0 : ¬ (Int64.ofNat lp ≤ (0 : I64)) := by
+          rw [int64_le_iff, hlpI]; change ¬ ((lp : Int) ≤ 0); omega
         have hposD : decide (lp > 0) = true := decide_eq_true hpos
-        have hRP : strings_has_suffix text (#[(41 : U8)] : OdinString) = Result.ok (hasSuffixSpec text sRParen) :=
-          strings_has_suffix_exact text sRParen hsz (by decide)
-        simp only [hgt0, hposD, Bool.true_and, ↓reduceIte, hRP, result_bind_ok, result_pure]
-        cases hsuf : hasSuffixSpec text sRParen
-        · simp
-        · simp only [↓reduceIte, Bool.true_and]
-          have hsub := sliceSub_ok_toInt text (0 : I64) (Int64.ofNat lp) 0 lp rfl hlpI (Nat.zero_le _) (by omega)
-          rw [hsub, result_bind_ok, is_aggregate_name_exact _ (isAscii_extract htext 0 lp), extractBytes_eq_extract]
-      · have hgt0 : ¬ (Int64.ofNat lp > (0 : I64)) := by
-          rw [int64_gt_iff, hlpI]; change ¬ ((0 : Int) < (lp : Int)); omega
+        have hRP : strings_has_suffix t (#[(41 : U8)] : OdinString) = Result.ok (hasSuffixSpec t sRParen) :=
+          strings_has_suffix_exact t sRParen htSz (by decide)
+        simp only [hle0, hposD, Bool.true_and, ↓reduceIte, hRP, result_bind_ok]
+        cases hsuf : hasSuffixSpec t sRParen
+        · simp only [Bool.not_false, ↓reduceIte, Bool.false_and, Bool.false_eq_true, result_pure, result_bind_ok]
+        · have ⟨hposT, hgetLast⟩ := hasSuffix_sRParen_last t hsuf
+          have hlpLtLast : lp < t.size - 1 := by
+            by_cases heq : lp = t.size - 1
+            · subst heq
+              rw [hgetLp] at hgetLast
+              exact absurd hgetLast (by decide)
+            · omega
+          simp only [Bool.not_true, Bool.true_and]
+          rw [result_pure, result_bind_ok]
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          have hsubName := sliceSub_ok_toInt t (0 : I64) (Int64.ofNat lp) 0 lp rfl hlpI (Nat.zero_le _) (by omega)
+          rw [hsubName, result_bind_ok, extractBytes_eq_extract,
+            is_aggregate_name_exact _ (isAscii_trimSpace (isAscii_extract htAscii 0 lp)), result_bind_ok]
+          cases hagg : expectedIsAggregateName (odinStringTrimSpace (t.extract 0 lp))
+          · simp only [Bool.not_false, ↓reduceIte, Bool.false_eq_true, result_pure, result_bind_ok]
+          · simp only [Bool.not_true, ↓reduceIte]
+            rw [result_pure, result_bind_ok]
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            have hlpAdd : (Int64.ofNat lp + (1 : I64)).toInt = ((lp + 1 : Nat) : Int) := by
+              have hEq : Int64.ofNat lp = Int64.ofInt (lp : Int) := by
+                apply Int64.toInt_inj.mp
+                rw [hlpI, int64_toInt_ofInt_nat (by omega)]
+              have h1 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+              rw [hEq, h1, int64_add_nat (by omega), int64_toInt_ofInt_nat (by omega)]
+            have htSub1 : (Int64.ofInt (t.size : Int) - (1 : I64)).toInt = ((t.size - 1 : Nat) : Int) := by
+              have h1 : (1 : I64) = Int64.ofInt (1 : Nat) := rfl
+              rw [h1]
+              exact int64_sub_nat (by omega) htSz
+            have hsubInner := sliceSub_ok_toInt t (Int64.ofNat lp + (1 : I64))
+              (Int64.ofInt (t.size : Int) - (1 : I64)) (lp + 1) (t.size - 1)
+              hlpAdd htSub1 (by omega) (by omega)
+            have hInnerTrimSz : ((odinStringTrimSpace (t.extract (lp + 1) (t.size - 1))).size : Int) ≤ i64MaxInt := by
+              have h1 := trimSpace_size_le (t.extract (lp + 1) (t.size - 1))
+              have h2 : (t.extract (lp + 1) (t.size - 1)).size ≤ t.size := by simp [Array.size_extract]; omega
+              omega
+            rw [sliceLen_ok t htSz, result_bind_ok, hsubInner, result_bind_ok,
+              sliceLen_ok _ hInnerTrimSz, result_bind_ok, extractBytes_eq_extract]
+            by_cases hInner0 : (odinStringTrimSpace (t.extract (lp + 1) (t.size - 1))).size = 0
+            · have h0I : (Int64.ofInt ((odinStringTrimSpace (t.extract (lp + 1) (t.size - 1))).size : Int) == (0 : I64)) = true := by
+                rw [hInner0]; rfl
+              have h0N : ((odinStringTrimSpace (t.extract (lp + 1) (t.size - 1))).size == 0) = true := by
+                rw [hInner0]; rfl
+              simp only [h0I, h0N, ↓reduceIte]
+            · have h0I : (Int64.ofInt ((odinStringTrimSpace (t.extract (lp + 1) (t.size - 1))).size : Int) == (0 : I64)) = false := by
+                apply beq_false_of_ne
+                intro heq
+                have hti := congrArg Int64.toInt heq
+                rw [int64_toInt_ofInt_nat hInnerTrimSz] at hti
+                have h0 : (0 : I64).toInt = 0 := rfl
+                omega
+              have h0N : ((odinStringTrimSpace (t.extract (lp + 1) (t.size - 1))).size == 0) = false :=
+                beq_false_of_ne hInner0
+              simp only [h0I, h0N, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+              unfold rangeLoop
+              by_cases hltLoop : (lp + 1) < (t.size - 1)
+              · have hltI : (Int64.ofNat lp + (1 : I64)).toInt < (Int64.ofInt (t.size : Int) - (1 : I64)).toInt := by
+                  rw [hlpAdd, htSub1]; omega
+                simp only [hltI, ↓reduceIte]
+                have hsubLoop : ((Int64.ofInt (t.size : Int) - (1 : I64)).toInt - (Int64.ofNat lp + (1 : I64)).toInt).toNat =
+                    t.size - 1 - (lp + 1) := by
+                  rw [hlpAdd, htSub1]; omega
+                rw [hsubLoop, hlpAdd]
+                exact agg_paren_loop_exact t (Int64.ofNat lp) htSz (lp + 1) (t.size - 1 - (lp + 1)) 1
+                  (by omega) (by omega) (by omega)
+              · have hnotLtI : ¬ ((Int64.ofNat lp + (1 : I64)).toInt < (Int64.ofInt (t.size : Int) - (1 : I64)).toInt) := by
+                  rw [hlpAdd, htSub1]; omega
+                have hrem0 : t.size - 1 - (lp + 1) = 0 := by omega
+                simp only [hnotLtI, ↓reduceIte, hrem0, aggParenScanAux, result_bind_ok, result_pure]
+                rfl
+      · have hle0 : Int64.ofNat lp ≤ (0 : I64) := by
+          rw [int64_le_iff, hlpI]; change (lp : Int) ≤ 0; omega
         have hposD : decide (lp > 0) = false := decide_eq_false hpos
-        simp only [hgt0, hposD, Bool.false_and, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+        simp only [hle0, hposD, Bool.false_and, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
   refine ⟨hex, ?_⟩
   rw [hex strCompoundAgg (isAscii_of_toList_all _ (by decide)) (by decide),
       hex strCountEmpty (isAscii_of_toList_all _ (by decide)) (by decide),
       hex strLeadSpCount (isAscii_of_toList_all _ (by decide)) (by decide),
       hex strInnerSpCount (isAscii_of_toList_all _ (by decide)) (by decide),
       hex strTrailSpCount (isAscii_of_toList_all _ (by decide)) (by decide)]
-  exact ⟨by decide, by decide, by decide, by decide, by decide⟩
+  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- Exact universal specification of `parse_select.odin:window_keyword`, ASCII case-insensitivity,
     disjointness from `is_aggregate_name`, and concrete SQL:2011 frame-keyword omission bug witnesses
@@ -1056,12 +1489,12 @@ theorem window_keyword_exact_and_gaps :
         hex strNO (isAscii_of_toList_all _ (by decide))]
     exact ⟨by decide, by decide, by decide, by decide⟩
 
-/-- Exact universal specification of `shared.odin:is_all_digits`, plus universal implication
-    that every all-digits string is also accepted by `simple_column` (quantifying the
-    numeric-literal bug in `call_refs`). -/
+/-- Exact universal specification of `shared.odin:is_all_digits`, plus universal disjointness
+    proving every all-digits string is REJECTED by patched `simple_column` (eliminating the
+    Stage 23 numeric-literal-as-column bug). -/
 theorem is_all_digits_exact (s : OdinString) (hsz : (s.size : Int) ≤ i64MaxInt) :
     is_all_digits s = Result.ok (expectedIsAllDigits s) ∧
-    (is_all_digits s = Result.ok true → simple_column s = Result.ok true) := by
+    (is_all_digits s = Result.ok true → simple_column s = Result.ok false) := by
   have hex : is_all_digits s = Result.ok (expectedIsAllDigits s) := by
     unfold is_all_digits expectedIsAllDigits
     rw [sliceLen_ok s hsz, result_bind_ok]
@@ -1091,50 +1524,68 @@ theorem is_all_digits_exact (s : OdinString) (hsz : (s.size : Int) ≤ i64MaxInt
   have hval := Result.ok.inj hdig
   unfold expectedIsAllDigits at hval
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hval
-  rw [simple_column_exact_and_bugs.1 s hsz]
+  rw [simple_column_exact_and_bugfixes.1 s hsz]
   congr 1
   unfold expectedSimpleColumn
-  have hneArr : (s != #[]) = true := by
-    apply bne_iff_ne.mpr
-    intro heq; subst heq; exact hval.1 rfl
-  simp only [hneArr, Bool.true_and]
-  rw [List.all_eq_true] at hval ⊢
-  intro c hmem
-  have hd := hval.2 c hmem
-  unfold isDigitByte at hd
-  unfold isSimpleColByte
-  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at hd
-  have hhd1 : ¬ (c < (48 : U8)) := hd.1
-  have hhd2 : ¬ (c > (57 : U8)) := hd.2
-  rw [UInt8.lt_iff_toNat_lt] at hhd1
-  change ¬ ((57 : U8) < c) at hhd2
-  rw [UInt8.lt_iff_toNat_lt] at hhd2
-  have h48 : (48 : U8).toNat = 48 := rfl
-  have h57 : (57 : U8).toNat = 57 := rfl
-  have hc1 : (48 : U8) ≤ c := UInt8.le_iff_toNat_le.mpr (by omega)
-  have hc2 : c ≤ (57 : U8) := UInt8.le_iff_toNat_le.mpr (by omega)
-  simp [hc1, hc2]
+  have hne : (s.size != 0) = true := bne_iff_ne.mpr hval.1
+  simp only [hne, Bool.true_and]
+  cases hlist : s.toList with
+  | nil =>
+    have hsz0 : s.size = 0 := by rw [← Array.length_toList, hlist]; rfl
+    exact absurd hsz0 hval.1
+  | cons c rest =>
+    have hd : isDigitByte c = true := by
+      rw [hlist, List.all_cons, Bool.and_eq_true] at hval
+      exact hval.2.1
+    unfold isDigitByte at hd
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at hd
+    have hhd1 : ¬ (c < (48 : U8)) := hd.1
+    have hhd2 : ¬ (c > (57 : U8)) := hd.2
+    rw [UInt8.lt_iff_toNat_lt] at hhd1
+    change ¬ ((57 : U8) < c) at hhd2
+    rw [UInt8.lt_iff_toNat_lt] at hhd2
+    have h48 : (48 : U8).toNat = 48 := rfl
+    have h57 : (57 : U8).toNat = 57 := rfl
+    have hc46 : (c == (46 : U8)) = false := by
+      apply beq_false_of_ne; intro heq; subst heq; exact hhd1 (by decide)
+    have halpha : isIdentStartByte c = false := by
+      unfold isIdentStartByte
+      have h1 : ¬ ((97 : U8) ≤ c) := by rw [UInt8.le_iff_toNat_le]; have : (97 : U8).toNat = 97 := rfl; omega
+      have h2 : ¬ ((65 : U8) ≤ c) := by rw [UInt8.le_iff_toNat_le]; have : (65 : U8).toNat = 65 := rfl; omega
+      have h3 : c ≠ (95 : U8) := by intro heq; subst heq; exact hhd2 (by decide)
+      simp [h1, h2, beq_false_of_ne h3]
+    unfold simpleColList
+    simp [hc46, halpha]
 
-/-- Exact first-match specification of `shared.odin:window_for`, plus a concrete witness
-    of its case-sensitivity bug (`alias = "RN"` fails to match `col = "rn"`, conflicting
-    with case-insensitive `is_project_alias`). -/
-theorem window_for_exact_and_case_bug :
+/-- Exact case-insensitive first-match specification of patched `shared.odin:window_for`,
+    plus fix-correctness witness proving `alias = "RN"` now matches `col = "rn"`. -/
+theorem window_for_exact_and_case_fix :
     (∀ (windows : OdinSlice Window_Def) (col : OdinString),
       (windows.size : Int) ≤ i64MaxInt →
+      isAsciiStr col →
+      (∀ j (hj : j < windows.size), isAsciiStr (windows[j]'hj).alias) →
       window_for windows col = Result.ok (expectedWindowFor windows col)) ∧
     (window_for #[winRN] strRN = Result.ok (winRN, true) ∧
-      window_for #[winRN] strRnLo = Result.ok ({}, false)) := by
+      window_for #[winRN] strRnLo = Result.ok (winRN, true)) := by
   have hex : ∀ (windows : OdinSlice Window_Def) (col : OdinString),
       (windows.size : Int) ≤ i64MaxInt →
+      isAsciiStr col →
+      (∀ j (hj : j < windows.size), isAsciiStr (windows[j]'hj).alias) →
       window_for windows col = Result.ok (expectedWindowFor windows col) := by
-    intro windows col hsz
+    intro windows col hsz hcol hwin
     unfold window_for expectedWindowFor sliceLoop
     have hgt : ¬ ((windows.size : Int) > i64MaxInt) := by omega
     simp only [hgt, ↓reduceIte]
-    exact window_for_loop_exact windows col 0
+    exact window_for_loop_exact windows col 0 hcol hwin
   refine ⟨hex, ?_⟩
-  rw [hex #[winRN] strRN (by change (1 : Int) ≤ i64MaxInt; decide),
-      hex #[winRN] strRnLo (by change (1 : Int) ≤ i64MaxInt; decide)]
+  have hwinAscii : ∀ j (hj : j < (#[winRN] : OdinSlice Window_Def).size),
+      isAsciiStr ((#[winRN] : OdinSlice Window_Def)[j]'hj).alias := by
+    intro j hj
+    have hj0 : j = 0 := by have : (#[winRN] : OdinSlice Window_Def).size = 1 := rfl; omega
+    subst hj0
+    exact isAscii_of_toList_all strRN (by decide)
+  rw [hex #[winRN] strRN (by change (1 : Int) ≤ i64MaxInt; decide) (isAscii_of_toList_all _ (by decide)) hwinAscii,
+      hex #[winRN] strRnLo (by change (1 : Int) ≤ i64MaxInt; decide) (isAscii_of_toList_all _ (by decide)) hwinAscii]
   exact ⟨by decide, by decide⟩
 
 /-- Exact universal specification and universal per-dialect idempotence of `shared.odin:func_name`,

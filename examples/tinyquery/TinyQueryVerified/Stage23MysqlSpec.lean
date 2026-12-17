@@ -41,7 +41,13 @@ def sTsPart6 : OdinString := #[59, 32, 83, 69, 76, 69, 67, 84, 32, 39]
 def sTsPart8 : OdinString := #[39, 59, 32]
 def sSemi : OdinString := #[59]
 def sSpaceUnsigned : OdinString := #[32, 117, 110, 115, 105, 103, 110, 101, 100]
+def sTabUnsigned : OdinString := #[9, 117, 110, 115, 105, 103, 110, 101, 100]
 def sSpaceZerofill : OdinString := #[32, 122, 101, 114, 111, 102, 105, 108, 108]
+def sTabZerofill : OdinString := #[9, 122, 101, 114, 111, 102, 105, 108, 108]
+def sSpaceSigned : OdinString := #[32, 115, 105, 103, 110, 101, 100]
+def sTabSigned : OdinString := #[9, 115, 105, 103, 110, 101, 100]
+def sDoublePrecision : OdinString := #[100, 111, 117, 98, 108, 101, 32, 112, 114, 101, 99, 105, 115, 105, 111, 110]
+def sSemiCutset : OdinString := #[59, 32, 9, 13, 10]
 def sTinyint : OdinString := #[116, 105, 110, 121, 105, 110, 116]
 def sSmallint : OdinString := #[115, 109, 97, 108, 108, 105, 110, 116]
 def sMediumint : OdinString := #[109, 101, 100, 105, 117, 109, 105, 110, 116]
@@ -78,7 +84,7 @@ def wIntTabUnsigned : OdinString := #[105, 110, 116, 9, 117, 110, 115, 105, 103,
 def wIntUpper : OdinString := #[73, 78, 84]
 def wFloatUpper : OdinString := #[70, 76, 79, 65, 84]
 
-/-- Reference specification of `mysql.odin:base_type`. -/
+/-- Reference specification of `mysql.odin:base_type` (patched). -/
 def baseTypeSpec (t : OdinString) : OdinString :=
   let b0 := asciiToLowerStr (odinStringTrimSpace t)
   let b1 :=
@@ -87,28 +93,32 @@ def baseTypeSpec (t : OdinString) : OdinString :=
     | none => b0
   let b2 := odinStringTrimSpace b1
   let b3 :=
-    if hasSuffixSpec b2 sSpaceUnsigned then
+    if hasSuffixSpec b2 sSpaceZerofill || hasSuffixSpec b2 sTabZerofill then
       odinStringTrimSpace (b2.extract 0 (b2.size - 9))
     else b2
-  if hasSuffixSpec b3 sSpaceZerofill then
-    odinStringTrimSpace (b3.extract 0 (b3.size - 9))
-  else b3
+  let b4 :=
+    if hasSuffixSpec b3 sSpaceUnsigned || hasSuffixSpec b3 sTabUnsigned then
+      odinStringTrimSpace (b3.extract 0 (b3.size - 9))
+    else if hasSuffixSpec b3 sSpaceSigned || hasSuffixSpec b3 sTabSigned then
+      odinStringTrimSpace (b3.extract 0 (b3.size - 7))
+    else b3
+  if b4 == sDoublePrecision then b4.extract 0 6 else b4
 
-/-- Reference specification of `mysql.odin:is_int_type`. -/
+/-- Reference specification of `mysql.odin:is_int_type` (patched: trimmed & case-insensitive). -/
 def isIntTypeSpec (t : OdinString) : Bool :=
-  t == sTinyint || t == sSmallint || t == sMediumint || t == sInt ||
-  t == sInteger || t == sBigint || t == sBit || t == sYear
+  let s := asciiToLowerStr (odinStringTrimSpace t)
+  s == sTinyint || s == sSmallint || s == sMediumint || s == sInt ||
+  s == sInteger || s == sBigint || s == sBit || s == sYear
 
-/-- Reference specification of `mysql.odin:is_float_type`. -/
+/-- Reference specification of `mysql.odin:is_float_type` (patched: trimmed, case-insensitive, includes `double precision`). -/
 def isFloatTypeSpec (t : OdinString) : Bool :=
-  t == sFloat || t == sDouble || t == sReal
+  let s := asciiToLowerStr (odinStringTrimSpace t)
+  s == sFloat || s == sDouble || s == sDoublePrecision || s == sReal
 
-/-- Stripped query body computed by `mysql.odin:typed_script`. -/
+/-- Stripped query body computed by `mysql.odin:typed_script` (patched: trims all trailing `;` & whitespace). -/
 def typedScriptBody (sql : OdinString) : OdinString :=
   let b0 := odinStringTrimSpace sql
-  if hasSuffixSpec b0 sSemi then
-    odinStringTrimSpace (b0.extract 0 (b0.size - 1))
-  else b0
+  odinStringTrimRightAux b0 sSemiCutset b0.size
 
 /-- Fixed framing chunks of `mysql.odin:typed_script`. -/
 def sTypedPrefix : OdinString := sTsPart0 ++ sProbeTable ++ sTsPart2

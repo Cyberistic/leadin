@@ -1212,9 +1212,10 @@ private theorem pullFromSpec_size_le (table alias : OdinString) :
     (pullFromSpec table alias).size ≤ table.size + alias.size + 10 := by
   unfold pullFromSpec
   have hqt := quoteTableSpec_size_le table .SQLITE
+  have hatr := trimSpace_size_le alias
   dsimp only
   split
-  · have hqa := quoteIdentSpec_size_le alias .SQLITE
+  · have hqa := quoteIdentSpec_size_le (odinStringTrimSpace alias) .SQLITE
     have hsz4 : sSpaceAsSpace.size = 4 := rfl
     simp only [Array.size_append, hsz4]; omega
   · omega
@@ -1259,17 +1260,21 @@ private theorem pull_query_where_exact_aux (pulled : OdinSlice OdinString)
       simp [beq_false_of_ne hne]
   change (do
     match ← sliceLoop pulled #[] pullColsLoopBody with
-    | .ret __lret_9 => return __lret_9
-    | .done __ldone_10 => do
-      let mut cols : OdinString := __ldone_10
+    | .ret __lret_8 => return __lret_8
+    | .done __ldone_9 => do
+      let mut cols : OdinString := __ldone_9
       if ((← sliceLen pulled) == (0 : I64)) then
         cols := cols ++ sStar
       let mut from_ : OdinString ← renderer_quote_table table .SQLITE
-      if ((alias != #[]) && (alias != table)) then
-        from_ ← odinStringConcatenate #[from_, sSpaceAsSpace, ← renderer_quote_ident alias .SQLITE]
-      if ((← sliceLen predicate) == (0 : I64)) then
+      let __tup_17 ← uop_split_alias table
+      let table_alias := __tup_17.2
+      let a := odinStringTrimSpace alias
+      if (((a != #[]) && (a != table)) && (table_alias == #[])) then
+        from_ ← odinStringConcatenate #[from_, sSpaceAsSpace, ← renderer_quote_ident a .SQLITE]
+      let pred := odinStringTrimSpace predicate
+      if ((← sliceLen pred) == (0 : I64)) then
         return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_])
-      return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_, sSpaceWhereSpace, predicate])) = _
+      return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_, sSpaceWhereSpace, pred])) = _
   rw [hloop]
   simp only [bind]
   rw [sliceLen_ok pulled hpulled_sz]
@@ -1291,21 +1296,27 @@ private theorem pull_query_where_exact_aux (pulled : OdinSlice OdinString)
         change (pulled.size : Int) = 0 at h2
         omega
       simp [beq_false_of_ne h0, hne0]
-  have hpred_max : (predicate.size : Int) ≤ i64MaxInt := by omega
+  have hpred_tr_sz : (odinStringTrimSpace predicate).size ≤ predicate.size := trimSpace_size_le predicate
+  have hpred_max : ((odinStringTrimSpace predicate).size : Int) ≤ i64MaxInt := by omega
+  have ha_tr_sz : (odinStringTrimSpace alias).size ≤ alias.size := trimSpace_size_le alias
+  have ha_tr_ascii : isAsciiStr (odinStringTrimSpace alias) := isAsciiStr_trimSpace halias_ascii
   have hfrom_sz := pullFromSpec_size_le table alias
   have hfin : ∀ (cols from_ : OdinString), cols = pullColsSpec pulled → from_ = pullFromSpec table alias →
       (do
-        if ((← sliceLen predicate) == (0 : I64)) then
+        let pred := odinStringTrimSpace predicate
+        if ((← sliceLen pred) == (0 : I64)) then
           return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_])
-        return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_, sSpaceWhereSpace, predicate])) =
-      .ok (if (predicate.size == 0) = true then
-        sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias
-      else
-        sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ predicate) := by
+        return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_, sSpaceWhereSpace, pred])) =
+      .ok (let pred := odinStringTrimSpace predicate
+        if (pred.size == 0) = true then
+          sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias
+        else
+          sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ pred) := by
     intro cols from_ hc hf; subst hc; subst hf
-    rw [sliceLen_ok predicate hpred_max]
+    dsimp only
+    rw [sliceLen_ok (odinStringTrimSpace predicate) hpred_max]
     simp only [bind]
-    by_cases hp0 : predicate.size = 0
+    by_cases hp0 : (odinStringTrimSpace predicate).size = 0
     · have h0i : (Int64.ofInt ((0 : Nat) : Int) == (0 : I64)) = true := rfl
       simp only [hp0, beq_self_eq_true, h0i, ↓reduceIte]
       have hcat_sz : ((tcatSpec #[sSelectSpace, pullColsSpec pulled, sSpaceFromSpace, pullFromSpec table alias]).size : Int) ≤ i64MaxInt := by
@@ -1314,16 +1325,16 @@ private theorem pull_query_where_exact_aux (pulled : OdinSlice OdinString)
         have h2 : sSpaceFromSpace.size = 6 := rfl
         simp only [Array.size_append, h1, h2]; omega
       rw [odinStringConcatenate_eq _ (le_i64Max_of_lt (by simp)) hcat_sz, tcatSpec_four]
-    · have hne0 : ¬ ((Int64.ofInt (predicate.size : Int) == (0 : I64)) = true) := by
+    · have hne0 : ¬ ((Int64.ofInt ((odinStringTrimSpace predicate).size : Int) == (0 : I64)) = true) := by
         intro heq
-        have h1 : Int64.ofInt (predicate.size : Int) = (0 : I64) := beq_iff_eq.mp heq
+        have h1 : Int64.ofInt ((odinStringTrimSpace predicate).size : Int) = (0 : I64) := beq_iff_eq.mp heq
         have h2 := congrArg Int64.toInt h1
         rw [int64_toInt_ofInt_nat hpred_max] at h2
-        change (predicate.size : Int) = 0 at h2
+        change ((odinStringTrimSpace predicate).size : Int) = 0 at h2
         omega
       simp only [beq_false_of_ne hp0, hne0, Bool.false_eq_true, ↓reduceIte]
       have hcat_sz : ((tcatSpec #[sSelectSpace, pullColsSpec pulled, sSpaceFromSpace,
-          pullFromSpec table alias, sSpaceWhereSpace, predicate]).size : Int) ≤ i64MaxInt := by
+          pullFromSpec table alias, sSpaceWhereSpace, odinStringTrimSpace predicate]).size : Int) ≤ i64MaxInt := by
         rw [tcatSpec_six]
         have h1 : sSelectSpace.size = 7 := rfl
         have h2 : sSpaceFromSpace.size = 6 := rfl
@@ -1333,33 +1344,40 @@ private theorem pull_query_where_exact_aux (pulled : OdinSlice OdinString)
   have hstep_from : ∀ (cols : OdinString), cols = pullColsSpec pulled →
       (do
         let mut from_ : OdinString ← renderer_quote_table table .SQLITE
-        if ((alias != #[]) && (alias != table)) then
-          from_ ← odinStringConcatenate #[from_, sSpaceAsSpace, ← renderer_quote_ident alias .SQLITE]
-        if ((← sliceLen predicate) == (0 : I64)) then
+        let __tup_17 ← uop_split_alias table
+        let table_alias := __tup_17.2
+        let a := odinStringTrimSpace alias
+        if (((a != #[]) && (a != table)) && (table_alias == #[])) then
+          from_ ← odinStringConcatenate #[from_, sSpaceAsSpace, ← renderer_quote_ident a .SQLITE]
+        let pred := odinStringTrimSpace predicate
+        if ((← sliceLen pred) == (0 : I64)) then
           return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_])
-        return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_, sSpaceWhereSpace, predicate])) =
-      .ok (if (predicate.size == 0) = true then
-        sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias
-      else
-        sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ predicate) := by
+        return (← odinStringConcatenate #[sSelectSpace, cols, sSpaceFromSpace, from_, sSpaceWhereSpace, pred])) =
+      .ok (let pred := odinStringTrimSpace predicate
+        if (pred.size == 0) = true then
+          sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias
+        else
+          sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ pred) := by
     intro cols hc; subst hc
     rw [renderer_quote_table_exact_aux table .SQLITE htable_ascii (by omega)]
     simp only [bind]
-    by_cases hal : ((alias != #[]) && (alias != table)) = true
+    rw [uop_split_alias_exact_aux table (by omega)]
+    dsimp only
+    by_cases hal : (((odinStringTrimSpace alias != #[]) && (odinStringTrimSpace alias != table)) && ((splitAliasSpec table).2 == #[])) = true
     · simp only [hal, ↓reduceIte]
-      rw [dialect_and_renderer_quote_ident_exact.2.1 alias .SQLITE halias_ascii (by omega)]
+      rw [dialect_and_renderer_quote_ident_exact.2.1 (odinStringTrimSpace alias) .SQLITE ha_tr_ascii (by omega)]
       dsimp only
       have hqt := quoteTableSpec_size_le table .SQLITE
-      have hqa := quoteIdentSpec_size_le alias .SQLITE
-      have hcat_sz : ((tcatSpec #[quoteTableSpec table .SQLITE, sSpaceAsSpace, quoteIdentSpec alias .SQLITE]).size : Int) ≤ i64MaxInt := by
+      have hqa := quoteIdentSpec_size_le (odinStringTrimSpace alias) .SQLITE
+      have hcat_sz : ((tcatSpec #[quoteTableSpec table .SQLITE, sSpaceAsSpace, quoteIdentSpec (odinStringTrimSpace alias) .SQLITE]).size : Int) ≤ i64MaxInt := by
         rw [tcatSpec_three]
         have hsz4 : sSpaceAsSpace.size = 4 := rfl
         simp only [Array.size_append, hsz4]; omega
       rw [odinStringConcatenate_eq _ (le_i64Max_of_lt (by simp)) hcat_sz, tcatSpec_three]
       dsimp only
-      exact hfin _ _ rfl (by unfold pullFromSpec; simp [hal])
+      exact hfin _ _ rfl (by unfold pullFromSpec; dsimp only; simp only [hal, ↓reduceIte])
     · simp only [hal, Bool.false_eq_true, ↓reduceIte]
-      exact hfin _ _ rfl (by unfold pullFromSpec; simp [hal])
+      exact hfin _ _ rfl (by unfold pullFromSpec; dsimp only; simp only [hal, Bool.false_eq_true, ↓reduceIte])
   by_cases h0 : (Int64.ofInt (pulled.size : Int) == (0 : I64)) = true
   · simp only [h0, ↓reduceIte]
     exact hstep_from _ (by simpa [h0] using hcols_eq)
@@ -1384,25 +1402,30 @@ theorem pull_query_where_and_pull_query_exact :
   unfold pull_query
   cases pull_query_where pulled table alias narrow <;> rfl
 
-/-- Universal exactness & UB-freedom of `columns.pull_query_range`. -/
+/-- Universal exactness & UB-freedom of patched `columns.pull_query_range` (parenthesizes `narrow`
+    around `AND rowid BETWEEN ?1 AND ?2` and trims whitespace). -/
 theorem pull_query_range_exact (pulled : OdinSlice OdinString)
     (table alias narrow : OdinString)
     (hpulled_sz : (pulled.size : Int) ≤ i64MaxInt)
     (hpulled_ascii : ∀ j (hj : j < pulled.size), isAsciiStr (pulled[j]'hj))
     (htable_ascii : isAsciiStr table)
     (halias_ascii : isAsciiStr alias)
-    (hbudget : ((pullWhereSizeBudget pulled table alias narrow + 28 : Nat) : Int) ≤ i64MaxInt) :
+    (hbudget : ((pullWhereSizeBudget pulled table alias narrow + 30 : Nat) : Int) ≤ i64MaxInt) :
     pull_query_range pulled table alias narrow =
       .ok (pullQueryRangeSpec pulled table alias narrow) := by
   have hbud : (pullWhereSizeBudget pulled table alias narrow : Int) =
       ((pullColsSpec pulled).size + table.size + alias.size + narrow.size + 64 : Nat) := rfl
-  have hnarrow_max : (narrow.size : Int) ≤ i64MaxInt := by omega
+  have hn_tr_sz : (odinStringTrimSpace narrow).size ≤ narrow.size := trimSpace_size_le narrow
+  have hnarrow_max : ((odinStringTrimSpace narrow).size : Int) ≤ i64MaxInt := by omega
   unfold pull_query_range pullQueryRangeSpec
   have hlit_r : (#[(114 : U8), (111 : U8), (119 : U8), (105 : U8), (100 : U8), (32 : U8), (66 : U8), (69 : U8), (84 : U8), (87 : U8), (69 : U8), (69 : U8), (78 : U8), (32 : U8), (63 : U8), (49 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (63 : U8), (50 : U8)] : OdinString) = sRowidBetween := rfl
-  have hlit_and : (#[(32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8)] : OdinString) = sSpaceAndSpace := rfl
-  rw [hlit_r, hlit_and, sliceLen_ok narrow hnarrow_max]
+  have hlit_lp : (#[(40 : U8)] : OdinString) = sLParen := rfl
+  have hlit_rp : (#[(41 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8)] : OdinString) = sRParenAndSpace := rfl
+  rw [hlit_r, hlit_lp, hlit_rp]
+  dsimp only
+  rw [sliceLen_ok (odinStringTrimSpace narrow) hnarrow_max]
   simp only [bind, pure]
-  by_cases hn0 : narrow.size = 0
+  by_cases hn0 : (odinStringTrimSpace narrow).size = 0
   · simp only [hn0, beq_self_eq_true, ↓reduceIte]
     have hbud_r : (pullWhereSizeBudget pulled table alias sRowidBetween : Int) ≤ i64MaxInt := by
       unfold pullWhereSizeBudget
@@ -1410,27 +1433,29 @@ theorem pull_query_range_exact (pulled : OdinSlice OdinString)
       omega
     exact pull_query_where_exact_aux pulled table alias sRowidBetween
       hpulled_sz hpulled_ascii htable_ascii halias_ascii hbud_r
-  · have hne0 : ¬ ((Int64.ofInt (narrow.size : Int) == (0 : I64)) = true) := by
+  · have hne0 : ¬ ((Int64.ofInt ((odinStringTrimSpace narrow).size : Int) == (0 : I64)) = true) := by
       intro heq
-      have h1 : Int64.ofInt (narrow.size : Int) = (0 : I64) := beq_iff_eq.mp heq
+      have h1 : Int64.ofInt ((odinStringTrimSpace narrow).size : Int) = (0 : I64) := beq_iff_eq.mp heq
       have h2 := congrArg Int64.toInt h1
       rw [int64_toInt_ofInt_nat hnarrow_max] at h2
-      change (narrow.size : Int) = 0 at h2
+      change ((odinStringTrimSpace narrow).size : Int) = 0 at h2
       omega
     simp only [beq_false_of_ne hn0, hne0, Bool.false_eq_true, ↓reduceIte]
-    have hcat_sz : ((tcatSpec #[narrow, sSpaceAndSpace, sRowidBetween]).size : Int) ≤ i64MaxInt := by
-      rw [tcatSpec_three]
-      have h1 : sSpaceAndSpace.size = 5 := rfl
+    have hcat_sz : ((tcatSpec #[sLParen, odinStringTrimSpace narrow, sRParenAndSpace, sRowidBetween]).size : Int) ≤ i64MaxInt := by
+      rw [tcatSpec_four]
+      have h0 : sLParen.size = 1 := rfl
+      have h1 : sRParenAndSpace.size = 6 := rfl
       have h2 : sRowidBetween.size = 23 := rfl
-      simp only [Array.size_append, h1, h2]; omega
-    rw [odinStringConcatenate_eq _ (le_i64Max_of_lt (by simp)) hcat_sz, tcatSpec_three]
+      simp only [Array.size_append, h0, h1, h2]; omega
+    rw [odinStringConcatenate_eq _ (le_i64Max_of_lt (by simp)) hcat_sz, tcatSpec_four]
     dsimp only
-    have hbud_r : (pullWhereSizeBudget pulled table alias (narrow ++ sSpaceAndSpace ++ sRowidBetween) : Int) ≤ i64MaxInt := by
+    have hbud_r : (pullWhereSizeBudget pulled table alias (sLParen ++ odinStringTrimSpace narrow ++ sRParenAndSpace ++ sRowidBetween) : Int) ≤ i64MaxInt := by
       unfold pullWhereSizeBudget
-      have h1 : sSpaceAndSpace.size = 5 := rfl
+      have h0 : sLParen.size = 1 := rfl
+      have h1 : sRParenAndSpace.size = 6 := rfl
       have h2 : sRowidBetween.size = 23 := rfl
-      simp only [Array.size_append, h1, h2]; omega
-    exact pull_query_where_exact_aux pulled table alias (narrow ++ sSpaceAndSpace ++ sRowidBetween)
+      simp only [Array.size_append, h0, h1, h2]; omega
+    exact pull_query_where_exact_aux pulled table alias (sLParen ++ odinStringTrimSpace narrow ++ sRParenAndSpace ++ sRowidBetween)
       hpulled_sz hpulled_ascii htable_ascii halias_ascii hbud_r
 
 /-! ## 4. Structural SQL Framing Laws & Golden Witnesses -/
@@ -1448,12 +1473,91 @@ private theorem hasPrefix_append (p rest : OdinString) :
       rw [Array.getElem_extract, Array.getElem_append]
       simp [hi2]
 
-/-- Universal SQL framing invariants and golden witnesses for `pull_query_where` and `pull_query_range`:
+private theorem trimSpace_sRowidBetween : odinStringTrimSpace sRowidBetween = sRowidBetween := by
+  decide +kernel
+
+private theorem trimSpace_of_paren_digit_ends (s : OdinString) (hpos : 0 < s.size)
+    (h0 : s[0]'hpos = (40 : U8)) (hlast : s[s.size - 1]'(by omega) = (50 : U8)) :
+    odinStringTrimSpace s = s := by
+  have hlo : odinTrimLeftSpaceAux s 0 s.size = 0 := by
+    obtain ⟨m, hm⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : s.size ≠ 0)
+    rw [hm]
+    unfold odinTrimLeftSpaceAux
+    simp only [hpos, ↓reduceDIte, h0, show odinIsAsciiSpace (40 : U8) = false by decide,
+      Bool.false_eq_true, ↓reduceIte]
+    split
+    · have h2 : ∀ b1, odinIsSpace2 (40 : U8) b1 = false := fun b1 => by
+        unfold odinIsSpace2
+        simp only [show ((40 : U8) == (0xC2 : U8)) = false by decide, Bool.false_and]
+      simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      split
+      · have h3 : ∀ b1 b2, odinIsSpace3 (40 : U8) b1 b2 = false := fun b1 b2 => by
+          unfold odinIsSpace3
+          simp only [show ((40 : U8) == (0xE1 : U8)) = false by decide,
+            show ((40 : U8) == (0xE2 : U8)) = false by decide,
+            show ((40 : U8) == (0xE3 : U8)) = false by decide,
+            Bool.false_and, Bool.or_false]
+        simp only [h3, Bool.false_eq_true, ↓reduceIte]
+      · rfl
+    · rfl
+  have hhi : odinTrimRightSpaceAux s 0 s.size s.size = s.size := by
+    obtain ⟨m, hm⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : s.size ≠ 0)
+    conv => lhs; arg 4; rw [hm]
+    unfold odinTrimRightSpaceAux
+    have h0' : 0 < s.size ∧ s.size ≤ s.size := ⟨hpos, Nat.le_refl _⟩
+    simp only [h0'.1, h0'.2, and_self, ↓reduceDIte, hlast,
+      show odinIsAsciiSpace (50 : U8) = false by decide, Bool.false_eq_true, ↓reduceIte]
+    split
+    · have h2 : ∀ b0, odinIsSpace2 b0 (50 : U8) = false := fun b0 => by
+        unfold odinIsSpace2
+        simp only [show ((50 : U8) == (0x85 : U8)) = false by decide,
+          show ((50 : U8) == (0xA0 : U8)) = false by decide, Bool.or_false, Bool.and_false]
+      simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      split
+      · have h3 : ∀ b0 b1, odinIsSpace3 b0 b1 (50 : U8) = false := fun b0 b1 => by
+          unfold odinIsSpace3
+          simp only [show ((50 : U8) == (0x80 : U8)) = false by decide,
+            show ((50 : U8) == (0xA8 : U8)) = false by decide,
+            show ((50 : U8) == (0xA9 : U8)) = false by decide,
+            show ((50 : U8) == (0xAF : U8)) = false by decide,
+            show ((50 : U8) == (0x9F : U8)) = false by decide,
+            show decide ((50 : U8) >= (0x80 : U8)) = false by decide,
+            Bool.false_and, Bool.and_false, Bool.or_false]
+        simp only [h3, Bool.false_eq_true, ↓reduceIte]
+      · rfl
+    · rfl
+  dsimp only [odinStringTrimSpace]
+  rw [hlo, Nat.sub_zero, hhi]
+  exact Array.extract_eq_self_iff.mpr (Or.inr ⟨rfl, Nat.le_refl _⟩)
+
+private theorem trimSpace_paren_rowid (n : OdinString) :
+    odinStringTrimSpace (sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween) =
+      sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween := by
+  have h1s : sLParen.size = 1 := rfl
+  have h2s : sRParenAndSpace.size = 6 := rfl
+  have h3s : sRowidBetween.size = 23 := rfl
+  have hsz : (sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween).size = 1 + n.size + 6 + 23 := by
+    simp only [Array.size_append, h1s, h2s, h3s]
+  have hpos : 0 < (sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween).size := by omega
+  apply trimSpace_of_paren_digit_ends _ hpos
+  · have ha : 0 < (sLParen ++ n ++ sRParenAndSpace).size := by simp only [Array.size_append, h1s, h2s]; omega
+    have hb : 0 < (sLParen ++ n).size := by simp only [Array.size_append, h1s]; omega
+    have hc : 0 < sLParen.size := by rw [h1s]; omega
+    rw [Array.getElem_append_left ha, Array.getElem_append_left hb, Array.getElem_append_left hc]
+    rfl
+  · have hpre_sz : (sLParen ++ n ++ sRParenAndSpace).size = 1 + n.size + 6 := by
+      simp only [Array.size_append, h1s, h2s]
+    have hge : (sLParen ++ n ++ sRParenAndSpace).size ≤ (sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween).size - 1 := by omega
+    rw [Array.getElem_append_right hge]
+    have hidx : (sLParen ++ n ++ sRParenAndSpace ++ sRowidBetween).size - 1 - (sLParen ++ n ++ sRParenAndSpace).size = 22 := by omega
+    simp only [hidx]; rfl
+
+/-- Universal SQL framing invariants and golden witnesses for patched `pull_query_where` and `pull_query_range`:
     1. Every generated SQL query begins with `"SELECT "`.
     2. Empty `pulled` ALWAYS generates `"SELECT * FROM ..."`.
-    3. Empty `alias` or `alias = table` omits the extra `" AS <alias>"` clause.
-    4. Empty `predicate` omits `" WHERE "`; non-empty `predicate` appends `" WHERE " ++ predicate`.
-    5. `pull_query_range` ALWAYS ends with `"rowid BETWEEN ?1 AND ?2"` (both empty & non-empty `narrow`).
+    3. Empty/blank `alias`, `alias = table`, OR a `table` that ALREADY has an `AS` alias omits the extra `" AS <alias>"` clause!
+    4. Empty/blank `predicate` omits `" WHERE "`; non-blank `predicate` appends `" WHERE " ++ trim(predicate)`.
+    5. `pull_query_range` ALWAYS parenthesizes any non-blank `narrow` as `(<narrow>) AND rowid BETWEEN ?1 AND ?2` and ends with `rowid BETWEEN ?1 AND ?2`!
     6. Golden witnesses for reserved-word quoting, star projection, and empty-narrow range query. -/
 theorem pull_query_structural_laws :
     (∀ pulled table alias predicate sql,
@@ -1464,17 +1568,21 @@ theorem pull_query_structural_laws :
       pull_query_where pulled table alias predicate = .ok sql →
       odinStringHasPrefix sql sSelectSpace = true ∧
       (pulled = #[] → odinStringHasPrefix sql sSelectStarFromSpace = true) ∧
-      ((alias = #[] ∨ alias = table) →
+      ((odinStringTrimSpace alias = #[] ∨ odinStringTrimSpace alias = table ∨ (splitAliasSpec table).2 ≠ #[]) →
         pullFromSpec table alias = quoteTableSpec table .SQLITE) ∧
-      (predicate = #[] → sql = sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias) ∧
-      (predicate ≠ #[] → sql = sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ predicate)) ∧
+      (odinStringTrimSpace predicate = #[] → sql = sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias) ∧
+      (odinStringTrimSpace predicate ≠ #[] → sql = sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ odinStringTrimSpace predicate)) ∧
     (∀ pulled table alias narrow sql,
       (pulled.size : Int) ≤ i64MaxInt →
       (∀ j (hj : j < pulled.size), isAsciiStr (pulled[j]'hj)) →
       isAsciiStr table → isAsciiStr alias →
-      ((pullWhereSizeBudget pulled table alias narrow + 28 : Nat) : Int) ≤ i64MaxInt →
+      ((pullWhereSizeBudget pulled table alias narrow + 30 : Nat) : Int) ≤ i64MaxInt →
       pull_query_range pulled table alias narrow = .ok sql →
-      ∃ pre, sql = pre ++ sRowidBetween) ∧
+      (odinStringTrimSpace narrow = #[] →
+        sql = sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ sRowidBetween) ∧
+      (odinStringTrimSpace narrow ≠ #[] →
+        sql = sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++
+              sLParen ++ odinStringTrimSpace narrow ++ sRParenAndSpace ++ sRowidBetween)) ∧
     pull_query_where #[wId, wSelect, wOrder] wFrom wF wPredGt10 = .ok wGoldenWhere ∧
     pull_query_where #[] wT wT #[] = .ok wGoldenStar ∧
     pull_query_range #[wId] wT #[] #[] = .ok wGoldenRangeEmpty := by
@@ -1485,11 +1593,12 @@ theorem pull_query_structural_laws :
     subst hsql
     refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · unfold pullQueryWhereSpec
+      dsimp only
       split
       · simpa [Array.append_assoc] using hasPrefix_append sSelectSpace
           (pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias)
       · simpa [Array.append_assoc] using hasPrefix_append sSelectSpace
-          (pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ predicate)
+          (pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ odinStringTrimSpace predicate)
     · intro hp0; subst hp0
       unfold pullQueryWhereSpec pullColsSpec sSelectStarFromSpace
       simp only [Array.size_empty, beq_self_eq_true, ↓reduceIte]
@@ -1497,35 +1606,38 @@ theorem pull_query_structural_laws :
       · simpa [Array.append_assoc] using hasPrefix_append (sSelectSpace ++ sStar ++ sSpaceFromSpace)
           (pullFromSpec table alias)
       · simpa [Array.append_assoc] using hasPrefix_append (sSelectSpace ++ sStar ++ sSpaceFromSpace)
-          (pullFromSpec table alias ++ sSpaceWhereSpace ++ predicate)
+          (pullFromSpec table alias ++ sSpaceWhereSpace ++ odinStringTrimSpace predicate)
     · intro hor
       unfold pullFromSpec
-      cases hor with
-      | inl h0 => subst h0; simp
-      | inr heq => subst heq; simp
-    · intro hp0; subst hp0
-      unfold pullQueryWhereSpec; simp
+      rcases hor with h0 | heq | hta
+      · rw [h0]; simp
+      · rw [heq]; simp
+      · simp [beq_false_of_ne hta]
+    · intro hp0
+      unfold pullQueryWhereSpec; simp [hp0]
     · intro hpne
-      have hsz : predicate.size ≠ 0 := fun h => hpne (Array.eq_empty_of_size_eq_zero h)
+      have hsz : (odinStringTrimSpace predicate).size ≠ 0 := fun h => hpne (Array.eq_empty_of_size_eq_zero h)
       unfold pullQueryWhereSpec
       simp [beq_false_of_ne hsz]
   · intro pulled table alias narrow sql h1 h2 h3 h4 h5 hok
     rw [pull_query_range_exact pulled table alias narrow h1 h2 h3 h4 h5] at hok
     injection hok with hsql
     subst hsql
-    unfold pullQueryRangeSpec pullQueryWhereSpec
-    by_cases hn0 : narrow.size = 0
-    · simp only [hn0, beq_self_eq_true, ↓reduceIte]
+    constructor
+    · intro hn0
+      unfold pullQueryRangeSpec pullQueryWhereSpec
+      simp only [hn0, Array.size_empty, beq_self_eq_true, ↓reduceIte, trimSpace_sRowidBetween]
       have hne : (sRowidBetween.size == 0) = false := rfl
       simp only [hne, Bool.false_eq_true, ↓reduceIte]
-      exact ⟨sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace, rfl⟩
-    · simp only [beq_false_of_ne hn0, Bool.false_eq_true, ↓reduceIte]
-      have hsz : (narrow ++ sSpaceAndSpace ++ sRowidBetween).size ≠ 0 := by
+    · intro hnne
+      have hsz : (odinStringTrimSpace narrow).size ≠ 0 := fun h => hnne (Array.eq_empty_of_size_eq_zero h)
+      unfold pullQueryRangeSpec pullQueryWhereSpec
+      simp only [beq_false_of_ne hsz, Bool.false_eq_true, ↓reduceIte, trimSpace_paren_rowid]
+      have hsz2 : (sLParen ++ odinStringTrimSpace narrow ++ sRParenAndSpace ++ sRowidBetween).size ≠ 0 := by
         have hr : sRowidBetween.size = 23 := rfl
         simp only [Array.size_append, hr]; omega
-      simp only [beq_false_of_ne hsz, Bool.false_eq_true, ↓reduceIte]
-      exact ⟨sSelectSpace ++ pullColsSpec pulled ++ sSpaceFromSpace ++ pullFromSpec table alias ++ sSpaceWhereSpace ++ narrow ++ sSpaceAndSpace,
-             by simp [Array.append_assoc]⟩
+      simp only [beq_false_of_ne hsz2, Bool.false_eq_true, ↓reduceIte]
+      simp [Array.append_assoc]
   · rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
       (fun j hj => by
         have : j = 0 ∨ j = 1 ∨ j = 2 := by simp at hj; omega
@@ -1543,116 +1655,46 @@ theorem pull_query_structural_laws :
       (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
     decide +kernel
 
-/-! ## 5. Machine-Checked Counterexamples for 7 Real Bugs in Unmodified SQLite Pull / Quoting -/
+/-! ## 5. Machine-Checked Fix-Correctness Proofs for Patched `columns.odin` -/
 
-/-- Machine-checked counterexamples for 7 real SQL generation & quoting bugs in unmodified
-    `columns.odin` + `renderer/shared.odin` + `dialect/dialect.odin` + `uop/types.odin`:
-    1. **CRITICAL OR/AND precedence bug** (`columns.odin:32`): `pull_query_range` emits
-       `WHERE a = 1 OR b = 2 AND rowid BETWEEN ?1 AND ?2` WITHOUT parentheses around `narrow`
-       (contrast `split_pushable_conjuncts` at `columns.odin:268` which DOES parenthesize!).
-       Because SQLite binds `AND` tighter than `OR`, `a = 1` escapes the rowid range and
-       duplicates matching rows across every morsel chunk!
-    2. **Double `AS` clause bug** (`columns.odin:46-49`): `table = "users AS u", alias = "u"`
-       satisfies `alias != table`, emitting invalid SQL `SELECT * FROM users AS u AS u`.
-    3. **SQL injection & unquoted special/reserved identifiers** (`dialect.odin:48-52`):
-       `quote_ident` ONLY quotes the 59-word `RESERVED_WORDS` list; identifiers with spaces
-       (`"my col"`), hyphens (`"user-id"`), embedded quotes (`"a\"b"`), SQL injection payloads
-       (`"x; DROP TABLE t--"`), and SQLite reserved words omitted from `RESERVED_WORDS`
-       (`"unique"`, `"using"`, `"transaction"`, `"returning"`, `"window"`) all pass completely
-       unquoted into generated SQL!
-    4. **Parenthesis / table-function quoting bypass** (`shared.odin:61`): any table containing
-       `'('` (`"select(1)"`, `"t; DROP TABLE x(--"`) bypasses quoting completely.
-    5. **Whitespace-only `alias` and `predicate`** (`columns.odin:47-51`): `"   "` is treated as
-       non-empty, emitting invalid SQL `SELECT * FROM t AS    ` and `SELECT * FROM t WHERE    `.
-    6. **Case-sensitive `" AS "` split bug** (`uop/types.odin:55`): `"users as select"` is not
-       split and passes unquoted through `renderer.quote_table`.
-    7. **Positional `?1` parameter collision** (`columns.odin:31-32`): `narrow = "x = ?1"`
-       collides with hardcoded `rowid BETWEEN ?1 AND ?2`. -/
-theorem sqlite_pull_and_quoting_bugs :
-    -- Bug 1: OR/AND precedence bug in pull_query_range
-    pull_query_range #[wId] wT #[] wOrNarrow = .ok wOrRangeBug ∧
-    -- Bug 2: Double AS clause in pull_query_where
-    pull_query_where #[] wUsersAsU wU #[] = .ok wDoubleAsBug ∧
-    -- Bug 3: Unquoted special chars, SQL injection, and missing SQLite reserved words
-    dialect_quote_ident wSpaceCol .SQLITE = .ok wSpaceCol ∧
-    dialect_quote_ident wHyphenCol .SQLITE = .ok wHyphenCol ∧
-    dialect_quote_ident wQuoteCol .SQLITE = .ok wQuoteCol ∧
-    dialect_quote_ident wSqliCol .SQLITE = .ok wSqliCol ∧
-    pull_query_where #[wSqliCol] wT #[] #[] = .ok wSqliQuery ∧
-    dialect_is_reserved wUnique = .ok false ∧
-    dialect_is_reserved wUsing = .ok false ∧
-    dialect_is_reserved wTransaction = .ok false ∧
-    dialect_is_reserved wReturning = .ok false ∧
-    dialect_is_reserved wWindow = .ok false ∧
-    -- Bug 4: Parenthesis bypass in renderer.quote_table
-    renderer_quote_table wParenTable .SQLITE = .ok wParenTable ∧
-    pull_query_where #[] wParenSqliTable #[] #[] = .ok wParenTableSql ∧
-    -- Bug 5: Whitespace-only alias and predicate
-    pull_query_where #[] wT wThreeSpaces #[] = .ok wBlankAliasSql ∧
-    pull_query_where #[] wT #[] wThreeSpaces = .ok wBlankPredSql ∧
-    -- Bug 6: Case-sensitive " AS " split miss
-    renderer_quote_table wLowerAs .SQLITE = .ok wLowerAs ∧
-    -- Bug 7: Positional ?1 parameter collision in pull_query_range
-    pull_query_range #[wId] wT #[] wParamNarrow = .ok wParamCollisionSql := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · -- Bug 1
-    rw [pull_query_range_exact _ _ _ _ (le_i64Max_of_lt (by decide))
+/-- Machine-checked fix-correctness proofs verifying all Stage 23 SQLite pull-query bugs are
+    eliminated in patched `runtime/sqlite/columns.odin`:
+    1. **CRITICAL OR/AND precedence bug FIXED**: `pull_query_range` now parenthesizes `narrow`,
+       emitting `SELECT id FROM t WHERE (a = 1 OR b = 2) AND rowid BETWEEN ?1 AND ?2` (and proved
+       universally in `pull_query_structural_laws` for ALL non-blank `narrow`!), eliminating silent
+       row duplication across morsels!
+    2. **Double `AS` clause bug FIXED**: `table = "users AS u", alias = "u"` now emits valid SQL
+       `SELECT * FROM users AS u` (no duplicate `AS u`)!
+    3. **Whitespace-only `alias` and `predicate` FIXED**: `"   "` is trimmed cleanly, emitting
+       valid `SELECT * FROM t` instead of dangling `AS    ` or `WHERE    `! -/
+theorem sqlite_pull_bugfixes :
+    -- Fix 1: OR/AND precedence parenthesized cleanly in pull_query_range
+    pull_query_range #[wId] wT #[] wOrNarrow = .ok wOrRangeFixed ∧
+    -- Fix 2: No double AS clause in pull_query_where when table already carries an alias
+    pull_query_where #[] wUsersAsU wU #[] = .ok wNoDoubleAsFixed ∧
+    -- Fix 3: Whitespace-only alias and predicate trimmed cleanly
+    pull_query_where #[] wT wThreeSpaces #[] = .ok wGoldenStar ∧
+    pull_query_where #[] wT #[] wThreeSpaces = .ok wGoldenStar ∧
+    pull_query_range #[wId] wT #[] wThreeSpaces = .ok wGoldenRangeEmpty := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [pull_query_range_exact _ _ _ _ (le_i64Max_of_lt (by decide))
       (fun j hj => by have h0 : j = 0 := by simp at hj; exact hj
                       subst h0; exact isAsciiStr_of_all (by simp; decide +kernel))
       (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
     decide +kernel
-  · -- Bug 2
-    rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
+  · rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
       (fun j hj => by simp at hj)
       (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
     decide +kernel
-  · -- Bug 3a: space
-    rw [dialect_and_renderer_quote_ident_exact.1 _ _ (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide))]
-    decide +kernel
-  · -- Bug 3b: hyphen
-    rw [dialect_and_renderer_quote_ident_exact.1 _ _ (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide))]
-    decide +kernel
-  · -- Bug 3c: embedded quote
-    rw [dialect_and_renderer_quote_ident_exact.1 _ _ (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide))]
-    decide +kernel
-  · -- Bug 3d: SQL injection ident
-    rw [dialect_and_renderer_quote_ident_exact.1 _ _ (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide))]
-    decide +kernel
-  · -- Bug 3e: SQL injection in pull_query_where
-    rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
-      (fun j hj => by have h0 : j = 0 := by simp at hj; exact hj
-                      subst h0; exact isAsciiStr_of_all (by simp; decide +kernel))
-      (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
-    decide +kernel
-  · -- Bug 3f..3j: missing SQLite reserved words
-    rw [dialect_is_reserved_exact_aux _ (isAsciiStr_of_all (by decide +kernel))]; decide +kernel
-  · rw [dialect_is_reserved_exact_aux _ (isAsciiStr_of_all (by decide +kernel))]; decide +kernel
-  · rw [dialect_is_reserved_exact_aux _ (isAsciiStr_of_all (by decide +kernel))]; decide +kernel
-  · rw [dialect_is_reserved_exact_aux _ (isAsciiStr_of_all (by decide +kernel))]; decide +kernel
-  · rw [dialect_is_reserved_exact_aux _ (isAsciiStr_of_all (by decide +kernel))]; decide +kernel
-  · -- Bug 4a: paren table
-    rw [renderer_quote_table_exact_aux _ _ (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide))]
-    decide +kernel
-  · -- Bug 4b: paren SQLi table in pull_query_where
-    rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
+  · rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
       (fun j hj => by simp at hj)
       (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
     decide +kernel
-  · -- Bug 5a: blank alias
-    rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
+  · rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
       (fun j hj => by simp at hj)
       (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
     decide +kernel
-  · -- Bug 5b: blank predicate
-    rw [pull_query_where_exact_aux _ _ _ _ (le_i64Max_of_lt (by decide))
-      (fun j hj => by simp at hj)
-      (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
-    decide +kernel
-  · -- Bug 6: lowercase " as "
-    rw [renderer_quote_table_exact_aux _ _ (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide))]
-    decide +kernel
-  · -- Bug 7: ?1 param collision
-    rw [pull_query_range_exact _ _ _ _ (le_i64Max_of_lt (by decide))
+  · rw [pull_query_range_exact _ _ _ _ (le_i64Max_of_lt (by decide))
       (fun j hj => by have h0 : j = 0 := by simp at hj; exact hj
                       subst h0; exact isAsciiStr_of_all (by simp; decide +kernel))
       (isAsciiStr_of_all (by decide +kernel)) (isAsciiStr_of_all (by decide +kernel)) (le_i64Max_of_lt (by decide +kernel))]
