@@ -112,6 +112,43 @@ private theorem asciiEqualFold_symm (u v : OdinString) :
     have h2 : (v.size == u.size) = false := beq_false_of_ne (Ne.symm hsz)
     simp [h1, h2]
 
+private theorem asciiEqualFoldAux_trans (u v w : Array U8) (i rem : Nat)
+    (h1 : odinAsciiEqualFoldAux u v i rem = true)
+    (h2 : odinAsciiEqualFoldAux v w i rem = true) :
+    odinAsciiEqualFoldAux u w i rem = true := by
+  induction rem generalizing i with
+  | zero => rfl
+  | succ k ih =>
+    unfold odinAsciiEqualFoldAux at h1 h2 ⊢
+    split at h1
+    · rename_i huv
+      split at h2
+      · rename_i hvw
+        have huw : i < u.size ∧ i < w.size := ⟨huv.1, hvw.2⟩
+        simp only [huw]
+        by_cases he1 : (odinAsciiToLower (u[i]'huv.1) == odinAsciiToLower (v[i]'huv.2)) = true
+        · by_cases he2 : (odinAsciiToLower (v[i]'hvw.1) == odinAsciiToLower (w[i]'hvw.2)) = true
+          · simp only [he1, ↓reduceIte] at h1
+            simp only [he2, ↓reduceIte] at h2
+            have he3 : (odinAsciiToLower (u[i]'huw.1) == odinAsciiToLower (w[i]'huw.2)) = true :=
+              beq_iff_eq.mpr ((beq_iff_eq.mp he1).trans (beq_iff_eq.mp he2))
+            simp only [he3, ↓reduceIte]
+            exact ih (i + 1) h1 h2
+          · simp [Bool.eq_false_iff.mpr he2] at h2
+        · simp [Bool.eq_false_iff.mpr he1] at h1
+      · cases h2
+    · cases h1
+
+private theorem asciiEqualFold_trans (u v w : OdinString)
+    (h1 : asciiEqualFold u v = true) (h2 : asciiEqualFold v w = true) :
+    asciiEqualFold u w = true := by
+  unfold asciiEqualFold at h1 h2 ⊢
+  simp only [Bool.and_eq_true, beq_iff_eq] at h1 h2 ⊢
+  refine ⟨h1.1.trans h2.1, ?_⟩
+  rw [h1.1]
+  rw [h1.1] at h1
+  exact asciiEqualFoldAux_trans u v w 0 v.size h1.2 h2.2
+
 /-- Generic first-match `sliceLoopAux` equivalence for `find_col`, `find_key`, and `find_index`. -/
 private theorem sliceLoopAux_firstMatch {α : Type} (xs : Array α)
     (f : α → Result Bool) (p : α → Bool)
@@ -316,49 +353,115 @@ theorem find_col_exact (cols : OdinSlice Column) (name : OdinString)
 
 /-! ## Audited Theorems: `key_eq` & `find_key` -/
 
-private theorem array_contains_eq_list_contains {α : Type} [BEq α] [LawfulBEq α] (a : Array α) (x : α) :
-    a.contains x = a.toList.contains x := by
-  cases h1 : a.contains x
-  · cases h2 : a.toList.contains x
-    · rfl
-    · exfalso
-      have hm : x ∈ a := Array.mem_def.mpr (List.contains_iff_mem.mp h2)
-      have hc : a.contains x = true := Array.contains_iff_mem.mpr hm
-      rw [h1] at hc; cases hc
-  · have hm : x ∈ a.toList := Array.mem_def.mp (Array.contains_iff_mem.mp h1)
-    exact (List.contains_iff_mem.mpr hm).symm
-
-private theorem sliceLoopAux_key_cols (acols bcols : Array OdinString) (idx : Nat) :
-    sliceLoopAux acols idx ()
-      (fun (c : OdinString) (__idx_11 : I64) (__bst_12 : Unit) => do
-        if (!(bcols.contains c)) then do
-          return (LoopStep.ret false : LoopStep Unit Bool)
-        return (LoopStep.cont () : LoopStep Unit Bool)) =
-      if (acols.toList.drop idx).all (fun c => bcols.toList.contains c) then
-        Result.ok (LoopOut.done ())
-      else
-        Result.ok (LoopOut.ret false) := by
+private theorem sliceLoopAux_col_any_fold (c : OdinString) (ys : Array OdinString)
+    (hc : isAsciiStr c) (hys : ∀ j (hj : j < ys.size), isAsciiStr (ys[j]'hj)) (idx : Nat) :
+    sliceLoopAux ys idx false
+      (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+        if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+        else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) =
+      Result.ok (LoopOut.done ((ys.toList.drop idx).any (fun d => asciiEqualFold c d))) := by
   unfold sliceLoopAux
-  by_cases hlt : idx < acols.size
-  · simp only [hlt, ↓reduceDIte]
-    have hdrop : acols.toList.drop idx = acols[idx]'hlt :: acols.toList.drop (idx + 1) := by
-      have hi' : idx < acols.toList.length := by simpa using hlt
+  by_cases hlt : idx < ys.size
+  · simp only [hlt, ↓reduceDIte, odinStringEqualFold_ascii hc (hys idx hlt), result_bind_ok]
+    have hdrop : ys.toList.drop idx = ys[idx]'hlt :: ys.toList.drop (idx + 1) := by
+      have hi' : idx < ys.toList.length := by simpa using hlt
       rw [List.drop_eq_getElem_cons hi']; rfl
-    rw [hdrop, List.all_cons, array_contains_eq_list_contains]
-    cases hc : bcols.toList.contains (acols[idx]'hlt)
-    · simp [result_bind_ok, result_pure]
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok, Bool.true_and]
-      exact sliceLoopAux_key_cols acols bcols (idx + 1)
+    rw [hdrop, List.any_cons]
+    cases hf : asciiEqualFold c (ys[idx]'hlt)
+    · simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok, Bool.false_or]
+      exact sliceLoopAux_col_any_fold c ys hc hys (idx + 1)
+    · simp [result_bind_ok]
   · simp only [hlt, ↓reduceDIte]
-    have hdrop : acols.toList.drop idx = [] := by
+    have hdrop : ys.toList.drop idx = [] := by
       apply List.drop_eq_nil_of_le
-      have : acols.toList.length = acols.size := Array.length_toList
+      have : ys.toList.length = ys.size := Array.length_toList
       omega
     rw [hdrop]
     rfl
-termination_by acols.size - idx
+termination_by ys.size - idx
 
-/-- Exact specification of `schema.odin:key_eq` on ASCII `on_delete`/`on_update`. -/
+private theorem sliceLoop_col_any_fold (c : OdinString) (ys : Array OdinString)
+    (hc : isAsciiStr c) (hys : ∀ j (hj : j < ys.size), isAsciiStr (ys[j]'hj))
+    (hysz : (ys.size : Int) ≤ i64MaxInt) :
+    sliceLoop ys false
+      (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+        if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+        else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) =
+      Result.ok (LoopOut.done (ys.toList.any (fun d => asciiEqualFold c d))) := by
+  unfold sliceLoop
+  have hnot : ¬((ys.size : Int) > i64MaxInt) := by omega
+  simp only [hnot, ↓reduceIte]
+  have h0 := sliceLoopAux_col_any_fold c ys hc hys 0
+  simp only [List.drop_zero] at h0
+  exact h0
+
+private theorem sliceLoopAux_key_cols_subset (xs ys : Array OdinString)
+    (hxs : ∀ j (hj : j < xs.size), isAsciiStr (xs[j]'hj))
+    (hys : ∀ j (hj : j < ys.size), isAsciiStr (ys[j]'hj))
+    (hysz : (ys.size : Int) ≤ i64MaxInt) (idx : Nat) :
+    sliceLoopAux xs idx ()
+      (fun (c : OdinString) (_ : I64) (_ : Unit) => do
+        match ← sliceLoop ys false
+          (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+            if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+            else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
+        | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
+        | .done __ldone =>
+          if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
+          else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) =
+      if (xs.toList.drop idx).all (fun c => ys.toList.any (fun d => asciiEqualFold c d)) then
+        Result.ok (LoopOut.done ())
+      else
+        Result.ok (LoopOut.ret false) := by
+  conv => lhs; unfold sliceLoopAux
+  by_cases hlt : idx < xs.size
+  · simp only [hlt, ↓reduceDIte]
+    have hdrop : xs.toList.drop idx = xs[idx]'hlt :: xs.toList.drop (idx + 1) := by
+      have hi' : idx < xs.toList.length := by simpa using hlt
+      rw [List.drop_eq_getElem_cons hi']; rfl
+    rw [hdrop, List.all_cons]
+    have hinner := sliceLoop_col_any_fold (xs[idx]'hlt) ys (hxs idx hlt) hys hysz
+    rw [hinner]
+    simp only [result_bind_ok]
+    cases hany : ys.toList.any (fun d => asciiEqualFold (xs[idx]'hlt) d)
+    · simp [result_bind_ok]
+    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok, Bool.true_and]
+      exact sliceLoopAux_key_cols_subset xs ys hxs hys hysz (idx + 1)
+  · simp only [hlt, ↓reduceDIte]
+    have hdrop : xs.toList.drop idx = [] := by
+      apply List.drop_eq_nil_of_le
+      have : xs.toList.length = xs.size := Array.length_toList
+      omega
+    rw [hdrop]
+    rfl
+termination_by xs.size - idx
+
+private theorem sliceLoop_key_cols_subset (xs ys : Array OdinString)
+    (hxs : ∀ j (hj : j < xs.size), isAsciiStr (xs[j]'hj))
+    (hys : ∀ j (hj : j < ys.size), isAsciiStr (ys[j]'hj))
+    (hxsz : (xs.size : Int) ≤ i64MaxInt) (hysz : (ys.size : Int) ≤ i64MaxInt) :
+    sliceLoop xs ()
+      (fun (c : OdinString) (_ : I64) (_ : Unit) => do
+        match ← sliceLoop ys false
+          (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+            if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+            else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
+        | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
+        | .done __ldone =>
+          if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
+          else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) =
+      if xs.toList.all (fun c => ys.toList.any (fun d => asciiEqualFold c d)) then
+        Result.ok (LoopOut.done ())
+      else
+        Result.ok (LoopOut.ret false) := by
+  conv => lhs; unfold sliceLoop
+  have hnot : ¬((xs.size : Int) > i64MaxInt) := by omega
+  simp only [hnot, ↓reduceIte]
+  have h0 := sliceLoopAux_key_cols_subset xs ys hxs hys hysz 0
+  simp only [List.drop_zero] at h0
+  exact h0
+
+/-- Exact specification of `schema.odin:key_eq` on ASCII keys (`on_delete`/`on_update`/`cols`). -/
 theorem key_eq_exact (a b : Key)
     (ha : keyAscii a) (hb : keyAscii b)
     (hasz : (a.cols.size : Int) ≤ i64MaxInt) (hbsz : (b.cols.size : Int) ≤ i64MaxInt) :
@@ -375,7 +478,7 @@ theorem key_eq_exact (a b : Key)
     cases hdel : asciiEqualFold a.on_delete b.on_delete
     · simp [result_pure, result_bind_ok]
     · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-      rw [odinStringEqualFold_ascii ha.2 hb.2]
+      rw [odinStringEqualFold_ascii ha.2.1 hb.2.1]
       simp only [result_bind_ok, result_pure]
       cases hupd : asciiEqualFold a.on_update b.on_update
       · simp
@@ -387,13 +490,35 @@ theorem key_eq_exact (a b : Key)
             rw [hsz]; simp [bne]
           have hsz2 : (a.cols.size == b.cols.size) = true := beq_iff_eq.mpr hsz
           simp only [hsz1, hsz2, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-          unfold sliceLoop
-          have hnot : ¬((a.cols.size : Int) > i64MaxInt) := by omega
-          simp only [hnot, ↓reduceIte]
-          have hloop := sliceLoopAux_key_cols a.cols b.cols 0
-          simp only [List.drop_zero, result_pure] at hloop
-          rw [hloop]
-          cases a.cols.toList.all (fun c => b.cols.toList.contains c) <;> rfl
+          have hloop1 := sliceLoop_key_cols_subset a.cols b.cols ha.2.2 hb.2.2 hasz hbsz
+          have hloop2 := sliceLoop_key_cols_subset b.cols a.cols hb.2.2 ha.2.2 hbsz hasz
+          change (do
+            match ← sliceLoop a.cols () (fun (c : OdinString) (_ : I64) (_ : Unit) => do
+              match ← sliceLoop b.cols false (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+                if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+                else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
+              | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
+              | .done __ldone =>
+                if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
+                else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) with
+            | .ret __lret => Result.ok __lret
+            | .done _ => do
+              match ← sliceLoop b.cols () (fun (c : OdinString) (_ : I64) (_ : Unit) => do
+                match ← sliceLoop a.cols false (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+                  if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+                  else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
+                | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
+                | .done __ldone =>
+                  if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
+                  else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) with
+              | .ret __lret => Result.ok __lret
+              | .done _ => Result.ok true) = _
+          rw [hloop1]
+          cases ha_sub : a.cols.toList.all (fun c => b.cols.toList.any (fun d => asciiEqualFold c d))
+          · simp [result_bind_ok]
+          · simp only [↓reduceIte, result_bind_ok, Bool.true_and]
+            rw [hloop2]
+            cases b.cols.toList.all (fun c => a.cols.toList.any (fun d => asciiEqualFold c d)) <;> rfl
         · have hne : Int64.ofInt (a.cols.size : Int) ≠ Int64.ofInt (b.cols.size : Int) := by
             intro heq
             have hti := congrArg Int64.toInt heq
@@ -409,13 +534,8 @@ theorem key_eq_exact (a b : Key)
       · have h2 : a.ref ≠ b.ref := fun hr => hkr ⟨h1, hr⟩
         simp [bne, beq_false_of_ne h2]
       · simp [bne, beq_false_of_ne h1]
-    have hand : ((a.kind == b.kind) && (a.ref == b.ref)) = false := by
-      by_cases h1 : a.kind = b.kind
-      · have h2 : a.ref ≠ b.ref := fun hr => hkr ⟨h1, hr⟩
-        simp [beq_false_of_ne h2]
-      · simp [beq_false_of_ne h1]
     simp only [hor, ↓reduceIte, result_pure]
-    rw [Bool.and_assoc, Bool.and_assoc, Bool.and_assoc, Bool.and_assoc]
+    rw [Bool.and_assoc, Bool.and_assoc, Bool.and_assoc, Bool.and_assoc, Bool.and_assoc]
     have hland : (a.kind == b.kind) = false ∨ (a.ref == b.ref) = false := by
       by_cases h1 : a.kind = b.kind
       · exact Or.inr (beq_false_of_ne (fun hr => hkr ⟨h1, hr⟩))
@@ -430,11 +550,75 @@ theorem key_eq_refl (k : Key) (hk : keyAscii k) (hsz : (k.cols.size : Int) ≤ i
   rw [key_eq_exact k k hk hk hsz hsz]
   unfold expectedKeyEq
   simp only [beq_self_eq_true, asciiEqualFold_refl, Bool.true_and]
-  have hall : k.cols.toList.all (fun c => k.cols.toList.contains c) = true := by
+  have hall : k.cols.toList.all (fun c => k.cols.toList.any (fun d => asciiEqualFold c d)) = true := by
     rw [List.all_eq_true]
     intro c hc
-    exact List.contains_iff_mem.mpr hc
-  rw [hall]
+    exact List.any_eq_true.mpr ⟨c, hc, asciiEqualFold_refl c⟩
+  rw [hall]; rfl
+
+/-- Universal symmetry of patched `schema.odin:key_eq` on ALL ASCII keys (including duplicates!). -/
+theorem key_eq_symm (a b : Key)
+    (ha : keyAscii a) (hb : keyAscii b)
+    (hasz : (a.cols.size : Int) ≤ i64MaxInt) (hbsz : (b.cols.size : Int) ≤ i64MaxInt) :
+    key_eq a b = key_eq b a := by
+  rw [key_eq_exact a b ha hb hasz hbsz, key_eq_exact b a hb ha hbsz hasz]
+  congr 1
+  unfold expectedKeyEq
+  have hk : (a.kind == b.kind) = (b.kind == a.kind) := by
+    cases a.kind <;> cases b.kind <;> rfl
+  have hr : (a.ref == b.ref) = (b.ref == a.ref) := by
+    by_cases h : a.ref = b.ref
+    · rw [h]
+    · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+  have hs : (a.cols.size == b.cols.size) = (b.cols.size == a.cols.size) := by
+    by_cases h : a.cols.size = b.cols.size
+    · rw [h]
+    · simp [beq_false_of_ne h, beq_false_of_ne (Ne.symm h)]
+  have hsub1 : a.cols.toList.all (fun c => b.cols.toList.any (fun d => asciiEqualFold c d)) =
+      a.cols.toList.all (fun c => b.cols.toList.any (fun d => asciiEqualFold d c)) := by
+    congr 1; funext c; congr 1; funext d; exact asciiEqualFold_symm c d
+  have hsub2 : b.cols.toList.all (fun c => a.cols.toList.any (fun d => asciiEqualFold c d)) =
+      b.cols.toList.all (fun c => a.cols.toList.any (fun d => asciiEqualFold d c)) := by
+    congr 1; funext c; congr 1; funext d; exact asciiEqualFold_symm c d
+  rw [hk, hr, hs, asciiEqualFold_symm a.on_delete b.on_delete, asciiEqualFold_symm a.on_update b.on_update]
+  cases (b.kind == a.kind) <;> cases (b.ref == a.ref) <;>
+  cases (asciiEqualFold b.on_delete a.on_delete) <;> cases (asciiEqualFold b.on_update a.on_update) <;>
+  cases (b.cols.size == a.cols.size) <;> simp [Bool.and_comm]
+
+/-- Universal transitivity of patched `schema.odin:key_eq` on ALL ASCII keys — together with
+    `key_eq_refl` and `key_eq_symm`, `key_eq` is now a machine-checked equivalence relation! -/
+theorem key_eq_trans (a b c : Key)
+    (ha : keyAscii a) (hb : keyAscii b) (hc : keyAscii c)
+    (hasz : (a.cols.size : Int) ≤ i64MaxInt) (hbsz : (b.cols.size : Int) ≤ i64MaxInt)
+    (hcsz : (c.cols.size : Int) ≤ i64MaxInt)
+    (hab : key_eq a b = Result.ok true) (hbc : key_eq b c = Result.ok true) :
+    key_eq a c = Result.ok true := by
+  rw [key_eq_exact a b ha hb hasz hbsz] at hab
+  rw [key_eq_exact b c hb hc hbsz hcsz] at hbc
+  rw [key_eq_exact a c ha hc hasz hcsz]
+  congr 1
+  have h1 := Result.ok.inj hab
+  have h2 := Result.ok.inj hbc
+  unfold expectedKeyEq at h1 h2 ⊢
+  simp only [Bool.and_eq_true, beq_iff_eq] at h1 h2 ⊢
+  obtain ⟨⟨⟨⟨⟨⟨hk1, hr1⟩, hd1⟩, hu1⟩, hs1⟩, hab1⟩, hba1⟩ := h1
+  obtain ⟨⟨⟨⟨⟨⟨hk2, hr2⟩, hd2⟩, hu2⟩, hs2⟩, hbc1⟩, hcb1⟩ := h2
+  refine ⟨⟨⟨⟨⟨⟨hk1.trans hk2, hr1.trans hr2⟩,
+    asciiEqualFold_trans _ _ _ hd1 hd2⟩,
+    asciiEqualFold_trans _ _ _ hu1 hu2⟩,
+    hs1.trans hs2⟩, ?_⟩, ?_⟩
+  · rw [List.all_eq_true]
+    intro x hx
+    obtain ⟨y, hy, hxy⟩ := List.any_eq_true.mp (List.all_eq_true.mp hab1 x hx)
+    obtain ⟨z, hz, hyz⟩ := List.any_eq_true.mp (List.all_eq_true.mp hbc1 y hy)
+    rw [List.any_eq_true]
+    exact ⟨z, hz, asciiEqualFold_trans x y z hxy hyz⟩
+  · rw [List.all_eq_true]
+    intro z hz
+    obtain ⟨y, hy, hzy⟩ := List.any_eq_true.mp (List.all_eq_true.mp hcb1 z hz)
+    obtain ⟨x, hx, hyx⟩ := List.any_eq_true.mp (List.all_eq_true.mp hba1 y hy)
+    rw [List.any_eq_true]
+    exact ⟨x, hx, asciiEqualFold_trans z y x hzy hyx⟩
 
 private theorem isAscii_of_list_all {s : OdinString}
     (h : s.toList.all (fun b => decide (b < (128 : U8))) = true) : isAsciiStr s := by
@@ -442,25 +626,31 @@ private theorem isAscii_of_list_all {s : OdinString}
   have hmem : s[j]'hj ∈ s.toList := List.mem_iff_getElem.mpr ⟨j, by simpa using hj, rfl⟩
   exact of_decide_eq_true (List.all_eq_true.mp h _ hmem)
 
-/-- REAL BUG (`schema.odin:117-125`):
-    1. `key_eq` is NOT symmetric when a key has duplicate column names:
-       `keyDupA = {cols = ["id", "id"]}` vs `keyDupB = {cols = ["id", "name"]}` yields
-       `key_eq keyDupA keyDupB = true` yet `key_eq keyDupB keyDupA = false`!
-    2. `key_eq` compares column names case-sensitively (`"id"` ≠ `"ID"`), inconsistent with
-       case-insensitive `find_col`, `index_eq`, `is_single_pk_col`, and `key_eq`'s own `on_delete`/`on_update`. -/
-theorem key_eq_asymmetric_and_case_sensitive_bugs :
-    key_eq keyDupA keyDupB = Result.ok true ∧
+/-- Fixed Stage 21 bugs (`schema.odin:117-135`):
+    1. Duplicate-column asymmetry fixed: `key_eq keyDupA keyDupB = false` AND `key_eq keyDupB keyDupA = false`.
+    2. Case-insensitive column matching fixed: `key_eq keyLower keyUpper = true` AND `key_eq keyUpper keyLower = true`. -/
+theorem key_eq_duplicate_cols_and_case_fixed :
+    key_eq keyDupA keyDupB = Result.ok false ∧
     key_eq keyDupB keyDupA = Result.ok false ∧
-    key_eq keyLower keyUpper = Result.ok false := by
-  have hEmp : isAsciiStr (#[] : OdinString) := isAscii_of_list_all (by decide)
-  have hka : keyAscii keyDupA := ⟨hEmp, hEmp⟩
-  have hkb : keyAscii keyDupB := ⟨hEmp, hEmp⟩
-  have hkl : keyAscii keyLower := ⟨hEmp, hEmp⟩
-  have hku : keyAscii keyUpper := ⟨hEmp, hEmp⟩
+    key_eq keyLower keyUpper = Result.ok true ∧
+    key_eq keyUpper keyLower = Result.ok true := by
+  have hEmp  : isAsciiStr (#[] : OdinString) := isAscii_of_list_all (by decide)
+  have hId   : isAsciiStr strId   := isAscii_of_list_all (by decide)
+  have hID   : isAsciiStr strID   := isAscii_of_list_all (by decide)
+  have hName : isAsciiStr strName := isAscii_of_list_all (by decide)
+  have hka : keyAscii keyDupA := ⟨hEmp, hEmp, fun j hj => by
+    cases j with | zero => exact hId | succ j => cases j with | zero => exact hId | succ _ => simp [keyDupA] at hj; omega⟩
+  have hkb : keyAscii keyDupB := ⟨hEmp, hEmp, fun j hj => by
+    cases j with | zero => exact hId | succ j => cases j with | zero => exact hName | succ _ => simp [keyDupB] at hj; omega⟩
+  have hkl : keyAscii keyLower := ⟨hEmp, hEmp, fun j hj => by
+    cases j with | zero => exact hId | succ _ => simp [keyLower] at hj⟩
+  have hku : keyAscii keyUpper := ⟨hEmp, hEmp, fun j hj => by
+    cases j with | zero => exact hID | succ _ => simp [keyUpper] at hj⟩
   rw [key_eq_exact keyDupA keyDupB hka hkb (by decide) (by decide),
       key_eq_exact keyDupB keyDupA hkb hka (by decide) (by decide),
-      key_eq_exact keyLower keyUpper hkl hku (by decide) (by decide)]
-  refine ⟨by decide, by decide, by decide⟩
+      key_eq_exact keyLower keyUpper hkl hku (by decide) (by decide),
+      key_eq_exact keyUpper keyLower hku hkl (by decide) (by decide)]
+  refine ⟨by decide, by decide, by decide, by decide⟩
 
 /-- Exact first-match index specification of `migrate.odin:find_key` on ASCII keys. -/
 theorem find_key_exact (keys : OdinSlice Key) (target : Key)

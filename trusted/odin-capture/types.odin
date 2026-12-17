@@ -81,10 +81,14 @@ Odin_Type :: struct {
 }
 
 Enum_Info :: struct {
-	pkg:       string,
-	odin_name: string,
-	lean_name: string,
-	variants:  []string,
+	pkg:          string,
+	odin_name:    string,
+	lean_name:    string,
+	variants:     []string,
+	is_backed:    bool,
+	backing_type: Odin_Type,
+	variant_vals: []i64,
+	backed_err:   string,
 }
 
 Struct_Field :: struct {

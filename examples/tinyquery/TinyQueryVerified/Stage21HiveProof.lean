@@ -232,26 +232,21 @@ private theorem expectedHiveDecodeList_cons_short (b : U8) (rest : List U8)
 
 private theorem expectedHiveDecodeList_cons_ne37 (b : U8) (rest : List U8)
     (hb : ¬(b == (37 : U8)) = true) :
-    expectedHiveDecodeList (b :: rest) =
-      (if b == (43 : U8) then (32 : U8) else b) :: expectedHiveDecodeList rest := by
+    expectedHiveDecodeList (b :: rest) = b :: expectedHiveDecodeList rest := by
   have hbf : (b == (37 : U8)) = false := Bool.eq_false_iff.mpr hb
   conv => lhs; unfold expectedHiveDecodeList
   simp only [hbf, Bool.false_eq_true, ↓reduceIte]
-  by_cases h43 : (b == (43 : U8)) = true
-  · simp [h43]
-  · simp [h43]
 
 private theorem expectedHiveDecodeList_plain (xs : List U8)
-    (h : ∀ x ∈ xs, x ≠ (37 : U8) ∧ x ≠ (43 : U8)) :
+    (h : ∀ x ∈ xs, x ≠ (37 : U8)) :
     expectedHiveDecodeList xs = xs := by
   induction xs with
   | nil => simp [expectedHiveDecodeList]
   | cons b rest ih =>
     have hb := h b (List.mem_cons_self ..)
-    have hne37 : (b == (37 : U8)) = false := beq_false_of_ne hb.1
-    have hne43 : (b == (43 : U8)) = false := beq_false_of_ne hb.2
+    have hne37 : (b == (37 : U8)) = false := beq_false_of_ne hb
     unfold expectedHiveDecodeList
-    simp only [hne37, hne43, Bool.false_eq_true, ↓reduceIte]
+    simp only [hne37, Bool.false_eq_true, ↓reduceIte]
     congr 1
     exact ih (fun x hx => h x (List.mem_cons_of_mem b hx))
 
@@ -280,15 +275,9 @@ private theorem expectedHiveDecodeList_length_le (xs : List U8) :
           simp only [List.length_cons] at ih ⊢
           omega
     · simp only [h37, Bool.false_eq_true, ↓reduceIte]
-      by_cases h43 : b == (43 : U8)
-      · simp only [h43, ↓reduceIte]
-        have ih := expectedHiveDecodeList_length_le rest
-        simp only [List.length_cons]
-        omega
-      · simp only [h43, Bool.false_eq_true, ↓reduceIte]
-        have ih := expectedHiveDecodeList_length_le rest
-        simp only [List.length_cons]
-        omega
+      have ih := expectedHiveDecodeList_length_le rest
+      simp only [List.length_cons]
+      omega
 termination_by xs.length
 
 private theorem hexUpperDigit_isHex (n : Nat) (hn : n < 16) :
@@ -321,7 +310,7 @@ private theorem expectedHiveDecodeList_hiveEncodeList (xs : List U8) :
   | nil => simp [hiveEncodeList, expectedHiveDecodeList]
   | cons b rest ih =>
     unfold hiveEncodeList
-    by_cases hsp : b == (37 : U8) || b == (43 : U8)
+    by_cases hsp : b == (37 : U8)
     · simp only [hsp, ↓reduceIte]
       unfold expectedHiveDecodeList
       have h37 : ((37 : U8) == (37 : U8)) = true := rfl
@@ -332,11 +321,9 @@ private theorem expectedHiveDecodeList_hiveEncodeList (xs : List U8) :
       simp only [h37, hh1, hh2, Bool.and_self, ↓reduceIte]
       rw [hexPairByte_upper_roundtrip b, ih]
     · simp only [hsp, Bool.false_eq_true, ↓reduceIte]
-      simp only [Bool.or_eq_true, not_or] at hsp
-      have hne37 : (b == (37 : U8)) = false := Bool.eq_false_iff.mpr hsp.1
-      have hne43 : (b == (43 : U8)) = false := Bool.eq_false_iff.mpr hsp.2
+      have hne37 : (b == (37 : U8)) = false := Bool.eq_false_iff.mpr hsp
       unfold expectedHiveDecodeList
-      simp only [hne37, hne43, Bool.false_eq_true, ↓reduceIte]
+      simp only [hne37, Bool.false_eq_true, ↓reduceIte]
       rw [ih]
 
 private theorem hiveEncodeList_length_le (xs : List U8) :
@@ -394,18 +381,10 @@ private def hiveDecodeBody (s : OdinString) (st : OdinString × I64) :
       pure (LoopStep.cont (b.push tup.1, i + (3 : I64)))
     else do
       let c1 ← sliceGet s i
-      if c1 == (43 : U8) then
-        pure (LoopStep.cont (b.push (32 : U8), i + (1 : I64)))
-      else do
-        let c2 ← sliceGet s i
-        pure (LoopStep.cont (b.push c2, i + (1 : I64)))
+      pure (LoopStep.cont (b.push c1, i + (1 : I64)))
   else do
     let c1 ← sliceGet s i
-    if c1 == (43 : U8) then
-      pure (LoopStep.cont (b.push (32 : U8), i + (1 : I64)))
-    else do
-      let c2 ← sliceGet s i
-      pure (LoopStep.cont (b.push c2, i + (1 : I64)))
+    pure (LoopStep.cont (b.push c1, i + (1 : I64)))
 
 private theorem whileLoop_succ {σ ρ : Type} (k : Nat) (cond : σ → Result Bool)
     (body : σ → Result (LoopStep σ ρ)) (s : σ) :
@@ -493,14 +472,11 @@ private theorem hive_decode_loop_exact (s : OdinString) (hmax : (s.size : Int) +
                 ((0 : U8), false) := by
               rw [odinHexDecodeSequence_two]
               simp only [hhex, Bool.false_eq_true, ↓reduceIte]
-            have hne43 : (s[idx]'hlt == (43 : U8)) = false := by
-              have h37' : s[idx]'hlt = (37 : U8) := beq_iff_eq.mp h37
-              rw [h37']; decide
             have hbody : hiveDecodeBody s (acc, Int64.ofInt (idx : Int)) =
                 Result.ok (LoopStep.cont (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int))) := by
               unfold hiveDecodeBody
               simp only [hget0, result_bind_ok, h37, ↓reduceIte, hlen, result_pure, hcond2,
-                h1eq, h3eq, hsub, hext, hdec, Bool.false_eq_true, hne43]
+                h1eq, h3eq, hsub, hext, hdec, Bool.false_eq_true]
             rw [hbody]
             simp only [result_bind_ok]
             rw [ih (idx + 1) (acc.push (s[idx]'hlt)) (by omega) (by omega)]
@@ -519,14 +495,11 @@ private theorem hive_decode_loop_exact (s : OdinString) (hmax : (s.size : Int) +
             rw [h2eq, decide_eq_false_iff_not, i64_lt_iff, hti_idx2, hti_sz]; omega
           have h1eq : Int64.ofInt (idx : Int) + (1 : I64) = Int64.ofInt ((idx + 1 : Nat) : Int) :=
             int64_add_ofNat (a := idx) (b := 1) (by omega)
-          have hne43 : (s[idx]'hlt == (43 : U8)) = false := by
-            have h37' : s[idx]'hlt = (37 : U8) := beq_iff_eq.mp h37
-            rw [h37']; decide
           have hbody : hiveDecodeBody s (acc, Int64.ofInt (idx : Int)) =
               Result.ok (LoopStep.cont (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int))) := by
             unfold hiveDecodeBody
             simp only [hget0, result_bind_ok, h37, ↓reduceIte, hlen, result_pure, hcond2,
-              Bool.false_eq_true, hne43, h1eq]
+              Bool.false_eq_true, h1eq]
           rw [hbody]
           simp only [result_bind_ok]
           rw [ih (idx + 1) (acc.push (s[idx]'hlt)) (by omega) (by omega)]
@@ -540,35 +513,19 @@ private theorem hive_decode_loop_exact (s : OdinString) (hmax : (s.size : Int) +
           simp only [Array.toList_push, List.append_assoc, List.singleton_append]
       · have h1eq : Int64.ofInt (idx : Int) + (1 : I64) = Int64.ofInt ((idx + 1 : Nat) : Int) :=
           int64_add_ofNat (a := idx) (b := 1) (by omega)
-        by_cases h43 : s[idx]'hlt == (43 : U8)
-        · have hbody : hiveDecodeBody s (acc, Int64.ofInt (idx : Int)) =
-              Result.ok (LoopStep.cont (acc.push (32 : U8), Int64.ofInt ((idx + 1 : Nat) : Int))) := by
-            unfold hiveDecodeBody
-            simp only [hget0, result_bind_ok, h37, Bool.false_eq_true, ↓reduceIte, result_pure,
-              h43, h1eq]
-          rw [hbody]
-          simp only [result_bind_ok]
-          rw [ih (idx + 1) (acc.push (32 : U8)) (by omega) (by omega)]
-          have hlist : expectedHiveDecodeList (s.toList.drop idx) =
-              (32 : U8) :: expectedHiveDecodeList (s.toList.drop (idx + 1)) := by
-            rw [hdrop0, expectedHiveDecodeList_cons_ne37 _ _ h37]
-            simp only [h43, ↓reduceIte]
-          rw [hlist]
-          simp only [Array.toList_push, List.append_assoc, List.singleton_append]
-        · have hbody : hiveDecodeBody s (acc, Int64.ofInt (idx : Int)) =
-              Result.ok (LoopStep.cont (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int))) := by
-            unfold hiveDecodeBody
-            simp only [hget0, result_bind_ok, h37, h43, Bool.false_eq_true, ↓reduceIte,
-              result_pure, h1eq]
-          rw [hbody]
-          simp only [result_bind_ok]
-          rw [ih (idx + 1) (acc.push (s[idx]'hlt)) (by omega) (by omega)]
-          have hlist : expectedHiveDecodeList (s.toList.drop idx) =
-              s[idx]'hlt :: expectedHiveDecodeList (s.toList.drop (idx + 1)) := by
-            rw [hdrop0, expectedHiveDecodeList_cons_ne37 _ _ h37]
-            simp only [h43, Bool.false_eq_true, ↓reduceIte]
-          rw [hlist]
-          simp only [Array.toList_push, List.append_assoc, List.singleton_append]
+        have hbody : hiveDecodeBody s (acc, Int64.ofInt (idx : Int)) =
+            Result.ok (LoopStep.cont (acc.push (s[idx]'hlt), Int64.ofInt ((idx + 1 : Nat) : Int))) := by
+          unfold hiveDecodeBody
+          simp only [hget0, result_bind_ok, h37, Bool.false_eq_true, ↓reduceIte,
+            result_pure, h1eq]
+        rw [hbody]
+        simp only [result_bind_ok]
+        rw [ih (idx + 1) (acc.push (s[idx]'hlt)) (by omega) (by omega)]
+        have hlist : expectedHiveDecodeList (s.toList.drop idx) =
+            s[idx]'hlt :: expectedHiveDecodeList (s.toList.drop (idx + 1)) := by
+          rw [hdrop0, expectedHiveDecodeList_cons_ne37 _ _ h37]
+        rw [hlist]
+        simp only [Array.toList_push, List.append_assoc, List.singleton_append]
     · have heq : idx = s.size := by omega
       subst heq
       have hcond : hiveDecodeCond s (acc, Int64.ofInt (s.size : Int)) = Result.ok false := by
@@ -586,52 +543,27 @@ private theorem hive_decode_loop_exact (s : OdinString) (hmax : (s.size : Int) +
 
 /-! ## Audited Theorems: `hive_decode` -/
 
-/-- Exact specification of `hive.odin:hive_decode`: UB-free for all strings with
-    `s.size + 2 ≤ i64MaxInt` and `fuel ≥ s.size + 1`, matching `expectedHiveDecode s`. -/
+/-- Exact specification of patched `hive.odin:hive_decode` (RFC 3986 percent-decoding):
+    UB-free for all strings with `s.size + 2 ≤ i64MaxInt` and `fuel ≥ s.size + 1`. -/
 theorem hive_decode_exact (s : OdinString) (hmax : (s.size : Int) + 2 ≤ i64MaxInt)
     (fuel : Nat) (hfuel : s.size + 1 ≤ fuel) :
     hive_decode fuel s = Result.ok (expectedHiveDecode s) := by
   unfold hive_decode
   have hmax0 : (s.size : Int) ≤ i64MaxInt := by omega
   obtain ⟨b37, hc37, hiff37⟩ := odinStringContains_single_iff s (37 : U8) hmax0
-  obtain ⟨b43, hc43, hiff43⟩ := odinStringContains_single_iff s (43 : U8) hmax0
   simp only [hc37, result_bind_ok]
   cases b37
-  · simp only [Bool.not_false, ↓reduceIte, hc43, result_bind_ok, result_pure]
-    cases b43
-    · simp only [Bool.not_false, ↓reduceIte]
-      have hplain : ∀ x ∈ s.toList, x ≠ (37 : U8) ∧ x ≠ (43 : U8) := by
-        intro x hx
-        obtain ⟨j, hj, hxj⟩ := List.mem_iff_getElem.mp hx
-        have hj' : j < s.size := by simpa using hj
-        constructor
-        · intro heq
-          have : false = true := hiff37.mpr ⟨j, hj', by simpa [heq] using hxj⟩
-          cases this
-        · intro heq
-          have : false = true := hiff43.mpr ⟨j, hj', by simpa [heq] using hxj⟩
-          cases this
-      unfold expectedHiveDecode
-      rw [expectedHiveDecodeList_plain s.toList hplain]
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      have h0 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
-      rw [h0]
-      have hloop := hive_decode_loop_exact s hmax fuel 0 (#[] : OdinString) (Nat.zero_le _) (by omega)
-      rw [whileLoop_congr (c2 := hiveDecodeCond s) (b2 := hiveDecodeBody s)]
-      · rw [hloop]
-        simp [result_bind_ok, expectedHiveDecode]
-      · intro _; rfl
-      · intro x; unfold hiveDecodeBody
-        cases hg : sliceGet s x.snd with
-        | ub _ => simp [hg, result_bind_ub]
-        | ok c0 =>
-          simp only [hg, result_bind_ok, result_pure]
-          split
-          · cases hl : sliceLen s with
-            | ub _ => simp [result_bind_ub]
-            | ok _ => simp [result_bind_ok]
-          · simp [result_bind_ok]
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+  · simp only [Bool.not_false, ↓reduceIte, result_pure]
+    have hplain : ∀ x ∈ s.toList, x ≠ (37 : U8) := by
+      intro x hx
+      obtain ⟨j, hj, hxj⟩ := List.mem_iff_getElem.mp hx
+      have hj' : j < s.size := by simpa using hj
+      intro heq
+      have : false = true := hiff37.mpr ⟨j, hj', by simpa [heq] using hxj⟩
+      cases this
+    unfold expectedHiveDecode
+    rw [expectedHiveDecodeList_plain s.toList hplain]
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure]
     have h0 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
     rw [h0]
     have hloop := hive_decode_loop_exact s hmax fuel 0 (#[] : OdinString) (Nat.zero_le _) (by omega)
@@ -658,27 +590,20 @@ theorem hive_decode_size_le (s : OdinString) (hmax : (s.size : Int) + 2 ≤ i64M
   unfold expectedHiveDecode
   simpa using expectedHiveDecodeList_length_le s.toList
 
-/-- Fast-path identity: strings containing neither `'%'` nor `'+'` are returned
+/-- Fast-path identity: strings containing no `'%'` (even if they contain `'+'`!) are returned
     unchanged with zero loop iterations (even at `fuel = 0`). -/
 theorem hive_decode_plain_id (s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt)
     (hnoPct : ∀ j (hj : j < s.size), s[j]'hj ≠ (37 : U8))
-    (hnoPlus : ∀ j (hj : j < s.size), s[j]'hj ≠ (43 : U8))
     (fuel : Nat) :
     hive_decode fuel s = Result.ok s := by
   unfold hive_decode
   obtain ⟨b37, hc37, hiff37⟩ := odinStringContains_single_iff s (37 : U8) hmax
-  obtain ⟨b43, hc43, hiff43⟩ := odinStringContains_single_iff s (43 : U8) hmax
   have hb37 : b37 = false := by
     cases b37
     · rfl
     · obtain ⟨j, hj, heq⟩ := hiff37.mp rfl
       exact absurd heq (hnoPct j hj)
-  have hb43 : b43 = false := by
-    cases b43
-    · rfl
-    · obtain ⟨j, hj, heq⟩ := hiff43.mp rfl
-      exact absurd heq (hnoPlus j hj)
-  simp [hc37, hc43, hb37, hb43, result_bind_ok, result_pure]
+  simp [hc37, hb37, result_bind_ok, result_pure]
 
 /-- Universal percent-encoding round-trip: for every arbitrary byte string `s`,
     `hive_decode` is a left-inverse of `hiveEncode` (`hive_decode (hiveEncode s) = s`). -/
@@ -695,9 +620,8 @@ theorem hive_decode_roundtrip (s : OdinString)
   simp only [expectedHiveDecodeList_hiveEncodeList, Array.toArray_toList]
 
 /-- Malformed/truncated escape & valid hex escape golden suite:
-    `%ZZ`, `%A`, `%`, and `%0x` (verifying `hex.decode_sequence`'s `"0x"` strip
-    cannot trigger false decoding on 2-byte slices) are preserved verbatim,
-    while `%2f`, `%2F`, and mixed-case `%aB` decode to `'/'` and `0xAB`. -/
+    `%ZZ`, `%A`, `%`, and `%0x` are preserved verbatim, while `%2f`, `%2F`, and `%aB`
+    decode to `'/'` and `0xAB`. -/
 theorem hive_decode_malformed_and_valid_escapes :
     hive_decode 16 strPctZZ = Result.ok strPctZZ ∧
     hive_decode 16 strPctA  = Result.ok strPctA ∧
@@ -708,25 +632,17 @@ theorem hive_decode_malformed_and_valid_escapes :
     hive_decode 16 strPctAB = Result.ok strByteAB := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
 
-/-- REAL BUG (`hive.odin:30-31`) & non-idempotence:
-    1. `hive_decode` uses HTML form-encoding (`'+'` → `' '`) instead of RFC 3986 path
-       percent-encoding, silently corrupting literal `'+'` in Hive paths (`"A+"` → `"A "`,
-       `"+42"` → `" 42"`), which further causes `hive_value_type` to demote `"+42"` from
-       `.INT` to `.TEXT` after decoding!
-    2. `hive_decode` is not idempotent on double-encoded `"%2520"` (`"%20"` ≠ `" "`)
-       or `"%2B"` (`"+"` ≠ `" "`). -/
-theorem hive_decode_plus_corruption_and_non_idempotent_bug :
-    hive_decode 16 strAPlus = Result.ok strASpace ∧
-    hive_decode 16 strPlus42 = Result.ok strSpace42 ∧
-    hive_value_type strPlus42 = Result.ok Hive_Type.INT ∧
-    hive_value_type strSpace42 = Result.ok Hive_Type.TEXT ∧
-    hive_decode 16 strPct2520 = Result.ok strPct20 ∧
-    hive_decode 16 strPct20 = Result.ok strSpace ∧
-    strPct20 ≠ strSpace ∧
+/-- Fixed Stage 21 bug (`hive.odin:17-34`): `hive_decode` now follows standard RFC 3986
+    percent-decoding, preserving literal `'+'` verbatim (`"A+" -> "A+"`, `"+42" -> "+42"`),
+    decoding `"%2B"` idempotently to `"+"`, and decoding `"%20"` to `" "`. -/
+theorem hive_decode_preserves_plus_fixed :
+    hive_decode 16 strAPlus = Result.ok strAPlus ∧
+    hive_decode 16 strPlus42 = Result.ok strPlus42 ∧
     hive_decode 16 strPct2B = Result.ok strPlus ∧
-    hive_decode 16 strPlus = Result.ok strSpace ∧
-    strPlus ≠ strSpace := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
+    hive_decode 16 strPlus = Result.ok strPlus ∧
+    hive_decode 16 strPct20 = Result.ok strSpace ∧
+    hive_decode 16 strPct2520 = Result.ok strPct20 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
 
 /-! ## Audited Theorems: `hive_value_type` -/
 
@@ -739,43 +655,225 @@ private theorem odinStrconvParseInt_base10_ok (v : OdinString) :
   · exact ⟨_, rfl⟩
   · exact ⟨_, rfl⟩
 
-/-- Exact specification of `hive.odin:hive_value_type`: always UB-free and returns
-    `.INT` iff base-10 `i64` parsing succeeds, else `.TEXT`. -/
-theorem hive_value_type_exact (v : OdinString) :
-    hive_value_type v = Result.ok (expectedHiveValueType v) := by
-  unfold hive_value_type expectedHiveValueType
-  obtain ⟨⟨val, ok⟩, hp⟩ := odinStrconvParseInt_base10_ok v
-  rw [hp]
-  cases ok <;> rfl
+private theorem hive_digits_loop_exact (v : OdinString) (hmax : (v.size : Int) ≤ i64MaxInt)
+    (stVal : I64) :
+    ∀ (rem idx : Nat),
+      idx + rem = v.size →
+      rangeLoopNat (idx : Int) rem stVal
+        (fun (i : I64) (__bst : I64) => do
+          let mut start : I64 := __bst
+          if (← (if ((← sliceGet v i) < (48 : U8)) then pure true
+                 else (do pure (decide ((← sliceGet v i) > (57 : U8)))))) then do
+            return (LoopStep.ret Hive_Type.TEXT : LoopStep I64 Hive_Type)
+          return (LoopStep.cont start : LoopStep I64 Hive_Type)) =
+      if (v.extract idx v.size).all isAsciiDigit then
+        Result.ok (LoopOut.done stVal)
+      else
+        Result.ok (LoopOut.ret Hive_Type.TEXT) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro idx hsum
+    have hge : idx = v.size := by omega
+    subst hge
+    unfold rangeLoopNat
+    simp
+  | succ k ih =>
+    intro idx hsum
+    have hlt : idx < v.size := by omega
+    unfold rangeLoopNat
+    have hget : sliceGet v (Int64.ofInt (idx : Int)) = Result.ok (v[idx]'hlt) :=
+      sliceGet_of_nat hlt hmax
+    have hbody :
+        (do
+          let mut start : I64 := stVal
+          if (← (if ((← sliceGet v (Int64.ofInt (idx : Int))) < (48 : U8)) then pure true
+                 else (do pure (decide ((← sliceGet v (Int64.ofInt (idx : Int))) > (57 : U8)))))) then do
+            return (LoopStep.ret Hive_Type.TEXT : LoopStep I64 Hive_Type)
+          return (LoopStep.cont start : LoopStep I64 Hive_Type)) =
+        Result.ok (if isAsciiDigit (v[idx]'hlt) then LoopStep.cont stVal else LoopStep.ret Hive_Type.TEXT) := by
+      simp only [hget, result_bind_ok, result_pure]
+      by_cases h1 : v[idx]'hlt < (48 : U8)
+      · simp [h1, isAsciiDigit, result_bind_ok]
+      · by_cases h2 : v[idx]'hlt > (57 : U8)
+        · simp [h1, h2, isAsciiDigit, result_bind_ok]
+        · simp [h1, h2, isAsciiDigit, result_bind_ok]
+    rw [hbody, result_bind_ok]
+    have hall_step : (v.extract idx v.size).all isAsciiDigit =
+        (isAsciiDigit (v[idx]'hlt) && (v.extract (idx + 1) v.size).all isAsciiDigit) := by
+      apply Bool.eq_iff_iff.mpr
+      simp only [Array.all_eq_true, Bool.and_eq_true]
+      constructor
+      · intro hall
+        refine ⟨?_, ?_⟩
+        · have h0 := hall 0 (by simp [Array.size_extract]; omega)
+          rw [Array.getElem_extract] at h0; simpa using h0
+        · intro j hj
+          have hj' : j + 1 < (v.extract idx v.size).size := by simp [Array.size_extract] at hj ⊢; omega
+          have h1 := hall (j + 1) hj'
+          rw [Array.getElem_extract] at h1 ⊢
+          have heq : idx + (j + 1) = idx + 1 + j := by omega
+          simpa [heq] using h1
+      · rintro ⟨hd0, hrest⟩ j hj
+        rw [Array.getElem_extract]
+        cases j with
+        | zero => simpa using hd0
+        | succ j' =>
+          have hj' : j' < (v.extract (idx + 1) v.size).size := by simp [Array.size_extract] at hj ⊢; omega
+          have h1 := hrest j' hj'
+          rw [Array.getElem_extract] at h1
+          have heq : idx + (j' + 1) = idx + 1 + j' := by omega
+          simpa [heq] using h1
+    rw [hall_step]
+    cases hd : isAsciiDigit (v[idx]'hlt)
+    · simp
+    · simp only [↓reduceIte, Bool.true_and]
+      have hinc : (idx : Int) + 1 = ((idx + 1 : Nat) : Int) := by omega
+      rw [hinc]
+      exact ih (idx + 1) (by omega)
 
-/-- Boundary behavior of `hive_value_type`: empty, `0`, `42`, `-42`, `+42`, `i64.max`,
-    `i64.min` classify as `.INT`, while `i64.max + 1`, floats (`"3.14"`), whitespace
-    (`" 42"`), and bare signs (`"+"`, `"-"`) classify as `.TEXT`. -/
+/-- Exact specification of patched `hive.odin:hive_value_type`: universally UB-free for
+    all strings with `v.size ≤ i64MaxInt`, returning `.INT` iff `v` has strict canonical
+    decimal shape (`-?[0-9]+`) AND fits in base-10 `i64`. -/
+theorem hive_value_type_exact (v : OdinString) (hmax : (v.size : Int) ≤ i64MaxInt) :
+    hive_value_type v = Result.ok (expectedHiveValueType v) := by
+  unfold hive_value_type expectedHiveValueType isCanonicalDecimalStr
+  rw [sliceLen_of_size_le hmax]
+  simp only [result_bind_ok]
+  by_cases h0 : v.size = 0
+  · simp [h0, result_pure]
+  · have hne0 : (Int64.ofInt (v.size : Int) == (0 : I64)) = false := by
+      rw [beq_eq_false_iff_ne]
+      intro heq
+      have ht := congrArg Int64.toInt heq
+      rw [int64_toInt_ofInt_nat hmax] at ht
+      have h0i : (0 : I64).toInt = 0 := by decide
+      omega
+    have hv0 : 0 < v.size := by omega
+    have hget0 : sliceGet v (0 : I64) = Result.ok (v[0]'hv0) := by
+      have hz : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
+      rw [hz]; exact sliceGet_of_nat hv0 hmax
+    simp only [h0, ↓reduceDIte, hne0, Bool.false_eq_true, ↓reduceIte, hget0, result_bind_ok]
+    by_cases hminus : v[0]'hv0 == (45 : U8)
+    · simp only [hminus, ↓reduceIte]
+      by_cases h1 : v.size = 1
+      · have heq1 : (Int64.ofInt (v.size : Int) == (1 : I64)) = true := by rw [h1]; rfl
+        have hnotlt : decide (1 < v.size) = false := by rw [h1]; decide
+        simp [heq1, hnotlt, result_pure]
+      · have hne1 : (Int64.ofInt (v.size : Int) == (1 : I64)) = false := by
+          rw [beq_eq_false_iff_ne]
+          intro heq
+          have ht := congrArg Int64.toInt heq
+          rw [int64_toInt_ofInt_nat hmax] at ht
+          have h1i : (1 : I64).toInt = 1 := by decide
+          omega
+        have hlt1 : 1 < v.size := by omega
+        simp only [hne1, Bool.false_eq_true, ↓reduceIte, hlt1, decide_true, Bool.true_and]
+        unfold rangeLoop
+        have h1ti : (1 : I64).toInt = (1 : Int) := by decide
+        have hszti : (Int64.ofInt (v.size : Int)).toInt = (v.size : Int) := int64_toInt_ofInt_nat hmax
+        have hlt_int : (1 : Int) < (v.size : Int) := by omega
+        have htoNat : ((v.size : Int) - 1).toNat = v.size - 1 := by omega
+        simp only [h1ti, hszti, hlt_int, ↓reduceIte, htoNat]
+        have hloop := hive_digits_loop_exact v hmax (1 : I64) (v.size - 1) 1 (by omega)
+        simp only [Int.ofNat_one] at hloop
+        change (do
+          match ← rangeLoopNat 1 (v.size - 1) (1 : I64) _ with
+          | .ret r => pure r
+          | .done _ => do
+            let __tup ← odinStrconvParseInt v (10 : I64)
+            if __tup.2 then pure Hive_Type.INT else pure Hive_Type.TEXT) = _
+        rw [hloop]
+        cases hall : (v.extract 1 v.size).all isAsciiDigit
+        · simp [result_bind_ok, result_pure]
+        · simp only [↓reduceIte, result_bind_ok]
+          obtain ⟨⟨val, ok⟩, hp⟩ := odinStrconvParseInt_base10_ok v
+          rw [hp]
+          cases ok <;> rfl
+    · simp only [hminus, Bool.false_eq_true, ↓reduceIte, hv0, decide_true, Bool.true_and]
+      unfold rangeLoop
+      have h0ti : (0 : I64).toInt = (0 : Int) := by decide
+      have hszti : (Int64.ofInt (v.size : Int)).toInt = (v.size : Int) := int64_toInt_ofInt_nat hmax
+      have hlt_int : (0 : Int) < (v.size : Int) := by omega
+      have htoNat : ((v.size : Int) - 0).toNat = v.size := by omega
+      simp only [h0ti, hszti, hlt_int, ↓reduceIte, htoNat]
+      have hloop := hive_digits_loop_exact v hmax (0 : I64) v.size 0 (by omega)
+      simp only [Int.ofNat_zero] at hloop
+      change (do
+        match ← rangeLoopNat 0 v.size (0 : I64) _ with
+        | .ret r => pure r
+        | .done _ => do
+          let __tup ← odinStrconvParseInt v (10 : I64)
+          if __tup.2 then pure Hive_Type.INT else pure Hive_Type.TEXT) = _
+      rw [hloop]
+      cases hall : (v.extract 0 v.size).all isAsciiDigit
+      · simp [result_bind_ok, result_pure]
+      · simp only [↓reduceIte, result_bind_ok]
+        obtain ⟨⟨val, ok⟩, hp⟩ := odinStrconvParseInt_base10_ok v
+        rw [hp]
+        cases ok <;> rfl
+
+/-- Universal fix theorem for patched `hive.odin:hive_value_type`: ANY string containing
+    `'_'` (ASCII 95) is guaranteed to classify as `Hive_Type.TEXT` (never `.INT`). -/
+theorem hive_value_type_rejects_underscores (v : OdinString)
+    (hmax : (v.size : Int) ≤ i64MaxInt)
+    (hunder : ∃ (j : Nat) (hj : j < v.size), v[j]'hj = (95 : U8)) :
+    hive_value_type v = Result.ok Hive_Type.TEXT := by
+  rw [hive_value_type_exact v hmax]
+  unfold expectedHiveValueType isCanonicalDecimalStr
+  obtain ⟨j, hj, hvj⟩ := hunder
+  have hne0 : v.size ≠ 0 := by omega
+  simp only [hne0, ↓reduceDIte]
+  have h95_not_dig : isAsciiDigit (95 : U8) = false := by decide
+  by_cases hminus : v[0]'(by omega) == (45 : U8)
+  · simp only [hminus, ↓reduceIte]
+    by_cases hlt1 : 1 < v.size
+    · have hj_ne0 : j ≠ 0 := by
+        intro h0; subst h0
+        have h45 : v[0]'(by omega) = (45 : U8) := beq_iff_eq.mp hminus
+        rw [hvj] at h45; cases h45
+      have hall_f : (v.extract 1 v.size).all isAsciiDigit = false := by
+        rw [Bool.eq_false_iff]
+        intro hall
+        have hmem := (Array.all_eq_true.mp hall) (j - 1) (by simp [Array.size_extract]; omega)
+        rw [Array.getElem_extract] at hmem
+        have heq : 1 + (j - 1) = j := by omega
+        simp only [heq, hvj, h95_not_dig] at hmem
+        cases hmem
+      simp only [hall_f, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hlt1, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  · simp only [hminus, Bool.false_eq_true, ↓reduceIte]
+    have hall_f : (v.extract 0 v.size).all isAsciiDigit = false := by
+      rw [Bool.eq_false_iff]
+      intro hall
+      have hmem := (Array.all_eq_true.mp hall) j (by simp; omega)
+      rw [Array.getElem_extract] at hmem
+      simp only [Nat.zero_add, hvj, h95_not_dig] at hmem
+      cases hmem
+    simp only [hall_f, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+
+/-- Boundary & regression suite for patched `hive_value_type`:
+    canonical decimal `i64` values (`"0"`, `"42"`, `"-42"`, `i64.max`, `i64.min`) classify as `.INT`,
+    while empty, `i64.max + 1`, floats (`"3.14"`), whitespace (`" 42"`), signs (`"+"`, `"-"`, `"+42"`),
+    and underscore labels (`"2024_01"`, `"1_000"`, `"_0"`, `"__"`) all classify as `.TEXT`. -/
 theorem hive_value_type_boundaries :
     hive_value_type (#[] : OdinString) = Result.ok Hive_Type.TEXT ∧
     hive_value_type strZero     = Result.ok Hive_Type.INT ∧
     hive_value_type str42       = Result.ok Hive_Type.INT ∧
     hive_value_type strNeg42    = Result.ok Hive_Type.INT ∧
-    hive_value_type strPlus42   = Result.ok Hive_Type.INT ∧
+    hive_value_type strPlus42   = Result.ok Hive_Type.TEXT ∧
     hive_value_type strI64Max   = Result.ok Hive_Type.INT ∧
     hive_value_type strI64Min   = Result.ok Hive_Type.INT ∧
     hive_value_type strI64Over  = Result.ok Hive_Type.TEXT ∧
     hive_value_type strPi       = Result.ok Hive_Type.TEXT ∧
     hive_value_type strSpace42  = Result.ok Hive_Type.TEXT ∧
     hive_value_type strPlus     = Result.ok Hive_Type.TEXT ∧
-    hive_value_type strMinus    = Result.ok Hive_Type.TEXT := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
-
-/-- REAL BUG (`hive.odin:69`): Odin's `strconv.parse_i64` silently accepts `'_'` as a
-    digit separator (`core:strconv/strconv.odin:137`), so `hive_value_type` misclassifies
-    string partition labels like `"2024_01"`, `"1_000"`, and `"_0"` as `Hive_Type.INT`
-    (while `"__"` with zero digits returns `.TEXT`). -/
-theorem hive_value_type_underscore_separator_bug :
-    hive_value_type str2024_01 = Result.ok Hive_Type.INT ∧
-    hive_value_type str1_000   = Result.ok Hive_Type.INT ∧
-    hive_value_type strUnder0  = Result.ok Hive_Type.INT ∧
-    hive_value_type strUnder2  = Result.ok Hive_Type.TEXT := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide
+    hive_value_type strMinus    = Result.ok Hive_Type.TEXT ∧
+    hive_value_type str2024_01  = Result.ok Hive_Type.TEXT ∧
+    hive_value_type str1_000    = Result.ok Hive_Type.TEXT ∧
+    hive_value_type strUnder0   = Result.ok Hive_Type.TEXT ∧
+    hive_value_type strUnder2   = Result.ok Hive_Type.TEXT := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
 
 /-! ## Audited Theorems: `hive_merge_type` -/
 

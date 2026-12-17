@@ -154,11 +154,10 @@ termination_by s.size - idx
 
 /-! ## 1. `order_cross_count` (`scheduler.odin:45-57`) -/
 
-/-- REAL BUG in unmodified `scheduler.odin:47`: `order[1:]` on an empty slice
-    (`len(order) == 0`) evaluates `sliceSub #[] 1 0` and triggers a runtime panic
-    (`.ub "slice low > high"`). -/
-theorem order_cross_count_empty_panic_bug (edges : OdinSlice (Vector I64 2)) :
-    order_cross_count #[] edges = Result.ub "slice low > high" := by
+/-- Fixed Stage 21 bug (`scheduler.odin:46`): empty `order = #[]` now returns `0` cleanly
+    instead of triggering `.ub "slice low > high"`, for arbitrary `edges` (no bounds needed on `edges`). -/
+theorem order_cross_count_empty_zero (edges : OdinSlice (Vector I64 2)) :
+    order_cross_count #[] edges = Result.ok (0 : I64) := by
   unfold order_cross_count
   rfl
 
@@ -214,96 +213,115 @@ private theorem outer_count_loop (order : OdinSlice I64) (edges : OdinSlice (Vec
 termination_by (order.extract 1 order.size).size - idx
 
 /-- Universal exact Cartesian-product cut specification and UB-freedom of
-    `scheduler.odin:order_cross_count` for ALL non-empty join orders (arbitrary `len(order) ≥ 1`,
-    including `len(order) > 64`, and arbitrary `i64` node IDs — no 64-bit shift UB or node-ID OOB!). -/
+    `scheduler.odin:order_cross_count` for ALL join orders (including empty `#[]`, singleton,
+    `len(order) > 64`, and arbitrary `i64` node IDs — zero panic, zero 64-bit shift UB,
+    zero node-ID OOB!). -/
 theorem order_cross_count_exact (order : OdinSlice I64) (edges : OdinSlice (Vector I64 2))
-    (hne : 1 ≤ order.size)
     (hord : (order.size : Int) ≤ i64MaxInt)
     (hedges : (edges.size : Int) ≤ i64MaxInt) :
     order_cross_count order edges = Result.ok (Int64.ofInt (crossCountNat order edges : Int)) := by
   unfold order_cross_count crossCountNat
   rw [sliceLen_ok order hord]
   simp only [result_bind_ok]
-  have hsub := sliceSub_ok_nat order (1 : I64) (Int64.ofInt (order.size : Int))
-    1 order.size (by decide) (int64_toInt_ofInt_nat hord) hne (Nat.le_refl _)
-  rw [hsub]
-  simp only [result_bind_ok, sliceLoop]
-  have hsz_ext : (order.extract 1 order.size).size = order.size - 1 := by simp [Array.size_extract]
-  have hnotgt : ¬ (((order.extract 1 order.size).size : Int) > i64MaxInt) := by omega
-  simp only [hnotgt, ↓reduceIte]
-  have h0 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := by decide
-  have hle : crossCountFrom order edges 0 ≤ order.size - 1 := by
-    have := crossCountFrom_le order edges 0; omega
-  have hloop := outer_count_loop order edges 0 0 hord (by omega)
-  simp only [Nat.zero_add] at hloop
-  rw [← h0] at hloop
-  have houter :
-      sliceLoopAux (order.extract 1 order.size) 0 (0 : I64)
-        (fun ti i cross =>
-          .ok (LoopStep.cont (if hasEdgeToPrefix order edges (i.toInt.toNat + 1) ti then cross else cross + (1 : I64)))) =
-      .ok (.done (Int64.ofInt (crossCountFrom order edges 0 : Int))) := hloop
-  suffices hmain :
-      (do
-        let __do_lift ← sliceLoopAux (order.extract 1 order.size) 0 (0 : I64)
+  have hle1_iff : (Int64.ofInt (order.size : Int) ≤ (1 : I64)) ↔ order.size ≤ 1 := by
+    rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hord]
+    have h1 : (1 : I64).toInt = 1 := by decide
+    omega
+  by_cases hle1 : order.size ≤ 1
+  · have hc : Int64.ofInt (order.size : Int) ≤ (1 : I64) := hle1_iff.mpr hle1
+    simp only [hc, ↓reduceIte, result_pure_eq]
+    unfold crossCountFrom
+    have hnot : ¬ (0 + 1 < order.size) := by omega
+    simp [hnot]
+  · have hnc : ¬ (Int64.ofInt (order.size : Int) ≤ (1 : I64)) := fun h => hle1 (hle1_iff.mp h)
+    have hne : 1 ≤ order.size := by omega
+    simp only [hnc, ↓reduceIte]
+    have hsub := sliceSub_ok_nat order (1 : I64) (Int64.ofInt (order.size : Int))
+      1 order.size (by decide) (int64_toInt_ofInt_nat hord) hne (Nat.le_refl _)
+    rw [hsub]
+    simp only [result_bind_ok, sliceLoop]
+    have hsz_ext : (order.extract 1 order.size).size = order.size - 1 := by simp [Array.size_extract]
+    have hnotgt : ¬ (((order.extract 1 order.size).size : Int) > i64MaxInt) := by omega
+    simp only [hnotgt, ↓reduceIte]
+    have h0 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := by decide
+    have hle : crossCountFrom order edges 0 ≤ order.size - 1 := by
+      have := crossCountFrom_le order edges 0; omega
+    have hloop := outer_count_loop order edges 0 0 hord (by omega)
+    simp only [Nat.zero_add] at hloop
+    rw [← h0] at hloop
+    have houter :
+        sliceLoopAux (order.extract 1 order.size) 0 (0 : I64)
           (fun ti i cross =>
-            .ok (LoopStep.cont (if hasEdgeToPrefix order edges (i.toInt.toNat + 1) ti then cross else cross + (1 : I64))))
-        match __do_lift with
-        | .ret r => pure r
-        | .done r => pure r) =
-      Result.ok (Int64.ofInt (crossCountFrom order edges 0 : Int)) by
-    rw [← hmain]
-    congr 1
-    apply sliceLoopAux_congr
-    intro k hk cross _
-    have hk1 : k + 1 ≤ order.size := by omega
-    have hedg_notgt : ¬ ((edges.size : Int) > i64MaxInt) := by omega
-    have hadd : Int64.ofInt (k : Int) + (1 : I64) = Int64.ofInt ((k + 1 : Nat) : Int) :=
-      int64_add_one_eq (by omega)
-    have hsub_k : sliceSub order (0 : I64) (Int64.ofInt (k : Int) + (1 : I64)) = .ok (order.extract 0 (k + 1)) := by
-      rw [hadd]
-      exact sliceSub_ok_nat order (0 : I64) (Int64.ofInt ((k + 1 : Nat) : Int))
-        0 (k + 1) (by decide) (int64_toInt_ofInt_nat (by omega)) (Nat.zero_le _) hk1
-    have hpref_notgt : ¬ (((order.extract 0 (k + 1)).size : Int) > i64MaxInt) := by
-      simp only [Array.size_extract]; omega
-    simp only [hedg_notgt, ↓reduceIte]
-    have hidx : (Int64.ofInt (k : Int)).toInt.toNat = k := by
-      rw [int64_toInt_ofInt_nat (by omega)]; simp
-    rw [hidx]
-    rw [sliceLoopAux_search_brk (p := fun e => edgeHitsPrefix order e ((order.extract 1 order.size)[k]'hk) (k + 1))
-        (stHit := (true, true, cross))]
-    · rw [anyFromPred_zero_eq]
-      unfold hasEdgeToPrefix
-      cases edges.any (fun e => edgeHitsPrefix order e ((order.extract 1 order.size)[k]'hk) (k + 1)) <;> rfl
-    · intro ei hei _
-      rw [hsub_k, result_bind_ok]
-      simp only [hpref_notgt, ↓reduceIte]
-      rw [sliceLoopAux_search_brk (p := fun tj => edgeConnects (edges[ei]'hei) ((order.extract 1 order.size)[k]'hk) tj)
+            .ok (LoopStep.cont (if hasEdgeToPrefix order edges (i.toInt.toNat + 1) ti then cross else cross + (1 : I64)))) =
+        .ok (.done (Int64.ofInt (crossCountFrom order edges 0 : Int))) := hloop
+    suffices hmain :
+        (do
+          let __do_lift ← sliceLoopAux (order.extract 1 order.size) 0 (0 : I64)
+            (fun ti i cross =>
+              .ok (LoopStep.cont (if hasEdgeToPrefix order edges (i.toInt.toNat + 1) ti then cross else cross + (1 : I64))))
+          match __do_lift with
+          | .ret r => pure r
+          | .done r => pure r) =
+        Result.ok (Int64.ofInt (crossCountFrom order edges 0 : Int)) by
+      rw [← hmain]
+      congr 1
+      apply sliceLoopAux_congr
+      intro k hk cross _
+      have hk1 : k + 1 ≤ order.size := by omega
+      have hedg_notgt : ¬ ((edges.size : Int) > i64MaxInt) := by omega
+      have hadd : Int64.ofInt (k : Int) + (1 : I64) = Int64.ofInt ((k + 1 : Nat) : Int) :=
+        int64_add_one_eq (by omega)
+      have hsub_k : sliceSub order (0 : I64) (Int64.ofInt (k : Int) + (1 : I64)) = .ok (order.extract 0 (k + 1)) := by
+        rw [hadd]
+        exact sliceSub_ok_nat order (0 : I64) (Int64.ofInt ((k + 1 : Nat) : Int))
+          0 (k + 1) (by decide) (int64_toInt_ofInt_nat (by omega)) (Nat.zero_le _) hk1
+      have hpref_notgt : ¬ (((order.extract 0 (k + 1)).size : Int) > i64MaxInt) := by
+        simp only [Array.size_extract]; omega
+      simp only [hedg_notgt, ↓reduceIte]
+      have hidx : (Int64.ofInt (k : Int)).toInt.toNat = k := by
+        rw [int64_toInt_ofInt_nat (by omega)]; simp
+      rw [hidx]
+      rw [sliceLoopAux_search_brk (p := fun e => edgeHitsPrefix order e ((order.extract 1 order.size)[k]'hk) (k + 1))
           (stHit := (true, true, cross))]
       · rw [anyFromPred_zero_eq]
-        unfold edgeHitsPrefix
-        cases (order.extract 0 (k + 1)).any (fun tj => edgeConnects (edges[ei]'hei) ((order.extract 1 order.size)[k]'hk) tj) <;> rfl
-      · intro j hj _
-        rw [fixedGetI64_0, fixedGetI64_1]
-        unfold edgeConnects
-        simp only [result_bind_ok, result_pure_eq]
-        cases h0 : ((edges[ei]'hei)[0] == (order.extract 1 order.size)[k]'hk) <;>
-        cases h1 : ((edges[ei]'hei)[1] == (order.extract 0 (k + 1))[j]'hj) <;>
-        cases h2 : ((edges[ei]'hei)[1] == (order.extract 1 order.size)[k]'hk) <;>
-        cases h3 : ((edges[ei]'hei)[0] == (order.extract 0 (k + 1))[j]'hj) <;>
-          simp [Bind.bind]
-  rw [houter]
-  rfl
+        unfold hasEdgeToPrefix
+        cases edges.any (fun e => edgeHitsPrefix order e ((order.extract 1 order.size)[k]'hk) (k + 1)) <;> rfl
+      · intro ei hei _
+        rw [hsub_k, result_bind_ok]
+        simp only [hpref_notgt, ↓reduceIte]
+        rw [sliceLoopAux_search_brk (p := fun tj => edgeConnects (edges[ei]'hei) ((order.extract 1 order.size)[k]'hk) tj)
+            (stHit := (true, true, cross))]
+        · rw [anyFromPred_zero_eq]
+          unfold edgeHitsPrefix
+          cases (order.extract 0 (k + 1)).any (fun tj => edgeConnects (edges[ei]'hei) ((order.extract 1 order.size)[k]'hk) tj) <;> rfl
+        · intro j hj _
+          rw [fixedGetI64_0, fixedGetI64_1]
+          unfold edgeConnects
+          simp only [result_bind_ok, result_pure_eq]
+          cases h0 : ((edges[ei]'hei)[0] == (order.extract 1 order.size)[k]'hk) <;>
+          cases h1 : ((edges[ei]'hei)[1] == (order.extract 0 (k + 1))[j]'hj) <;>
+          cases h2 : ((edges[ei]'hei)[1] == (order.extract 1 order.size)[k]'hk) <;>
+          cases h3 : ((edges[ei]'hei)[0] == (order.extract 0 (k + 1))[j]'hj) <;>
+            simp [Bind.bind]
+    rw [houter]
+    rfl
 
-/-- Exact range bounds: `0 ≤ count ≤ len(order) - 1` for every non-empty `order`. -/
+/-- Universal UB-freedom of `order_cross_count` across ALL `order` and `edges`. -/
+theorem order_cross_count_no_ub (order : OdinSlice I64) (edges : OdinSlice (Vector I64 2))
+    (hord : (order.size : Int) ≤ i64MaxInt)
+    (hedges : (edges.size : Int) ≤ i64MaxInt) :
+    ∃ c : I64, order_cross_count order edges = Result.ok c :=
+  ⟨Int64.ofInt (crossCountNat order edges : Int), order_cross_count_exact order edges hord hedges⟩
+
+/-- Exact range bounds: `0 ≤ count ≤ len(order) - 1` for EVERY `order` (including empty). -/
 theorem order_cross_count_bounds (order : OdinSlice I64) (edges : OdinSlice (Vector I64 2))
-    (hne : 1 ≤ order.size)
     (hord : (order.size : Int) ≤ i64MaxInt)
     (hedges : (edges.size : Int) ≤ i64MaxInt) :
     ∃ c : I64,
       order_cross_count order edges = Result.ok c ∧
       0 ≤ c.toInt ∧
       c.toInt ≤ ((order.size - 1 : Nat) : Int) := by
-  rw [order_cross_count_exact order edges hne hord hedges]
+  rw [order_cross_count_exact order edges hord hedges]
   have hle : crossCountNat order edges ≤ order.size - 1 := by
     unfold crossCountNat
     have := crossCountFrom_le order edges 0; omega
@@ -311,16 +329,11 @@ theorem order_cross_count_bounds (order : OdinSlice I64) (edges : OdinSlice (Vec
   · rw [int64_toInt_ofInt_nat (by omega)]; omega
   · rw [int64_toInt_ofInt_nat (by omega)]; omega
 
-/-- A singleton join order always has `0` Cartesian products. -/
-theorem order_cross_count_singleton (t : I64) (edges : OdinSlice (Vector I64 2))
-    (hedges : (edges.size : Int) ≤ i64MaxInt) :
+/-- A singleton join order always has `0` Cartesian products (even for arbitrary `edges`). -/
+theorem order_cross_count_singleton (t : I64) (edges : OdinSlice (Vector I64 2)) :
     order_cross_count #[t] edges = Result.ok (0 : I64) := by
-  have hne : 1 ≤ (#[t] : OdinSlice I64).size := by simp
-  have hord : ((#[t] : OdinSlice I64).size : Int) ≤ i64MaxInt := by
-    simp only [Array.size_singleton]; unfold i64MaxInt; decide
-  rw [order_cross_count_exact #[t] edges hne hord hedges]
-  unfold crossCountNat crossCountFrom
-  simp
+  unfold order_cross_count
+  rfl
 
 private theorem crossCountFrom_no_edges (order : OdinSlice I64) (idx : Nat) :
     crossCountFrom order #[] idx = order.size - 1 - idx := by
@@ -335,14 +348,13 @@ private theorem crossCountFrom_no_edges (order : OdinSlice I64) (idx : Nat) :
 termination_by order.size - idx
 
 /-- Completely disconnected graph (`edges = #[]`): every join step after the first
-    is a Cartesian product (`count = len(order) - 1`). -/
+    is a Cartesian product (`count = len(order) - 1`, or `0` for empty `order`). -/
 theorem order_cross_count_disconnected (order : OdinSlice I64)
-    (hne : 1 ≤ order.size)
     (hord : (order.size : Int) ≤ i64MaxInt) :
     order_cross_count order #[] = Result.ok (Int64.ofInt ((order.size - 1 : Nat) : Int)) := by
   have hedges : ((#[] : OdinSlice (Vector I64 2)).size : Int) ≤ i64MaxInt := by
     unfold i64MaxInt; decide
-  rw [order_cross_count_exact order #[] hne hord hedges]
+  rw [order_cross_count_exact order #[] hord hedges]
   unfold crossCountNat
   rw [crossCountFrom_no_edges order 0]
   simp
@@ -398,16 +410,15 @@ private theorem crossCountFrom_eq_zero_iff (order : OdinSlice I64) (edges : Odin
     intro k hk hle; omega
 termination_by order.size - idx
 
-/-- Exact zero-cross characterization: a non-empty join order has `0` Cartesian products
+/-- Exact zero-cross characterization: ANY join order (including empty) has `0` Cartesian products
     iff every table `order[k]` (`1 ≤ k < len(order)`) is connected by at least one edge in
     `edges` to some earlier table `order[0..k-1]`. -/
 theorem order_cross_count_zero_iff_connected (order : OdinSlice I64) (edges : OdinSlice (Vector I64 2))
-    (hne : 1 ≤ order.size)
     (hord : (order.size : Int) ≤ i64MaxInt)
     (hedges : (edges.size : Int) ≤ i64MaxInt) :
     order_cross_count order edges = Result.ok (0 : I64) ↔
       ∀ k (hk : k < order.size), 1 ≤ k → isConnectedToPrefix order edges k hk := by
-  rw [order_cross_count_exact order edges hne hord hedges]
+  rw [order_cross_count_exact order edges hord hedges]
   have hle : crossCountNat order edges ≤ order.size - 1 := by
     unfold crossCountNat; have := crossCountFrom_le order edges 0; omega
   have hzero : Int64.ofInt (crossCountNat order edges : Int) = (0 : I64) ↔ crossCountNat order edges = 0 := by
@@ -456,7 +467,6 @@ termination_by order.size - idx
 /-- Monotonicity in edges: adding join edges never increases `order_cross_count`. -/
 theorem order_cross_count_monotone_edges (order : OdinSlice I64)
     (e1 e2 : OdinSlice (Vector I64 2))
-    (hne : 1 ≤ order.size)
     (hord : (order.size : Int) ≤ i64MaxInt)
     (he12 : ((e1 ++ e2).size : Int) ≤ i64MaxInt) :
     ∃ c1 c12 : I64,
@@ -464,8 +474,8 @@ theorem order_cross_count_monotone_edges (order : OdinSlice I64)
       order_cross_count order (e1 ++ e2) = Result.ok c12 ∧
       c12.toInt ≤ c1.toInt := by
   have he1 : (e1.size : Int) ≤ i64MaxInt := by simp only [Array.size_append] at he12; omega
-  rw [order_cross_count_exact order e1 hne hord he1,
-      order_cross_count_exact order (e1 ++ e2) hne hord he12]
+  rw [order_cross_count_exact order e1 hord he1,
+      order_cross_count_exact order (e1 ++ e2) hord he12]
   have hle1 : crossCountNat order e1 ≤ order.size - 1 := by
     unfold crossCountNat; have := crossCountFrom_le order e1 0; omega
   have hmono : crossCountNat order (e1 ++ e2) ≤ crossCountNat order e1 :=
@@ -489,17 +499,16 @@ theorem order_cross_count_large_and_extreme_ids_safe :
   refine ⟨?_, ?_, ?_⟩
   · have hord : ((Array.replicate 70 (0 : I64)).size : Int) ≤ i64MaxInt := by
       unfold i64MaxInt; decide
-    have hne : 1 ≤ (Array.replicate 70 (0 : I64)).size := by simp
-    rw [order_cross_count_disconnected _ hne hord]
+    rw [order_cross_count_disconnected _ hord]
     decide
-  · rw [order_cross_count_zero_iff_connected _ _ (by decide) (by unfold i64MaxInt; decide) (by unfold i64MaxInt; decide)]
+  · rw [order_cross_count_zero_iff_connected _ _ (by unfold i64MaxInt; decide) (by unfold i64MaxInt; decide)]
     intro k hk hge
     have hk1 : k = 1 := by simp at hk; omega
     subst hk1
     refine ⟨0, by decide, 0, by omega, ?_⟩
     unfold edgeConnects
     simp
-  · rw [order_cross_count_zero_iff_connected _ _ (by decide) (by unfold i64MaxInt; decide) (by unfold i64MaxInt; decide)]
+  · rw [order_cross_count_zero_iff_connected _ _ (by unfold i64MaxInt; decide) (by unfold i64MaxInt; decide)]
     intro k hk hge
     have hk1 : k = 1 := by simp at hk; omega
     subst hk1

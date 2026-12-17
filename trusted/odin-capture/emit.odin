@@ -6,7 +6,7 @@ import "core:strings"
 @(private)
 lean_ident :: proc(name: string) -> string {
 	switch name {
-	case "prefix", "infix", "postfix", "match", "with", "where", "in", "do", "let", "fun", "def", "theorem", "return", "if", "then", "else", "for", "by", "from", "have", "show", "end", "open", "class", "instance", "structure", "inductive", "namespace", "section", "variable", "universe", "import", "export", "private", "protected", "partial", "unsafe", "noncomputable", "abbrev", "opaque", "axiom", "Prop", "Sort", "Type":
+	case "prefix", "infix", "postfix", "match", "with", "where", "in", "do", "let", "fun", "def", "theorem", "return", "if", "then", "else", "for", "by", "from", "have", "show", "end", "open", "class", "instance", "structure", "inductive", "namespace", "section", "variable", "universe", "import", "export", "local", "private", "protected", "partial", "unsafe", "noncomputable", "abbrev", "opaque", "axiom", "meta", "Prop", "Sort", "Type":
 		return fmt.tprintf("%s_", name)
 	}
 	return name
@@ -157,11 +157,22 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 	}
 
 	for einfo in ctx.ordered_enums {
-		fmt.sbprintf(&sb, "inductive %s where\n", einfo.lean_name)
-		for v in einfo.variants {
-			fmt.sbprintf(&sb, "  | %s\n", v)
+		if einfo.is_backed {
+			bt := lean_type_name(einfo.backing_type)
+			fmt.sbprintf(&sb, "structure %s where\n", einfo.lean_name)
+			fmt.sbprintf(&sb, "  raw : %s := (0 : %s)\n", bt, bt)
+			strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
+			for v, vi in einfo.variants {
+				fmt.sbprintf(&sb, "def %s.%s : %s := {{ raw := (%d : %s) }}\n", einfo.lean_name, v, einfo.lean_name, einfo.variant_vals[vi], bt)
+			}
+			strings.write_byte(&sb, '\n')
+		} else {
+			fmt.sbprintf(&sb, "inductive %s where\n", einfo.lean_name)
+			for v in einfo.variants {
+				fmt.sbprintf(&sb, "  | %s\n", v)
+			}
+			strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
 		}
-		strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
 	}
 
 	for sinfo in ctx.ordered_structs {

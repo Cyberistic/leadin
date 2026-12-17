@@ -359,6 +359,7 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 			#partial switch v in val.derived {
 			case ^ast.Enum_Type:
 				variants := make([]string, len(v.fields))
+				trivial := true
 				for fld, fi in v.fields {
 					if fi_ident, is_id := fld.derived.(^ast.Ident); is_id {
 						variants[fi] = fi_ident.name
@@ -368,20 +369,88 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 								variants[fi] = fid.name
 							} else {
 								variants[fi] = ""
+								trivial = false
 							}
 						} else {
 							variants[fi] = ""
+							trivial = false
 						}
 					} else {
 						variants[fi] = ""
+						trivial = false
 					}
 				}
 				info := new(Enum_Info)
-				info^ = Enum_Info{
-					pkg       = src.pkg_alias,
-					odin_name = ident.name,
-					lean_name = lean_name,
-					variants  = variants,
+				if trivial {
+					info^ = Enum_Info{
+						pkg       = src.pkg_alias,
+						odin_name = ident.name,
+						lean_name = lean_name,
+						variants  = variants,
+					}
+				} else {
+					b_variants := make([]string, len(v.fields))
+					b_vals := make([]i64, len(v.fields))
+					backed_err := ""
+					bt := Odin_Type{}
+					if v.base_type == nil {
+						backed_err = "has non-trivial variant values without an explicit integer backing type (unsupported)"
+					} else if bid, bid_ok := ast.unparen_expr(v.base_type).derived.(^ast.Ident); !bid_ok {
+						backed_err = "has unsupported enum backing type"
+					} else if kt, kok := scalar_int_kind_by_name(bid.name); !kok || kt == .I128 || kt == .U128 {
+						backed_err = "has unsupported enum backing type"
+					} else {
+						bt = Odin_Type{kind = kt}
+						seen_names := make(map[string]bool)
+						seen_vals := make(map[i64]bool)
+						next_val: i64 = 0
+						for fld, fi in v.fields {
+							vname := ""
+							vval := next_val
+							if fi_ident, is_id := fld.derived.(^ast.Ident); is_id {
+								vname = fi_ident.name
+							} else if fv, is_fv := fld.derived.(^ast.Field_Value); is_fv {
+								if fid, fok := ast.unparen_expr(fv.field).derived.(^ast.Ident); fok {
+									vname = fid.name
+									if iv, iok := parse_signed_enum_val(fv.value); iok {
+										vval = iv
+									} else {
+										backed_err = "has non-constant enum variant value (unsupported)"
+										break
+									}
+								} else {
+									backed_err = "has malformed enum variant"
+									break
+								}
+							} else {
+								backed_err = "has malformed enum variant"
+								break
+							}
+							if !enum_val_fits(bt.kind, vval) {
+								backed_err = "has enum variant value out of backing type range"
+								break
+							}
+							if seen_names[vname] || seen_vals[vval] {
+								backed_err = "has duplicate enum variant name or value"
+								break
+							}
+							seen_names[vname] = true
+							seen_vals[vval] = true
+							b_variants[fi] = vname
+							b_vals[fi] = vval
+							next_val = vval + 1
+						}
+					}
+					info^ = Enum_Info{
+						pkg          = src.pkg_alias,
+						odin_name    = ident.name,
+						lean_name    = lean_name,
+						variants     = b_variants,
+						is_backed    = backed_err == "",
+						backing_type = bt,
+						variant_vals = b_vals,
+						backed_err   = backed_err,
+					}
 				}
 				ctx.enums[key] = info
 
@@ -526,15 +595,51 @@ canonical_key :: proc(ctx: ^Capture_Ctx, key: Sym_Key) -> Sym_Key {
 }
 
 @(private)
+parse_signed_enum_val :: proc(expr: ^ast.Expr) -> (i64, bool) {
+	e := ast.unparen_expr(expr)
+	if un, is_un := e.derived.(^ast.Unary_Expr); is_un && un.op.kind == .Sub {
+		if iv, ok := parse_int_literal(un.expr); ok {
+			return -iv, true
+		}
+		return 0, false
+	}
+	return parse_int_literal(e)
+}
+
+@(private)
+enum_val_fits :: proc(k: Type_Kind, v: i64) -> bool {
+	#partial switch k {
+	case .U8:  return v >= 0 && v <= 255
+	case .I8:  return v >= -128 && v <= 127
+	case .U16: return v >= 0 && v <= 65535
+	case .I16: return v >= -32768 && v <= 32767
+	case .U32: return v >= 0 && v <= 0xffffffff
+	case .I32: return v >= -0x80000000 && v <= 0x7fffffff
+	case .U64: return v >= 0
+	case .I64: return true
+	}
+	return false
+}
+
+@(private)
 resolve_enum :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -> (^Enum_Info, string) {
 	key := canonical_key(ctx, key_in)
 	info, ok := ctx.enums[key]
 	if !ok {
 		return nil, pos_err(pos, "unsupported or unknown enum '%s'", key.name)
 	}
-	for v in info.variants {
-		if v == "" {
-			return nil, pos_err(pos, "enum '%s' has non-trivial variant values (unsupported)", key.name)
+	if info.backed_err != "" {
+		return nil, pos_err(pos, "enum '%s' %s", key.name, info.backed_err)
+	}
+	if info.is_backed {
+		if ctx.certify_ir {
+			return nil, pos_err(pos, "backed enum '%s' is unsupported with --certify-ir", key.name)
+		}
+	} else {
+		for v in info.variants {
+			if v == "" {
+				return nil, pos_err(pos, "enum '%s' has non-trivial variant values (unsupported)", key.name)
+			}
 		}
 	}
 	if !ctx.visited_enums[key] {
@@ -1270,6 +1375,11 @@ resolve_default_param_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Ex
 			}
 		}
 	}
+	if bl, bok := e.derived.(^ast.Basic_Lit); bok && bl.tok.kind == .String {
+		if bytes, pok := parse_string_bytes(bl.tok.text); pok {
+			return bytes_to_lean_odin_string(bytes), Odin_Type{kind = .STRING}, true
+		}
+	}
 	if ct, uv, iv, hu, hi, cok := parse_const_int_expr(e); cok {
 		val := hu ? i64(uv) : iv
 		_ = hi
@@ -1462,6 +1572,29 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		return Odin_Type{kind = .PTR, elem = elem_ptr}, ""
 	}
 	return Odin_Type{}, pos_err(e.pos, "unsupported type AST node %T", e.derived)
+}
+
+@(private)
+resolve_comp_lit_type :: proc(ctx: ^Capture_Ctx, pkg: string, n: ^ast.Comp_Lit) -> (Odin_Type, string) {
+	if n.type == nil { return Odin_Type{}, "" }
+	if at, is_arr := ast.unparen_expr(n.type).derived.(^ast.Array_Type); is_arr && at.len != nil && at.tag == nil {
+		if un, is_un := ast.unparen_expr(at.len).derived.(^ast.Unary_Expr); is_un && un.op.kind == .Question && un.expr == nil {
+			if len(n.elems) == 0 {
+				return Odin_Type{}, pos_err(n.pos, "empty inferred-length array literal '[?]T{}' unsupported (fail-closed)")
+			}
+			for el in n.elems {
+				if _, is_fv := ast.unparen_expr(el).derived.(^ast.Field_Value); is_fv {
+					return Odin_Type{}, pos_err(el.pos, "keyed inferred-length array literal '[?]T{...}' unsupported (fail-closed)")
+				}
+			}
+			elem_t, eerr := resolve_type_expr(ctx, pkg, at.elem)
+			if eerr != "" { return Odin_Type{}, eerr }
+			ep := new(Odin_Type)
+			ep^ = elem_t
+			return Odin_Type{kind = .ARRAY, elem = ep, arr_len = len(n.elems)}, ""
+		}
+	}
+	return resolve_type_expr(ctx, pkg, n.type)
 }
 
 @(private)
@@ -2381,6 +2514,8 @@ scan_heap_expr :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, expr: ^ast.Expr, us
 				} else if pid.name == "strings" && is_builtin_strings_proc(ctx, sel.field.name) {
 					return ""
 				} else if pid.name == "slice" && sel.field.name == "contains" {
+					return ""
+				} else if pid.name == "fmt" && sel.field.name == "tprintf" {
 					return ""
 				} else {
 					tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
@@ -3523,7 +3658,7 @@ translate_range_stmt :: proc(
 is_builtin_strings_proc :: proc(ctx: ^Capture_Ctx, name: string) -> bool {
 	switch name {
 	case "compare", "index_byte", "last_index_byte", "index", "last_index",
-		"contains", "contains_any", "clone", "to_upper", "join", "concatenate",
+		"contains", "contains_any", "clone", "to_upper", "to_lower", "join", "concatenate",
 		"builder_make", "builder_make_len_cap", "to_string",
 		"trim_right", "trim_space", "equal_fold",
 		"write_byte", "write_string", "write_bytes":
@@ -3558,6 +3693,9 @@ try_resolve_mut_user_call :: proc(
 			return nil, call, false, ""
 		}
 		if pid.name == "slice" && sel.field.name == "contains" {
+			return nil, call, false, ""
+		}
+		if pid.name == "fmt" && sel.field.name == "tprintf" {
 			return nil, call, false, ""
 		}
 		tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
@@ -3923,9 +4061,28 @@ hoist_mut_expr :: proc(
 				inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
 				inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : to_t, indent, sb)
 				if ierr != "" { return "", Odin_Type{}, ierr }
+				if from_t.kind == .ENUM {
+					if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
+						inner = fmt.tprintf("((%s).raw)", inner)
+						from_t = einfo.backing_type
+					}
+				}
+				if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
 				casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
 				if cerr != "" { return "", Odin_Type{}, cerr }
 				return casted, to_t, ""
+			}
+			ekey := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+			if einfo, is_enum := ctx.enums[ekey]; is_enum && einfo.is_backed && len(n.args) == 1 {
+				rinfo, rerr := resolve_enum(ctx, ekey, n.pos)
+				if rerr != "" { return "", Odin_Type{}, rerr }
+				inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+				inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : rinfo.backing_type, indent, sb)
+				if ierr != "" { return "", Odin_Type{}, ierr }
+				casted, cerr := emit_scalar_cast(from_t, rinfo.backing_type, inner, n.pos)
+				if cerr != "" { return "", Odin_Type{}, cerr }
+				et := Odin_Type{kind = .ENUM, name = rinfo.lean_name, pkg = rinfo.pkg}
+				return fmt.tprintf("({{ raw := (%s) }} : %s)", casted, rinfo.lean_name), et, ""
 			}
 		}
 		callee, mcall, is_mut, merr := try_resolve_mut_user_call(ctx, pinfo, expr)
@@ -4082,15 +4239,24 @@ hoist_mut_expr :: proc(
 			return fmt.tprintf("(!(%s))", inner), t, ""
 		}
 	case ^ast.Type_Cast:
-		to_t, terr := resolve_type_expr(ctx, pinfo.pkg, n.type)
-		if terr != "" { return "", Odin_Type{}, terr }
-		if is_int_kind(to_t.kind) || to_t.kind == .BOOL || to_t.kind == .F64 {
-			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
-			inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.expr, iok ? inferred : to_t, indent, sb)
-			if ierr != "" { return "", Odin_Type{}, ierr }
-			casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
-			if cerr != "" { return "", Odin_Type{}, cerr }
-			return casted, to_t, ""
+		if n.tok.kind != .Transmute {
+			to_t, terr := resolve_type_expr(ctx, pinfo.pkg, n.type)
+			if terr != "" { return "", Odin_Type{}, terr }
+			if is_int_kind(to_t.kind) || to_t.kind == .BOOL || to_t.kind == .F64 {
+				inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
+				inner, from_t, ierr := hoist_mut_expr(ctx, pinfo, locals, n.expr, iok ? inferred : to_t, indent, sb)
+				if ierr != "" { return "", Odin_Type{}, ierr }
+				if from_t.kind == .ENUM {
+					if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
+						inner = fmt.tprintf("((%s).raw)", inner)
+						from_t = einfo.backing_type
+					}
+				}
+				if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
+				casted, cerr := emit_scalar_cast(from_t, to_t, inner, n.pos)
+				if cerr != "" { return "", Odin_Type{}, cerr }
+				return casted, to_t, ""
+			}
 		}
 	}
 	return translate_expr(ctx, pinfo, locals, expr, expected)
@@ -5393,6 +5559,9 @@ translate_assign_stmt :: proc(
 									}
 									einfo, eok := find_enum_by_lean(ctx, fld.type.name)
 									if !eok { return pos_err(lhs_e.pos, "missing enum info for '%s'", fld.type.name) }
+									if einfo.is_backed {
+										return pos_err(lhs_e.pos, "backed enum '%s' is unsupported in sep-heap struct fields", fld.type.name)
+									}
 									ms := strings.builder_make()
 									fmt.sbprintf(&ms, "(match %s with", rhs_tmps[i])
 									for v, vi in einfo.variants {
@@ -5628,7 +5797,17 @@ translate_switch :: proc(
 				return pos_err(ce.pos, "switch case type mismatch")
 			}
 			if has_cond {
-				cond_parts[ci] = fmt.tprintf("(%s == %s)", sw_var, ce_lean)
+				is_backed_enum := false
+				if sw_type.kind == .ENUM {
+					if einfo, eok := find_enum_by_lean(ctx, sw_type.name); eok && einfo.is_backed {
+						is_backed_enum = true
+					}
+				}
+				if is_backed_enum {
+					cond_parts[ci] = fmt.tprintf("((%s).raw == (%s).raw)", sw_var, ce_lean)
+				} else {
+					cond_parts[ci] = fmt.tprintf("(%s == %s)", sw_var, ce_lean)
+				}
 			} else {
 				cond_parts[ci] = ce_lean
 			}
@@ -5808,7 +5987,7 @@ infer_expr_type :: proc(
 
 	case ^ast.Comp_Lit:
 		if n.type != nil {
-			t, err := resolve_type_expr(ctx, pinfo.pkg, n.type)
+			t, err := resolve_comp_lit_type(ctx, pinfo.pkg, n)
 			if err == "" { return t, true }
 		}
 
@@ -5924,6 +6103,9 @@ infer_expr_type :: proc(
 					return td_t, true
 				}
 			}
+			if einfo, is_enum := ctx.enums[key]; is_enum && einfo.is_backed && len(n.args) == 1 {
+				return Odin_Type{kind = .ENUM, name = einfo.lean_name, pkg = einfo.pkg}, true
+			}
 		} else if sel, sok := ce.derived.(^ast.Selector_Expr); sok {
 			if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok {
 				if pid.name == "math" && sel.field.name == "is_nan" {
@@ -5953,7 +6135,10 @@ infer_expr_type :: proc(
 					elems[1] = Odin_Type{kind = .BOOL}
 					return Odin_Type{kind = .TUPLE, elems = elems}, true
 				}
-				if pid.name == "strings" && (sel.field.name == "clone" || sel.field.name == "to_upper" || sel.field.name == "join" || sel.field.name == "concatenate" || sel.field.name == "trim_space" || sel.field.name == "trim_right" || sel.field.name == "to_string") {
+				if pid.name == "strings" && (sel.field.name == "clone" || sel.field.name == "to_upper" || sel.field.name == "to_lower" || sel.field.name == "join" || sel.field.name == "concatenate" || sel.field.name == "trim_space" || sel.field.name == "trim_right" || sel.field.name == "to_string") {
+					return Odin_Type{kind = .STRING}, true
+				}
+				if pid.name == "fmt" && sel.field.name == "tprintf" {
 					return Odin_Type{kind = .STRING}, true
 				}
 				if pid.name == "strings" && (sel.field.name == "builder_make" || sel.field.name == "builder_make_len_cap") {
@@ -6088,6 +6273,9 @@ emit_scalar_cast :: proc(from_t, to_t: Odin_Type, inner: string, pos: tokenizer.
 	}
 	if to_t.kind == .F64 && from_t.kind == .U64 {
 		return fmt.tprintf("(u64ToF64 (%s))", inner), ""
+	}
+	if to_t.kind == .I64 && from_t.kind == .F64 {
+		return fmt.tprintf("(f64ToI64 (%s))", inner), ""
 	}
 	if to_t.kind == .U64 && from_t.kind == .I64 {
 		return fmt.tprintf("(i64ToU64 (%s))", inner), ""
@@ -6451,6 +6639,9 @@ translate_expr :: proc(
 						if fld.type.kind == .ENUM {
 							einfo, eok := find_enum_by_lean(ctx, fld.type.name)
 							if !eok { return "", Odin_Type{}, pos_err(expr.pos, "missing enum info for '%s'", fld.type.name) }
+							if einfo.is_backed {
+								return "", Odin_Type{}, pos_err(expr.pos, "backed enum '%s' is unsupported in sep-heap struct fields", fld.type.name)
+							}
 							ms := strings.builder_make()
 							fmt.sbprintf(&ms, "(← match (← readByte h %s) with", ptr_expr)
 							for v, vi in einfo.variants {
@@ -6490,7 +6681,7 @@ translate_expr :: proc(
 	case ^ast.Comp_Lit:
 		lit_t := expected
 		if n.type != nil {
-			resolved, rerr := resolve_type_expr(ctx, pinfo.pkg, n.type)
+			resolved, rerr := resolve_comp_lit_type(ctx, pinfo.pkg, n)
 			if rerr != "" { return "", Odin_Type{}, rerr }
 			lit_t = resolved
 		}
@@ -6803,14 +6994,7 @@ translate_expr :: proc(
 			if !pok {
 				return "", Odin_Type{}, pos_err(expr.pos, "unsupported string literal %s", n.tok.text)
 			}
-			if len(bytes) == 0 {
-				return "(#[] : OdinString)", Odin_Type{kind = .STRING}, ""
-			}
-			parts := make([]string, len(bytes))
-			for b, i in bytes {
-				parts[i] = fmt.tprintf("(%d : U8)", b)
-			}
-			return fmt.tprintf("(#[%s] : OdinString)", strings.join(parts, ", ")), Odin_Type{kind = .STRING}, ""
+			return bytes_to_lean_odin_string(bytes), Odin_Type{kind = .STRING}, ""
 
 		case .Rune:
 			ch, ok := parse_rune_byte(n.tok.text)
@@ -6878,6 +7062,17 @@ translate_expr :: proc(
 				}
 				return "", Odin_Type{}, pos_err(expr.pos, "unsupported transmute from %v to []u8", from_t.kind)
 			}
+			// transmute(f64)u where u : u64 -> u64BitsToF64 u
+			if to_t.kind == .F64 {
+				inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
+				inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.expr, iok ? inferred : Odin_Type{kind = .U64})
+				if ierr != "" { return "", Odin_Type{}, ierr }
+				if from_t.kind == .U64 {
+					pinfo.uses_f64 = true
+					return fmt.tprintf("(u64BitsToF64 (%s))", inner), to_t, ""
+				}
+				return "", Odin_Type{}, pos_err(expr.pos, "unsupported transmute from %v to f64", from_t.kind)
+			}
 			return "", Odin_Type{}, pos_err(expr.pos, "unsupported transmute to %v", to_t.kind)
 		}
 		if _, is_lit := ast.unparen_expr(n.expr).derived.(^ast.Basic_Lit); is_lit {
@@ -6886,6 +7081,13 @@ translate_expr :: proc(
 		inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
 		inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.expr, iok ? inferred : to_t)
 		if ierr != "" { return "", Odin_Type{}, ierr }
+		if from_t.kind == .ENUM {
+			if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
+				inner = fmt.tprintf("((%s).raw)", inner)
+				from_t = einfo.backing_type
+			}
+		}
+		if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
 		casted, cerr := emit_scalar_cast(from_t, to_t, inner, expr.pos)
 		if cerr != "" { return "", Odin_Type{}, cerr }
 		return casted, to_t, ""
@@ -7106,6 +7308,13 @@ translate_scalar_conv :: proc(
 	inferred, iok := infer_expr_type(ctx, pinfo, locals, arg)
 	inner, from_t, ierr := translate_expr(ctx, pinfo, locals, arg, iok ? inferred : to_t)
 	if ierr != "" { return "", Odin_Type{}, ierr }
+	if from_t.kind == .ENUM {
+		if einfo, eok := find_enum_by_lean(ctx, from_t.name); eok && einfo.is_backed {
+			inner = fmt.tprintf("((%s).raw)", inner)
+			from_t = einfo.backing_type
+		}
+	}
+	if from_t.kind == .F64 || to_t.kind == .F64 { pinfo.uses_f64 = true }
 	casted, cerr := emit_scalar_cast(from_t, to_t, inner, pos)
 	if cerr != "" { return "", Odin_Type{}, cerr }
 	return casted, to_t, ""
@@ -7153,6 +7362,21 @@ translate_call_expr :: proc(
 				return "", Odin_Type{}, pos_err(n.pos, "string() argument must be a string or []u8")
 			}
 			return fmt.tprintf("(%s : OdinString)", inner), Odin_Type{kind = .STRING}, ""
+		}
+		// Backed enum conversion: `Kind(b)`
+		ekey := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+		if einfo, is_enum := ctx.enums[ekey]; is_enum && einfo.is_backed && len(n.args) == 1 {
+			rinfo, rerr := resolve_enum(ctx, ekey, n.pos)
+			if rerr != "" { return "", Odin_Type{}, rerr }
+			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
+			inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : rinfo.backing_type)
+			if ierr != "" { return "", Odin_Type{}, ierr }
+			casted, cerr := emit_scalar_cast(from_t, rinfo.backing_type, inner, n.pos)
+			if cerr != "" { return "", Odin_Type{}, cerr }
+			et := Odin_Type{kind = .ENUM, name = rinfo.lean_name, pkg = rinfo.pkg}
+			return fmt.tprintf("({{ raw := (%s) }} : %s)", casted, rinfo.lean_name), et, ""
+		}
+		switch id.name {
 
 		case "len":
 			if len(n.args) != 1 {
@@ -7413,6 +7637,15 @@ translate_call_expr :: proc(
 			if e0 != "" { return "", Odin_Type{}, e0 }
 			if t0.kind != .STRING { return "", Odin_Type{}, pos_err(n.args[0].pos, "strings.to_upper first argument must have type string") }
 			return fmt.tprintf("(← odinStringToUpper (%s))", a0), Odin_Type{kind = .STRING}, ""
+		}
+		if pid.name == "strings" && sel.field.name == "to_lower" && (len(n.args) == 1 || (len(n.args) == 2 && is_erased_alloc_arg(pinfo, n.args[1]))) {
+			a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .STRING})
+			if e0 != "" { return "", Odin_Type{}, e0 }
+			if t0.kind != .STRING { return "", Odin_Type{}, pos_err(n.args[0].pos, "strings.to_lower first argument must have type string") }
+			return fmt.tprintf("(← odinStringToLower (%s))", a0), Odin_Type{kind = .STRING}, ""
+		}
+		if pid.name == "fmt" && sel.field.name == "tprintf" {
+			return translate_fmt_tprintf(ctx, pinfo, locals, n)
 		}
 		if pid.name == "strings" && sel.field.name == "join" && (len(n.args) == 2 || (len(n.args) == 3 && is_erased_alloc_arg(pinfo, n.args[2]))) {
 			str_elem := new(Odin_Type); str_elem^ = Odin_Type{kind = .STRING}
@@ -7800,6 +8033,104 @@ parse_rune_byte :: proc(text: string) -> (u8, bool) {
 		}
 	}
 	return 0, false
+}
+
+@(private)
+bytes_to_lean_odin_string :: proc(bytes: []u8) -> string {
+	if len(bytes) == 0 {
+		return "(#[] : OdinString)"
+	}
+	parts := make([]string, len(bytes))
+	for b, i in bytes {
+		parts[i] = fmt.tprintf("(%d : U8)", b)
+	}
+	return fmt.tprintf("(#[%s] : OdinString)", strings.join(parts, ", "))
+}
+
+@(private)
+translate_fmt_tprintf :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	n: ^ast.Call_Expr,
+) -> (string, Odin_Type, string) {
+	if len(n.args) < 1 {
+		return "", Odin_Type{}, pos_err(n.pos, "fmt.tprintf requires a format string")
+	}
+	fmt_lit, lok := ast.unparen_expr(n.args[0]).derived.(^ast.Basic_Lit)
+	if !lok || fmt_lit.tok.kind != .String {
+		return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf format must be a string literal")
+	}
+	fmt_bytes, pok := parse_string_bytes(fmt_lit.tok.text)
+	if !pok {
+		return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf unsupported string literal %s", fmt_lit.tok.text)
+	}
+	parts: [dynamic]string
+	lit_buf: [dynamic]u8
+	next_arg := 0
+	flush_lit :: proc(parts: ^[dynamic]string, lit_buf: ^[dynamic]u8) {
+		if len(lit_buf^) > 0 {
+			append(parts, bytes_to_lean_odin_string(lit_buf^[:]))
+			clear(lit_buf)
+		}
+	}
+	i := 0
+	for i < len(fmt_bytes) {
+		c := fmt_bytes[i]
+		if c == '%' {
+			return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+		}
+		if c == '}' {
+			if i + 1 < len(fmt_bytes) && fmt_bytes[i + 1] == '}' {
+				append(&lit_buf, '}')
+				i += 2
+				continue
+			}
+			return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf unmatched '}' in format string")
+		}
+		if c == '{' {
+			if i + 1 < len(fmt_bytes) && fmt_bytes[i + 1] == '{' {
+				append(&lit_buf, '{')
+				i += 2
+				continue
+			}
+			j := i + 1
+			idx := 0
+			digits := 0
+			for j < len(fmt_bytes) && fmt_bytes[j] >= '0' && fmt_bytes[j] <= '9' {
+				if idx > 1000 { return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholder index overflow") }
+				idx = idx * 10 + int(fmt_bytes[j] - '0')
+				digits += 1
+				j += 1
+			}
+			if digits == 0 || j >= len(fmt_bytes) || fmt_bytes[j] != '}' {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf only supports plain positional {0}..{k} placeholders")
+			}
+			if idx != next_arg || 1 + idx >= len(n.args) {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholders must reference each string argument once in order {0}..{k}")
+			}
+			flush_lit(&parts, &lit_buf)
+			arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, n.args[1 + idx], Odin_Type{kind = .STRING})
+			if arg_err != "" { return "", Odin_Type{}, arg_err }
+			if arg_t.kind != .STRING {
+				return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf only supports string arguments (fail-closed)")
+			}
+			append(&parts, arg_s)
+			next_arg += 1
+			i = j + 1
+			continue
+		}
+		append(&lit_buf, c)
+		i += 1
+	}
+	if next_arg != len(n.args) - 1 {
+		return "", Odin_Type{}, pos_err(n.pos, "fmt.tprintf has unreferenced arguments (fail-closed)")
+	}
+	flush_lit(&parts, &lit_buf)
+	if len(parts) == 0 {
+		return "(#[] : OdinString)", Odin_Type{kind = .STRING}, ""
+	}
+	return fmt.tprintf("(← odinStringConcatenate (#[%s] : (OdinSlice OdinString)))", strings.join(parts[:], ", ")), Odin_Type{kind = .STRING}, ""
 }
 
 @(private)
@@ -9345,6 +9676,9 @@ resolve_enum_for_table :: proc(ctx: ^Capture_Ctx, pkg: string, len_expr: ^ast.Ex
 	einfo, eok := find_enum_by_lean(ctx, t.name)
 	if !eok {
 		return nil, pos_err(len_expr.pos, "missing enum info for '%s'", t.name)
+	}
+	if einfo.is_backed {
+		return nil, pos_err(len_expr.pos, "backed enum '%s' is unsupported as enum table index", t.name)
 	}
 	return einfo, ""
 }

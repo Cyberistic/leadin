@@ -37,14 +37,35 @@ def lastSegmentSpec (s : OdinString) : OdinString :=
 def nameMatchesSpec (a b : OdinString) : Bool :=
   lastSegmentSpec a == lastSegmentSpec b
 
-/-- Exact specification of `prune.order_key`: strip one trailing `" DESC"` or `" ASC"`. -/
+/-- Every byte of `s` is 7-bit ASCII (`< 128`). -/
+def isAsciiBytes (s : OdinString) : Prop :=
+  ∀ i (hi : i < s.size), s[i]'hi < (128 : U8)
+
+/-- ASCII uppercase mapping matching `strings.to_upper` on ASCII inputs. -/
+def asciiUpperSpec (s : OdinString) : OdinString :=
+  (s.toList.map odinAsciiToUpper).toArray
+
+/-- Exact specification of `prune.order_key`: trim whitespace, strip one trailing
+    case-insensitive `" NULLS FIRST"` or `" NULLS LAST"` (re-trimming), then strip
+    one trailing case-insensitive `" DESC"` or `" ASC"` (re-trimming). -/
 def orderKeySpec (s : OdinString) : OdinString :=
-  if hasSuffixSpec s #[(32 : U8), 68, 69, 83, 67] then
-    s.extract 0 (s.size - 5)
-  else if hasSuffixSpec s #[(32 : U8), 65, 83, 67] then
-    s.extract 0 (s.size - 4)
+  let out0 := odinStringTrimSpace s
+  let u0 := asciiUpperSpec out0
+  let (out1, u1) :=
+    if hasSuffixSpec u0 #[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] then
+      let out' := odinStringTrimSpace (out0.extract 0 (out0.size - 12))
+      (out', asciiUpperSpec out')
+    else if hasSuffixSpec u0 #[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] then
+      let out' := odinStringTrimSpace (out0.extract 0 (out0.size - 11))
+      (out', asciiUpperSpec out')
+    else
+      (out0, u0)
+  if hasSuffixSpec u1 #[(32 : U8), 68, 69, 83, 67] then
+    odinStringTrimSpace (out1.extract 0 (out1.size - 5))
+  else if hasSuffixSpec u1 #[(32 : U8), 65, 83, 67] then
+    odinStringTrimSpace (out1.extract 0 (out1.size - 4))
   else
-    s
+    out1
 
 /-- Exact specification of `prune.is_star`: `"*"` or ends with `".*"`. -/
 def isStarSpec (c : OdinString) : Bool :=

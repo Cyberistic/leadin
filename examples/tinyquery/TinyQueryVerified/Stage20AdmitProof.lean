@@ -62,34 +62,6 @@ private theorem int_mul_le_iff_le_ediv_pos {r w m : Int} (hw : 0 < w) (hm : 0 �
     have h2 : (m / w) * w ≤ m := Int.ediv_mul_le m (by omega)
     omega
 
-/-- `key_kind_name` matches the exact ASCII label for every `Key_Kind` constructor
-    (and is always UB-free). -/
-theorem key_kind_name_exact (k : Key_Kind) :
-    key_kind_name k = Result.ok (expectedKeyKindName k) := by
-  cases k <;> rfl
-
-/-- `key_kind_name` is injective on `Key_Kind` and never produces an empty name. -/
-theorem key_kind_name_injective :
-    (∀ k1 k2 : Key_Kind, key_kind_name k1 = key_kind_name k2 → k1 = k2) ∧
-    (∀ k : Key_Kind, ∃ s, key_kind_name k = Result.ok s ∧ s.size > 0) := by
-  constructor
-  · intro k1 k2 h
-    cases k1 <;> cases k2
-    · rfl
-    · exfalso; revert h; decide
-    · exfalso; revert h; decide
-    · exfalso; revert h; decide
-    · rfl
-    · exfalso; revert h; decide
-    · exfalso; revert h; decide
-    · exfalso; revert h; decide
-    · rfl
-  · intro k
-    cases k
-    · exact ⟨primaryBytes, rfl, by decide⟩
-    · exact ⟨foreignBytes, rfl, by decide⟩
-    · exact ⟨uniqueBytes, rfl, by decide⟩
-
 /-- `table_rewrite_bytes` returns `0` whenever `st.rows ≤ 0`, regardless of `avg_row_bytes`. -/
 theorem table_rewrite_bytes_nonpos_rows (st : Table_Stat)
     (h : st.rows.toInt ≤ 0) :

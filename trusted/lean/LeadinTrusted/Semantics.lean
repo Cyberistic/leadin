@@ -146,6 +146,8 @@ def odinFloatIsNaN (f : Float) : Bool := f.isNaN
 
 def i64ToF64 (x : Int64) : Float := Float.ofInt x.toInt
 def u64ToF64 (x : UInt64) : Float := Float.ofNat x.toNat
+def u64BitsToF64 (x : UInt64) : Float := Float.ofBits x
+def f64ToI64 (x : Float) : Int64 := Float.toInt64 x
 def i64ToU64 (x : Int64) : UInt64 := x.toUInt64
 def u64ToI64 (x : UInt64) : Int64 := x.toInt64
 def i64ToU8 (x : Int64) : UInt8 := x.toUInt64.toUInt8
@@ -965,6 +967,12 @@ def odinStringToUpper (s : OdinString) : Result OdinString :=
     .ub "strings.to_upper: non-ASCII input unsupported"
   else
     .ok (s.map odinAsciiToUpper)
+
+def odinStringToLower (s : OdinString) : Result OdinString :=
+  if s.any (fun b => b >= (128 : UInt8)) then
+    .ub "strings.to_lower: non-ASCII input unsupported"
+  else
+    .ok (s.map odinAsciiToLower)
 
 def odinStringJoinLoop (a : OdinSlice OdinString) (sep : OdinString) (i : Nat) (acc : OdinString) : OdinString :=
   if h : i < a.size then

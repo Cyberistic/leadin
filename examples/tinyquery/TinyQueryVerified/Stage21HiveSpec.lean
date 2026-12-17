@@ -14,9 +14,9 @@ def isHexByte (b : U8) : Bool :=
 def hexPairByte (hi lo : U8) : U8 :=
   UInt8.ofNat (odinDigitVal hi * 16 + odinDigitVal lo)
 
-/-- Reference list-level specification of `hive.odin:hive_decode`:
-    valid `%XX` hex pairs decode to one byte, `+` decodes to ASCII space `' '`,
-    and all other bytes (including malformed/truncated `%`) are copied verbatim. -/
+/-- Reference list-level specification of patched `hive.odin:hive_decode` (RFC 3986):
+    valid `%XX` hex pairs decode to one byte, and all other bytes (including literal `'+'`
+    and malformed/truncated `'%'`) are copied verbatim. -/
 def expectedHiveDecodeList : List U8 → List U8
   | [] => []
   | b :: rest =>
@@ -28,8 +28,6 @@ def expectedHiveDecodeList : List U8 → List U8
         else
           b :: expectedHiveDecodeList (h1 :: h2 :: tail)
       | rest' => b :: expectedHiveDecodeList rest'
-    else if b == (43 : U8) then
-      (32 : U8) :: expectedHiveDecodeList rest
     else
       b :: expectedHiveDecodeList rest
 termination_by xs => xs.length
@@ -42,11 +40,11 @@ def expectedHiveDecode (s : OdinString) : OdinString :=
 def hexUpperDigit (n : Nat) : U8 :=
   if n < 10 then UInt8.ofNat (48 + n) else UInt8.ofNat (55 + n)
 
-/-- Minimal Hive encoder: percent-encodes `'%'` (`%25`) and `'+'` (`%2B`), preserving all other bytes. -/
+/-- Minimal Hive encoder: percent-encodes `'%'` (`%25`), preserving all other bytes (including `'+'`). -/
 def hiveEncodeList : List U8 → List U8
   | [] => []
   | b :: rest =>
-    if b == (37 : U8) || b == (43 : U8) then
+    if b == (37 : U8) then
       (37 : U8) :: hexUpperDigit (b.toNat / 16) :: hexUpperDigit (b.toNat % 16) :: hiveEncodeList rest
     else
       b :: hiveEncodeList rest
@@ -54,11 +52,26 @@ def hiveEncodeList : List U8 → List U8
 def hiveEncode (s : OdinString) : OdinString :=
   (hiveEncodeList s.toList).toArray
 
-/-- Reference specification of `hive.odin:hive_value_type`. -/
+/-- ASCII decimal digit predicate `'0'..'9'`. -/
+def isAsciiDigit (b : U8) : Bool :=
+  !(decide (b < (48 : U8)) || decide (b > (57 : U8)))
+
+/-- Strict canonical decimal integer shape: optional leading `'-'` followed by `≥ 1`
+    ASCII digits `'0'..'9'` (rejecting `'_'`, `'+'`, whitespace, etc.). -/
+def isCanonicalDecimalStr (v : OdinString) : Bool :=
+  if h : v.size = 0 then false
+  else
+    let start : Nat := if v[0]'(by omega) == (45 : U8) then 1 else 0
+    decide (start < v.size) && (v.extract start v.size).all isAsciiDigit
+
+/-- Reference specification of patched `hive.odin:hive_value_type`:
+    strict canonical decimal shape AND base-10 `i64` parse success. -/
 def expectedHiveValueType (v : OdinString) : Hive_Type :=
-  match odinStrconvParseInt v (10 : I64) with
-  | .ok (_, true) => Hive_Type.INT
-  | _ => Hive_Type.TEXT
+  if isCanonicalDecimalStr v then
+    match odinStrconvParseInt v (10 : I64) with
+    | .ok (_, true) => Hive_Type.INT
+    | _ => Hive_Type.TEXT
+  else Hive_Type.TEXT
 
 /-- Partial order on `Hive_Type`: `INT ≤ TEXT`. -/
 def hiveTypeLe (a b : Hive_Type) : Bool :=

@@ -369,47 +369,229 @@ private theorem hasSuffixSpec_size_ge {s suf : OdinString} (h : hasSuffixSpec s 
   · exact hge
   · simp [hge] at h
 
-/-- Exact specification of `prune.order_key` on all bounded strings (zero UB). -/
-theorem order_key_exact (s : OdinString) (hs : (s.size : Int) ≤ i64MaxInt) :
-    order_key s = .ok (orderKeySpec s) := by
-  unfold order_key orderKeySpec
+private theorem isAsciiBytes_extract {s : OdinString} (h : isAsciiBytes s) (lo hi : Nat) :
+    isAsciiBytes (s.extract lo hi) := by
+  intro i hi'
+  rw [Array.getElem_extract]
+  exact h (lo + i) (by simp only [Array.size_extract] at hi'; omega)
+
+private theorem isAsciiBytes_trimSpace {s : OdinString} (h : isAsciiBytes s) :
+    isAsciiBytes (odinStringTrimSpace s) := by
+  unfold odinStringTrimSpace
+  exact isAsciiBytes_extract h _ _
+
+private theorem trimSpace_size_le (s : OdinString) :
+    (odinStringTrimSpace s).size ≤ s.size := by
+  unfold odinStringTrimSpace
+  simp only [Array.size_extract]
+  omega
+
+private theorem asciiUpperSpec_size (s : OdinString) :
+    (asciiUpperSpec s).size = s.size := by
+  unfold asciiUpperSpec
+  simp
+
+private theorem odinStringToUpper_ok_of_ascii {s : OdinString} (h : isAsciiBytes s) :
+    odinStringToUpper s = .ok (asciiUpperSpec s) := by
+  unfold odinStringToUpper asciiUpperSpec
+  have hany : s.any (fun b => decide (b ≥ (128 : U8))) = false := by
+    rw [Array.any_eq_false]
+    intro i hi
+    have hlt : s[i]'hi < (128 : U8) := h i hi
+    have hge : ¬ (s[i]'hi ≥ (128 : U8)) := by
+      intro hc
+      have h1 : s[i].toNat < 128 := hlt
+      have h2 : 128 ≤ s[i].toNat := hc
+      omega
+    simp [hge]
+  simp only [hany, Bool.false_eq_true, ↓reduceIte]
+  apply congrArg Result.ok
+  apply Array.ext
+  · simp [Array.size_map]
+  · intro i hi1 hi2
+    simp [Array.getElem_map]
+
+private theorem order_key_tail_exact (out1 : OdinString) (hout1_sz : (out1.size : Int) ≤ i64MaxInt) :
+    (do
+      let __do_lift ← strings_has_suffix (asciiUpperSpec out1) (#[(32 : U8), 68, 69, 83, 67] : OdinString)
+      if __do_lift = true then do
+        let __do_lift ← sliceLen out1
+        let __do_lift ← sliceSub out1 0 (__do_lift - 5)
+        pure (odinStringTrimSpace __do_lift)
+      else do
+        let __do_lift ← strings_has_suffix (asciiUpperSpec out1) (#[(32 : U8), 65, 83, 67] : OdinString)
+        if __do_lift = true then do
+          let __do_lift ← sliceLen out1
+          let __do_lift ← sliceSub out1 0 (__do_lift - 4)
+          pure (odinStringTrimSpace __do_lift)
+        else pure out1) =
+    Result.ok (if hasSuffixSpec (asciiUpperSpec out1) #[(32 : U8), 68, 69, 83, 67] then
+        odinStringTrimSpace (out1.extract 0 (out1.size - 5))
+      else if hasSuffixSpec (asciiUpperSpec out1) #[(32 : U8), 65, 83, 67] then
+        odinStringTrimSpace (out1.extract 0 (out1.size - 4))
+      else out1) := by
+  have hu1_sz : ((asciiUpperSpec out1).size : Int) ≤ i64MaxInt := by
+    rw [asciiUpperSpec_size]; exact hout1_sz
   have h5 : ((#[(32 : U8), 68, 69, 83, 67] : OdinString).size : Int) ≤ i64MaxInt := by decide
   have h4 : ((#[(32 : U8), 65, 83, 67] : OdinString).size : Int) ≤ i64MaxInt := by decide
-  rw [strings_has_suffix_exact s _ hs h5]
+  rw [strings_has_suffix_exact (asciiUpperSpec out1) _ hu1_sz h5]
   simp only [result_bind_ok]
-  cases hdesc : hasSuffixSpec s #[(32 : U8), 68, 69, 83, 67] with
+  cases hdesc : hasSuffixSpec (asciiUpperSpec out1) #[(32 : U8), 68, 69, 83, 67] with
   | true =>
-    simp only [↓reduceIte, sliceLen_ok s hs, result_bind_ok]
-    have hge : 5 ≤ s.size := hasSuffixSpec_size_ge hdesc
+    simp only [↓reduceIte, sliceLen_ok out1 hout1_sz, result_bind_ok]
+    have hge : 5 ≤ out1.size := by
+      have := hasSuffixSpec_size_ge hdesc; rw [asciiUpperSpec_size] at this; exact this
     have h5eq : (5 : Int64) = Int64.ofInt ((5 : Nat) : Int) := rfl
-    rw [h5eq]
-    exact sliceSub_ok_toInt s (0 : Int64) (Int64.ofInt (s.size : Int) - Int64.ofInt ((5 : Nat) : Int))
-      0 (s.size - 5) rfl (int64_sub_nat hge hs) (Nat.zero_le _) (Nat.sub_le _ _)
+    rw [h5eq, sliceSub_ok_toInt out1 (0 : Int64) (Int64.ofInt (out1.size : Int) - Int64.ofInt ((5 : Nat) : Int))
+      0 (out1.size - 5) rfl (int64_sub_nat hge hout1_sz) (Nat.zero_le _) (Nat.sub_le _ _)]
+    rfl
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [strings_has_suffix_exact s _ hs h4]
+    rw [strings_has_suffix_exact (asciiUpperSpec out1) _ hu1_sz h4]
     simp only [result_bind_ok]
-    cases hasc : hasSuffixSpec s #[(32 : U8), 65, 83, 67] with
+    cases hasc : hasSuffixSpec (asciiUpperSpec out1) #[(32 : U8), 65, 83, 67] with
     | true =>
-      simp only [↓reduceIte, sliceLen_ok s hs, result_bind_ok]
-      have hge : 4 ≤ s.size := hasSuffixSpec_size_ge hasc
+      simp only [↓reduceIte, sliceLen_ok out1 hout1_sz, result_bind_ok]
+      have hge : 4 ≤ out1.size := by
+        have := hasSuffixSpec_size_ge hasc; rw [asciiUpperSpec_size] at this; exact this
       have h4eq : (4 : Int64) = Int64.ofInt ((4 : Nat) : Int) := rfl
-      rw [h4eq]
-      exact sliceSub_ok_toInt s (0 : Int64) (Int64.ofInt (s.size : Int) - Int64.ofInt ((4 : Nat) : Int))
-        0 (s.size - 4) rfl (int64_sub_nat hge hs) (Nat.zero_le _) (Nat.sub_le _ _)
+      rw [h4eq, sliceSub_ok_toInt out1 (0 : Int64) (Int64.ofInt (out1.size : Int) - Int64.ofInt ((4 : Nat) : Int))
+        0 (out1.size - 4) rfl (int64_sub_nat hge hout1_sz) (Nat.zero_le _) (Nat.sub_le _ _)]
+      rfl
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
 
-/-- `order_key` never increases string length. -/
-theorem order_key_length_le (s : OdinString) (hs : (s.size : Int) ≤ i64MaxInt) :
+/-- Exact specification of `prune.order_key` on all bounded ASCII strings (zero UB). -/
+theorem order_key_exact (s : OdinString) (hs : (s.size : Int) ≤ i64MaxInt)
+    (hascii : isAsciiBytes s) :
+    order_key s = .ok (orderKeySpec s) := by
+  unfold order_key orderKeySpec
+  dsimp only
+  have hout0_sz : ((odinStringTrimSpace s).size : Int) ≤ i64MaxInt := by
+    have := trimSpace_size_le s; omega
+  have hout0_ascii : isAsciiBytes (odinStringTrimSpace s) := isAsciiBytes_trimSpace hascii
+  rw [odinStringToUpper_ok_of_ascii hout0_ascii]
+  simp only [result_bind_ok]
+  have hu0_sz : ((asciiUpperSpec (odinStringTrimSpace s)).size : Int) ≤ i64MaxInt := by
+    rw [asciiUpperSpec_size]; exact hout0_sz
+  have hnf_sz : ((#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString).size : Int) ≤ i64MaxInt := by decide
+  have hnl_sz : ((#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString).size : Int) ≤ i64MaxInt := by decide
+  unfold sliceLoop
+  have h2_le : ¬ (((2 : Nat) : Int) > i64MaxInt) := by decide
+  have h2_sz : (#[(#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString),
+      (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString)]).size = 2 := rfl
+  simp only [h2_sz, h2_le, ↓reduceIte]
+  -- Step 0: " NULLS FIRST"
+  rw [sliceLoopAux]
+  have h0_lt : 0 < (#[(#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString),
+      (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString)]).size := by decide
+  have h0_get : (#[(#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString),
+      (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString)])[0]'h0_lt =
+      (#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString) := rfl
+  simp only [h0_lt, ↓reduceDIte, h0_get]
+  rw [strings_has_suffix_exact (asciiUpperSpec (odinStringTrimSpace s)) _ hu0_sz hnf_sz]
+  simp only [result_bind_ok]
+  cases hnf : hasSuffixSpec (asciiUpperSpec (odinStringTrimSpace s)) #[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] with
+  | true =>
+    simp only [↓reduceIte, sliceLen_ok (odinStringTrimSpace s) hout0_sz, sliceLen_ok _ hnf_sz, result_bind_ok]
+    have hge12 : 12 ≤ (odinStringTrimSpace s).size := by
+      have := hasSuffixSpec_size_ge hnf; rw [asciiUpperSpec_size] at this; exact this
+    have h12sz : (#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString).size = 12 := rfl
+    rw [h12sz, sliceSub_ok_toInt (odinStringTrimSpace s) (0 : Int64)
+      (Int64.ofInt ((odinStringTrimSpace s).size : Int) - Int64.ofInt ((12 : Nat) : Int))
+      0 ((odinStringTrimSpace s).size - 12) rfl (int64_sub_nat hge12 hout0_sz) (Nat.zero_le _) (Nat.sub_le _ _)]
+    simp only [result_bind_ok]
+    have hout1_ascii : isAsciiBytes (odinStringTrimSpace ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 12))) :=
+      isAsciiBytes_trimSpace (isAsciiBytes_extract hout0_ascii _ _)
+    have hout1_sz : ((odinStringTrimSpace ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 12))).size : Int) ≤ i64MaxInt := by
+      have h1 := trimSpace_size_le ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 12))
+      have h2 : ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 12)).size ≤ (odinStringTrimSpace s).size := by
+        simp [Array.size_extract]
+      omega
+    rw [odinStringToUpper_ok_of_ascii hout1_ascii]
+    simp only [result_bind_ok, result_pure_eq]
+    exact order_key_tail_exact _ hout1_sz
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok]
+    -- Step 1: " NULLS LAST"
+    rw [sliceLoopAux]
+    have h1_lt : 1 < (#[(#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString),
+        (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString)]).size := by decide
+    have h1_get : (#[(#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString),
+        (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString)])[1]'h1_lt =
+        (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString) := rfl
+    simp only [h1_lt, ↓reduceDIte, h1_get]
+    rw [strings_has_suffix_exact (asciiUpperSpec (odinStringTrimSpace s)) _ hu0_sz hnl_sz]
+    simp only [result_bind_ok]
+    cases hnl : hasSuffixSpec (asciiUpperSpec (odinStringTrimSpace s)) #[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] with
+    | true =>
+      simp only [↓reduceIte, sliceLen_ok (odinStringTrimSpace s) hout0_sz, sliceLen_ok _ hnl_sz, result_bind_ok]
+      have hge11 : 11 ≤ (odinStringTrimSpace s).size := by
+        have := hasSuffixSpec_size_ge hnl; rw [asciiUpperSpec_size] at this; exact this
+      have h11sz : (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString).size = 11 := rfl
+      rw [h11sz, sliceSub_ok_toInt (odinStringTrimSpace s) (0 : Int64)
+        (Int64.ofInt ((odinStringTrimSpace s).size : Int) - Int64.ofInt ((11 : Nat) : Int))
+        0 ((odinStringTrimSpace s).size - 11) rfl (int64_sub_nat hge11 hout0_sz) (Nat.zero_le _) (Nat.sub_le _ _)]
+      simp only [result_bind_ok]
+      have hout1_ascii : isAsciiBytes (odinStringTrimSpace ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 11))) :=
+        isAsciiBytes_trimSpace (isAsciiBytes_extract hout0_ascii _ _)
+      have hout1_sz : ((odinStringTrimSpace ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 11))).size : Int) ≤ i64MaxInt := by
+        have h1 := trimSpace_size_le ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 11))
+        have h2 : ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 11)).size ≤ (odinStringTrimSpace s).size := by
+          simp [Array.size_extract]
+        omega
+      rw [odinStringToUpper_ok_of_ascii hout1_ascii]
+      simp only [result_bind_ok]
+      exact order_key_tail_exact _ hout1_sz
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+      -- Step 2: loop terminates
+      rw [sliceLoopAux]
+      have h2_nlt : ¬ (2 < (#[(#[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84] : OdinString),
+          (#[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] : OdinString)]).size) := by decide
+      simp only [h2_nlt, ↓reduceDIte, result_bind_ok]
+      exact order_key_tail_exact _ hout0_sz
+
+/-- `order_key` never increases string length on bounded ASCII inputs. -/
+theorem order_key_length_le (s : OdinString) (hs : (s.size : Int) ≤ i64MaxInt)
+    (hascii : isAsciiBytes s) :
     ∃ out, order_key s = .ok out ∧ out.size ≤ s.size := by
-  refine ⟨orderKeySpec s, order_key_exact s hs, ?_⟩
+  refine ⟨orderKeySpec s, order_key_exact s hs hascii, ?_⟩
   unfold orderKeySpec
+  have h0 : (odinStringTrimSpace s).size ≤ s.size := trimSpace_size_le s
+  have hstep : ∀ (a : OdinString), a.size ≤ s.size →
+      (if hasSuffixSpec (asciiUpperSpec a) #[(32 : U8), 68, 69, 83, 67] then
+        odinStringTrimSpace (a.extract 0 (a.size - 5))
+      else if hasSuffixSpec (asciiUpperSpec a) #[(32 : U8), 65, 83, 67] then
+        odinStringTrimSpace (a.extract 0 (a.size - 4))
+      else a).size ≤ s.size := by
+    intro a ha
+    split
+    · have := trimSpace_size_le (a.extract 0 (a.size - 5))
+      simp only [Array.size_extract] at this; omega
+    · split
+      · have := trimSpace_size_le (a.extract 0 (a.size - 4))
+        simp only [Array.size_extract] at this; omega
+      · exact ha
+  dsimp only
   split
-  · simp only [Array.size_extract]; omega
+  · apply hstep
+    have := trimSpace_size_le ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 12))
+    simp only [Array.size_extract] at this; omega
   · split
-    · simp only [Array.size_extract]; omega
-    · exact Nat.le_refl _
+    · apply hstep
+      have := trimSpace_size_le ((odinStringTrimSpace s).extract 0 ((odinStringTrimSpace s).size - 11))
+      simp only [Array.size_extract] at this; omega
+    · exact hstep _ h0
+
+private theorem isAscii_of_decide {s : OdinString} (h : s.toList.all (fun b => b < (128 : U8)) = true) :
+    isAsciiBytes s := by
+  intro i hi
+  have hmem : s[i]'hi ∈ s.toList := by
+    rw [Array.mem_toList_iff]
+    exact Array.getElem_mem hi
+  have hall := List.all_eq_true.mp h (s[i]'hi) hmem
+  exact of_decide_eq_true hall
 
 /-- Counterexample: `order_key` is NOT idempotent on stacked direction suffixes (`"x ASC DESC"`). -/
 theorem order_key_not_idempotent_counterexample :
@@ -419,9 +601,9 @@ theorem order_key_not_idempotent_counterexample :
     (order_key s >>= order_key) ≠ order_key s := by
   intro s
   have h1 : order_key s = .ok #[(120 : U8), 32, 65, 83, 67] := by
-    rw [order_key_exact s (by decide)]; rfl
+    rw [order_key_exact s (by decide) (isAscii_of_decide (by decide))]; decide +kernel
   have h2 : order_key #[(120 : U8), 32, 65, 83, 67] = .ok #[(120 : U8)] := by
-    rw [order_key_exact _ (by decide)]; rfl
+    rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
   refine ⟨h1, ?_, ?_⟩
   · rw [h1, result_bind_ok, h2]
   · rw [h1, result_bind_ok, h2]
@@ -429,19 +611,24 @@ theorem order_key_not_idempotent_counterexample :
     have hsz := congrArg Array.size (Result.ok.inj heq)
     simp at hsz
 
-/-- Edge-case witnesses: `order_key` is strictly case-sensitive and does not strip `NULLS LAST`. -/
-theorem order_key_case_and_nulls_unstripped :
-    -- "id desc" (lowercase) left untouched
-    order_key #[(105 : U8), 100, 32, 100, 101, 115, 99] = .ok #[(105 : U8), 100, 32, 100, 101, 115, 99] ∧
-    -- "id asc" (lowercase) left untouched
-    order_key #[(105 : U8), 100, 32, 97, 115, 99] = .ok #[(105 : U8), 100, 32, 97, 115, 99] ∧
-    -- "id DESC NULLS LAST" left untouched
+/-- Fix-correctness witnesses: `order_key` now strips lowercase `desc`/`asc`,
+    `NULLS LAST`/`NULLS FIRST` (case-insensitively), and surrounding whitespace. -/
+theorem order_key_case_and_nulls_fixed :
+    -- "id desc" -> "id"
+    order_key #[(105 : U8), 100, 32, 100, 101, 115, 99] = .ok #[(105 : U8), 100] ∧
+    -- "id asc" -> "id"
+    order_key #[(105 : U8), 100, 32, 97, 115, 99] = .ok #[(105 : U8), 100] ∧
+    -- "id DESC NULLS LAST" -> "id"
     order_key #[(105 : U8), 100, 32, 68, 69, 83, 67, 32, 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] =
-      .ok #[(105 : U8), 100, 32, 68, 69, 83, 67, 32, 78, 85, 76, 76, 83, 32, 76, 65, 83, 84] := by
-  refine ⟨?_, ?_, ?_⟩
-  · rw [order_key_exact _ (by decide)]; rfl
-  · rw [order_key_exact _ (by decide)]; rfl
-  · rw [order_key_exact _ (by decide)]; rfl
+      .ok #[(105 : U8), 100] ∧
+    -- "  id  asc  nulls first  " -> "id"
+    order_key #[(32 : U8), 32, 105, 100, 32, 32, 97, 115, 99, 32, 32, 110, 117, 108, 108, 115, 32, 102, 105, 114, 115, 116, 32, 32] =
+      .ok #[(105 : U8), 100] := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
 
 /-- Exact specification of `prune.is_star` on all bounded strings (zero UB). -/
 theorem is_star_exact (c : OdinString) (hc : (c.size : Int) ≤ i64MaxInt) :
@@ -468,7 +655,7 @@ theorem prune_golden_vectors :
     -- order_key
     order_key #[(97 : U8), 32, 68, 69, 83, 67] = .ok #[(97 : U8)] ∧                      -- "a DESC" -> "a"
     order_key #[(97 : U8), 32, 65, 83, 67] = .ok #[(97 : U8)] ∧                          -- "a ASC" -> "a"
-    order_key #[(32 : U8), 68, 69, 83, 67] = .ok #[] ∧                                   -- " DESC" -> ""
+    order_key #[(32 : U8), 68, 69, 83, 67] = .ok #[(68 : U8), 69, 83, 67] ∧              -- " DESC" -> "DESC"
     order_key #[(97 : U8)] = .ok #[(97 : U8)] ∧                                          -- "a" -> "a"
     -- is_star
     is_star #[(42 : U8)] = .ok true ∧                                                    -- "*" -> true
@@ -482,10 +669,10 @@ theorem prune_golden_vectors :
   · rw [last_segment_exact _ (by decide)]; rfl
   · rw [name_matches_exact _ _ (by decide) (by decide)]; rfl
   · rw [name_matches_exact _ _ (by decide) (by decide)]; rfl
-  · rw [order_key_exact _ (by decide)]; rfl
-  · rw [order_key_exact _ (by decide)]; rfl
-  · rw [order_key_exact _ (by decide)]; rfl
-  · rw [order_key_exact _ (by decide)]; rfl
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
+  · rw [order_key_exact _ (by decide) (isAscii_of_decide (by decide))]; decide +kernel
   · rw [is_star_exact _ (by decide)]; rfl
   · rw [is_star_exact _ (by decide)]; rfl
   · rw [is_star_exact _ (by decide)]; rfl

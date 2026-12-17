@@ -6,17 +6,6 @@ open TinyQueryVerified.Stage20AdmitCaptured
 
 namespace TinyQueryVerified.Stage20AdmitSpec
 
-/-- ASCII bytes of `"PRIMARY"`, `"FOREIGN"`, `"UNIQUE"`. -/
-def primaryBytes : OdinString := #[80, 82, 73, 77, 65, 82, 89]
-def foreignBytes : OdinString := #[70, 79, 82, 69, 73, 71, 78]
-def uniqueBytes  : OdinString := #[85, 78, 73, 81, 85, 69]
-
-/-- Reference specification of `admit.odin:key_kind_name`. -/
-def expectedKeyKindName : Key_Kind → OdinString
-  | .PRIMARY => primaryBytes
-  | .FOREIGN => foreignBytes
-  | .UNIQUE  => uniqueBytes
-
 /-- Mathematical effective row width in `admit.odin:table_rewrite_bytes`:
     positive `avg_row_bytes` if given, otherwise default `64` bytes/row. -/
 def effectiveWidthInt (st : Table_Stat) : Int :=

@@ -106,29 +106,19 @@ private theorem cmRowsStep_get_ne_col (rows : Vector (Vector U16 4096) 4)
   simp only [Vector.getElem_set_self]
   exact Vector.getElem_set_ne hcol hcol' hne
 
-private theorem cmStep_max_mk_eq (bs : Vector I64 4) (rows : Vector (Vector U16 4096) 4)
-    (l1 : Vector (Vector U32 4096) 2) (hl1 : Vector OdinBool 2) (fu : U16)
-    (r col : Nat) (hr : r < 4) (hcol : col < 4096) :
-    (if fu > rows[r][col] then
-      Result.ok (@LoopStep.cont _ (Option CMMax_Sketch)
-        (bs, some (CMMax_Sketch.mk (rows.set r (rows[r].set col fu hcol) hr) l1 hl1), fu))
-    else Result.ok (@LoopStep.cont _ (Option CMMax_Sketch)
-      (bs, some (CMMax_Sketch.mk rows l1 hl1), fu))) =
-      Result.ok (@LoopStep.cont _ (Option CMMax_Sketch)
-        (bs, some (CMMax_Sketch.mk (cmRowsStep rows r col hr hcol fu true) l1 hl1), fu)) := by
-  by_cases h : fu > rows[r][col]
-  · simp [h, cmRowsStep, cmNewVal]
-  · simp [h, cmRowsStep, cmNewVal, Vector.set_getElem_self]
+private theorem u64_and_15_lt (x : U64) : (u64ToU16 (x &&& (15 : U64))).toNat < 16 := by
+  have h1 : (x &&& (15 : U64)).toNat = x.toNat &&& 15 := by simp [UInt64.toNat_and]
+  have h2 : x.toNat &&& 15 ≤ 15 := Nat.and_le_right
+  have h3 : (u64ToU16 (x &&& (15 : U64))).toNat = (x &&& (15 : U64)).toNat % 2 ^ 16 := by
+    unfold u64ToU16
+    exact UInt64.toNat_toUInt16 _
+  omega
 
-private theorem cmStep_max_eq (bs : Vector I64 4) (s : CMMax_Sketch) (fu : U16)
-    (r col : Nat) (hr : r < 4) (hcol : col < 4096) :
-    (if fu > s.rows[r][col] then
-      Result.ok (@LoopStep.cont _ (Option CMMax_Sketch)
-        (bs, some { s with rows := s.rows.set r (s.rows[r].set col fu hcol) hr }, fu))
-    else Result.ok (@LoopStep.cont _ (Option CMMax_Sketch) (bs, some s, fu))) =
-      Result.ok (@LoopStep.cont _ (Option CMMax_Sketch)
-        (bs, some { s with rows := cmRowsStep s.rows r col hr hcol fu true }, fu)) :=
-  cmStep_max_mk_eq bs s.rows s.l1_rows s.has_l1_row fu r col hr hcol
+private theorem u16Shl_lt16 (a b : U16) (hb : b.toNat < 16) :
+    u16Shl a b = .ok (a <<< b) := by
+  unfold u16Shl
+  have hge : ¬ (b.toNat ≥ 16) := by omega
+  simp [hge]
 
 private theorem cmmax_pos_eval (cm : CMMax_Sketch) (h : U64) (freq : I64) (use_max : OdinBool)
     (hpos : ¬(freq ≤ (0 : I64))) :
@@ -141,7 +131,8 @@ private theorem cmmax_pos_eval (cm : CMMax_Sketch) (h : U64) (freq : I64) (use_m
     let r2 := cmRowsStep r1 1 b1.1 (by decide) b1.2 fu use_max
     let r3 := cmRowsStep r2 2 b2.1 (by decide) b2.2 fu use_max
     let r4 := cmRowsStep r3 3 b3.1 (by decide) b3.2 fu use_max
-    cmmax_insert_val (some cm) h freq use_max = .ok (some { cm with rows := r4 }) := by
+    ∃ cm' : CMMax_Sketch,
+      cmmax_insert_val (some cm) h freq use_max = .ok (some cm') ∧ cm'.rows = r4 := by
   have hb0 : (cmBucket h ⟨0, by decide⟩).1 = (u64ToI64 ((h >>> 48) &&& (4096 - 1))).toInt.toNat := by
     rw [u64ToI64_bucket_toInt _ (u64_and_4095_lt _)]
     unfold cmBucket
@@ -190,10 +181,15 @@ private theorem cmmax_pos_eval (cm : CMMax_Sketch) (h : U64) (freq : I64) (use_m
   have hsh48 : ¬((48 : U64).toNat ≥ 64) := by decide
   have hsh32 : ¬((32 : U64).toNat ≥ 64) := by decide
   have hsh16 : ¬((16 : U64).toNat ≥ 64) := by decide
+  have hsh60 : ¬((60 : U64).toNat ≥ 64) := by decide
+  have hsh44 : ¬((44 : U64).toNat ≥ 64) := by decide
+  have hsh28 : ¬((28 : U64).toNat ≥ 64) := by decide
+  have hsh12 : ¬((12 : U64).toNat ≥ 64) := by decide
   have hnone : (some cm).isNone = false := rfl
   have hdec : decide (freq ≤ (0 : I64)) = false := decide_eq_false hpos
-  simp only [hnone, hdec, Bool.false_or, Bool.false_eq_true, ↓reduceIte, hsh48, hsh32, hsh16,
-    LeadinTheory.result_bind_ok]
+  simp only [hnone, hdec, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+    hsh48, hsh32, hsh16, hsh60, hsh44, hsh28, hsh12,
+    u16Shl_lt16 _ _ (u64_and_15_lt _), LeadinTheory.result_bind_ok]
   unfold rangeLoop
   have hlt04 : (0 : I64).toInt < (4 : I64).toInt := by decide
   have hrem : ((4 : I64).toInt - (0 : I64).toInt).toNat = 4 := by decide
@@ -204,10 +200,10 @@ private theorem cmmax_pos_eval (cm : CMMax_Sketch) (h : U64) (freq : I64) (use_m
   have h3eq : Int64.ofInt ((0 : I64).toInt + 1 + 1 + 1) = (3 : I64) := rfl
   have hfu_eq : (if freq ≥ u16ToI64 (65535 : U16) then (65535 : U16) else i64ToU16 freq) = cmSatU16 freq := rfl
   simp only [hfu_eq]
-  have hvs0 : ∀ (a0 a1 a2 a3 : I64), (#v[a0, a1, a2, a3] : Vector I64 4)[0] = a0 := fun _ _ _ _ => rfl
-  have hvs1 : ∀ (a0 a1 a2 a3 : I64), (#v[a0, a1, a2, a3] : Vector I64 4)[1] = a1 := fun _ _ _ _ => rfl
-  have hvs2 : ∀ (a0 a1 a2 a3 : I64), (#v[a0, a1, a2, a3] : Vector I64 4)[2] = a2 := fun _ _ _ _ => rfl
-  have hvs3 : ∀ (a0 a1 a2 a3 : I64), (#v[a0, a1, a2, a3] : Vector I64 4)[3] = a3 := fun _ _ _ _ => rfl
+  have hvs0 : ∀ {α : Type} (a0 a1 a2 a3 : α), (#v[a0, a1, a2, a3] : Vector α 4)[0] = a0 := fun _ _ _ _ => rfl
+  have hvs1 : ∀ {α : Type} (a0 a1 a2 a3 : α), (#v[a0, a1, a2, a3] : Vector α 4)[1] = a1 := fun _ _ _ _ => rfl
+  have hvs2 : ∀ {α : Type} (a0 a1 a2 a3 : α), (#v[a0, a1, a2, a3] : Vector α 4)[2] = a2 := fun _ _ _ _ => rfl
+  have hvs3 : ∀ {α : Type} (a0 a1 a2 a3 : α), (#v[a0, a1, a2, a3] : Vector α 4)[3] = a3 := fun _ _ _ _ => rfl
   have hi0 : (0 : I64).toInt.toNat = 0 := rfl
   have hi1 : (1 : I64).toInt.toNat = 1 := rfl
   have hi2 : (2 : I64).toInt.toNat = 2 := rfl
@@ -215,50 +211,122 @@ private theorem cmmax_pos_eval (cm : CMMax_Sketch) (h : U64) (freq : I64) (use_m
   have h_r0 := @LeadinTheory.fixedGetI64_of_lt (Vector U16 4096) 4
   have h_r0s := @LeadinTheory.fixedSetI64_of_lt (Vector U16 4096) 4
   have h_bs_get := @LeadinTheory.fixedGetI64_of_lt I64 4
+  have h_u16_get := @LeadinTheory.fixedGetI64_of_lt U16 4
+  have h_b4s := @LeadinTheory.fixedSetI64_of_lt OdinBool 4
   have h_c := @LeadinTheory.fixedGetI64_of_lt U16 4096
   have h_cs := @LeadinTheory.fixedSetI64_of_lt U16 4096
-  cases use_max
-  · simp only [rangeLoopNat, h0eq, h1eq, h2eq, h3eq, Bool.false_eq_true, ↓reduceIte, derefMut,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
-      h_r0 _ (0 : I64) (by decide) (by decide),
-      h_r0 _ (1 : I64) (by decide) (by decide),
-      h_r0 _ (2 : I64) (by decide) (by decide),
-      h_r0 _ (3 : I64) (by decide) (by decide),
-      h_bs_get _ (0 : I64) (by decide) (by decide),
-      h_bs_get _ (1 : I64) (by decide) (by decide),
-      h_bs_get _ (2 : I64) (by decide) (by decide),
-      h_bs_get _ (3 : I64) (by decide) (by decide),
-      hi0, hi1, hi2, hi3, hvs0, hvs1, hvs2, hvs3,
-      h_c _ _ hb0_nn hb0_lt, h_cs _ _ _ hb0_nn hb0_lt,
-      h_c _ _ hb1_nn hb1_lt, h_cs _ _ _ hb1_nn hb1_lt,
-      h_c _ _ hb2_nn hb2_lt, h_cs _ _ _ hb2_nn hb2_lt,
-      h_c _ _ hb3_nn hb3_lt, h_cs _ _ _ hb3_nn hb3_lt,
-      h_r0s _ (0 : I64) _ (by decide) (by decide),
-      h_r0s _ (1 : I64) _ (by decide) (by decide),
-      h_r0s _ (2 : I64) _ (by decide) (by decide),
-      h_r0s _ (3 : I64) _ (by decide) (by decide)]
-    simp only [hb0, hb1, hb2, hb3, cmRowsStep, cmNewVal, Bool.false_eq_true, ↓reduceIte]
-  · simp only [rangeLoopNat, h0eq, h1eq, h2eq, h3eq, ↓reduceIte, derefMut,
-      LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
-      h_r0 _ (0 : I64) (by decide) (by decide),
-      h_r0 _ (1 : I64) (by decide) (by decide),
-      h_r0 _ (2 : I64) (by decide) (by decide),
-      h_r0 _ (3 : I64) (by decide) (by decide),
-      h_bs_get _ (0 : I64) (by decide) (by decide),
-      h_bs_get _ (1 : I64) (by decide) (by decide),
-      h_bs_get _ (2 : I64) (by decide) (by decide),
-      h_bs_get _ (3 : I64) (by decide) (by decide),
-      hi0, hi1, hi2, hi3, hvs0, hvs1, hvs2, hvs3,
-      h_c _ _ hb0_nn hb0_lt, h_cs _ _ _ hb0_nn hb0_lt,
-      h_c _ _ hb1_nn hb1_lt, h_cs _ _ _ hb1_nn hb1_lt,
-      h_c _ _ hb2_nn hb2_lt, h_cs _ _ _ hb2_nn hb2_lt,
-      h_c _ _ hb3_nn hb3_lt, h_cs _ _ _ hb3_nn hb3_lt,
-      h_r0s _ (0 : I64) _ (by decide) (by decide),
-      h_r0s _ (1 : I64) _ (by decide) (by decide),
-      h_r0s _ (2 : I64) _ (by decide) (by decide),
-      h_r0s _ (3 : I64) _ (by decide) (by decide),
-      cmStep_max_eq, cmStep_max_mk_eq]
-    simp only [hb0, hb1, hb2, hb3]
+  have h_body : ∀ (s : CMMax_Sketch) (r : I64) (hr_nn : 0 ≤ r.toInt) (hr_lt : r.toInt.toNat < 4)
+      (colI : I64) (hc_nn : 0 ≤ colI.toInt) (hc_lt : colI.toInt.toNat < 4096) (sub : U16)
+      (bs : Vector I64 4) (subs : Vector U16 4)
+      (hbs : bs[r.toInt.toNat]'hr_lt = colI) (hsubs : subs[r.toInt.toNat]'hr_lt = sub),
+      ∃ s' : CMMax_Sketch,
+        ((fun (r : I64) (__bst_5 : ((Vector I64 4) × (Option CMMax_Sketch) × U16 × (Vector U16 4))) => do
+          let (__bst_5_bs, __bst_5_cm, __bst_5_fu, __bst_5_subs) := __bst_5
+          let mut bs : (Vector I64 4) := __bst_5_bs
+          let mut cm : (Option CMMax_Sketch) := __bst_5_cm
+          let mut fu : U16 := __bst_5_fu
+          let mut subs : (Vector U16 4) := __bst_5_subs
+          let __init_6 : U16 := (← fixedGetI64 ((← fixedGetI64 (((← derefMut (cm))).rows) (r))) ((← fixedGetI64 (bs) (r))))
+          let mut cur : U16 := __init_6
+          if use_max then do
+            if (fu > cur) then do
+              let __asgn_7 : U16 := fu
+              let __deref_8 : CMMax_Sketch := (← derefMut (cm))
+              let __fld_9 : (Vector (Vector U16 4096) 4) := (__deref_8).rows
+              let __idx_10 : I64 := r
+              let __get_11 : (Vector U16 4096) := (← fixedGetI64 (__fld_9) (__idx_10))
+              let __idx_12 : I64 := (← fixedGetI64 (bs) (r))
+              let __set_13 : (Vector U16 4096) := (← fixedSetI64 (__get_11) (__idx_12) (__asgn_7))
+              let __set_14 : (Vector (Vector U16 4096) 4) := (← fixedSetI64 (__fld_9) (__idx_10) (__set_13))
+              cm := (some (({ __deref_8 with rows := __set_14 } : CMMax_Sketch)))
+          else do
+            let __init_15 : U32 := ((u16ToU32 (cur)) + (u16ToU32 (fu)))
+            let mut sum : U32 := __init_15
+            let __asgn_16 : U16 := (if (sum >= (u16ToU32 ((65535 : U16)))) then (65535 : U16) else (u32ToU16 (sum)))
+            let __deref_17 : CMMax_Sketch := (← derefMut (cm))
+            let __fld_18 : (Vector (Vector U16 4096) 4) := (__deref_17).rows
+            let __idx_19 : I64 := r
+            let __get_20 : (Vector U16 4096) := (← fixedGetI64 (__fld_18) (__idx_19))
+            let __idx_21 : I64 := (← fixedGetI64 (bs) (r))
+            let __set_22 : (Vector U16 4096) := (← fixedSetI64 (__get_20) (__idx_21) (__asgn_16))
+            let __set_23 : (Vector (Vector U16 4096) 4) := (← fixedSetI64 (__fld_18) (__idx_19) (__set_22))
+            cm := (some (({ __deref_17 with rows := __set_23 } : CMMax_Sketch)))
+          let __asgn_24 : U16 := (← fixedGetI64 (subs) (r))
+          let __deref_25 : CMMax_Sketch := (← derefMut (cm))
+          let __fld_26 : (Vector (Vector U16 4096) 4) := (__deref_25).submask
+          let __idx_27 : I64 := r
+          let __get_28 : (Vector U16 4096) := (← fixedGetI64 (__fld_26) (__idx_27))
+          let __idx_29 : I64 := (← fixedGetI64 (bs) (r))
+          let __get_30 : U16 := (← fixedGetI64 (__get_28) (__idx_29))
+          let __upd_31 : U16 := (__get_30 ||| __asgn_24)
+          let __set_32 : (Vector U16 4096) := (← fixedSetI64 (__get_28) (__idx_29) (__upd_31))
+          let __set_33 : (Vector (Vector U16 4096) 4) := (← fixedSetI64 (__fld_26) (__idx_27) (__set_32))
+          cm := (some (({ __deref_25 with submask := __set_33 } : CMMax_Sketch)))
+          let __asgn_34 : OdinBool := true
+          let __deref_35 : CMMax_Sketch := (← derefMut (cm))
+          let __fld_36 : (Vector OdinBool 4) := (__deref_35).has_submask
+          let __idx_37 : I64 := r
+          let __set_38 : (Vector OdinBool 4) := (← fixedSetI64 (__fld_36) (__idx_37) (__asgn_34))
+          cm := (some (({ __deref_35 with has_submask := __set_38 } : CMMax_Sketch)))
+          return (@LoopStep.cont _ (Option CMMax_Sketch) (bs, cm, fu, subs))) r (bs, some s, cmSatU16 freq, subs)) =
+        .ok (@LoopStep.cont _ (Option CMMax_Sketch) (bs, some s', cmSatU16 freq, subs)) ∧
+        s'.rows = cmRowsStep s.rows r.toInt.toNat colI.toInt.toNat hr_lt hc_lt (cmSatU16 freq) use_max := by
+    intro s r hr_nn hr_lt colI hc_nn hc_lt sub bs subs hbs hsubs
+    dsimp only
+    simp only [derefMut, h_r0 _ r hr_nn hr_lt, h_bs_get _ r hr_nn hr_lt, hbs,
+      h_u16_get _ r hr_nn hr_lt, hsubs, h_c _ colI hc_nn hc_lt, LeadinTheory.result_bind_ok]
+    cases use_max
+    · simp only [Bool.false_eq_true, ↓reduceIte, derefMut, h_r0 _ r hr_nn hr_lt, h_bs_get _ r hr_nn hr_lt, hbs,
+        h_u16_get _ r hr_nn hr_lt, hsubs, h_c _ colI hc_nn hc_lt, h_cs _ colI _ hc_nn hc_lt,
+        h_r0s _ r _ hr_nn hr_lt, h_b4s _ r _ hr_nn hr_lt,
+        LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+      exact ⟨_, rfl, by simp [cmRowsStep, cmNewVal]⟩
+    · simp only [↓reduceIte]
+      by_cases hgt : s.rows[r.toInt.toNat][colI.toInt.toNat] < cmSatU16 freq
+      · simp only [gt_iff_lt, hgt, ↓reduceIte, derefMut, h_r0 _ r hr_nn hr_lt, h_bs_get _ r hr_nn hr_lt, hbs,
+          h_u16_get _ r hr_nn hr_lt, hsubs, h_c _ colI hc_nn hc_lt, h_cs _ colI _ hc_nn hc_lt,
+          h_r0s _ r _ hr_nn hr_lt, h_b4s _ r _ hr_nn hr_lt,
+          LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+        exact ⟨_, rfl, by simp only [cmRowsStep, cmNewVal, gt_iff_lt, hgt, ↓reduceIte]⟩
+      · simp only [gt_iff_lt, hgt, ↓reduceIte, derefMut, h_r0 _ r hr_nn hr_lt, h_bs_get _ r hr_nn hr_lt, hbs,
+          h_u16_get _ r hr_nn hr_lt, hsubs, h_c _ colI hc_nn hc_lt, h_cs _ colI _ hc_nn hc_lt,
+          h_r0s _ r _ hr_nn hr_lt, h_b4s _ r _ hr_nn hr_lt,
+          LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+        exact ⟨_, rfl, by simp only [cmRowsStep, cmNewVal, gt_iff_lt, hgt, ↓reduceIte, Vector.set_getElem_self]⟩
+  let bsV : Vector I64 4 := #v[
+    u64ToI64 ((h >>> 48) &&& (4096 - 1)),
+    u64ToI64 ((h >>> 32) &&& (4096 - 1)),
+    u64ToI64 ((h >>> 16) &&& (4096 - 1)),
+    u64ToI64 (h &&& (4096 - 1))]
+  let subsV : Vector U16 4 := #v[
+    (1 : U16) <<< u64ToU16 ((h >>> 60) &&& 15),
+    (1 : U16) <<< u64ToU16 ((h >>> 44) &&& 15),
+    (1 : U16) <<< u64ToU16 ((h >>> 28) &&& 15),
+    (1 : U16) <<< u64ToU16 ((h >>> 12) &&& 15)]
+  unfold rangeLoopNat
+  simp only [h0eq]
+  obtain ⟨s1, hs1, hr1⟩ := h_body cm (0 : I64) (by decide) (by decide) _ hb0_nn hb0_lt _ bsV subsV rfl rfl
+  dsimp only [bsV, subsV] at hs1
+  rw [hs1, LeadinTheory.result_bind_ok]
+  unfold rangeLoopNat
+  simp only [h1eq]
+  obtain ⟨s2, hs2, hr2⟩ := h_body s1 (1 : I64) (by decide) (by decide) _ hb1_nn hb1_lt _ bsV subsV rfl rfl
+  dsimp only [bsV, subsV] at hs2
+  rw [hs2, LeadinTheory.result_bind_ok]
+  unfold rangeLoopNat
+  simp only [h2eq]
+  obtain ⟨s3, hs3, hr3⟩ := h_body s2 (2 : I64) (by decide) (by decide) _ hb2_nn hb2_lt _ bsV subsV rfl rfl
+  dsimp only [bsV, subsV] at hs3
+  rw [hs3, LeadinTheory.result_bind_ok]
+  unfold rangeLoopNat
+  simp only [h3eq]
+  obtain ⟨s4, hs4, hr4⟩ := h_body s3 (3 : I64) (by decide) (by decide) _ hb3_nn hb3_lt _ bsV subsV rfl rfl
+  dsimp only [bsV, subsV] at hs4
+  rw [hs4, LeadinTheory.result_bind_ok]
+  unfold rangeLoopNat
+  simp only [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
+  refine ⟨s4, rfl, ?_⟩
+  simp only [hr4, hr3, hr2, hr1, hi0, hi1, hi2, hi3, hb0, hb1, hb2, hb3]
 
 theorem cmmax_insert_val_nil (h : U64) (freq : I64) (use_max : OdinBool) :
     cmmax_insert_val none h freq use_max = .ok none := by
@@ -288,7 +356,8 @@ theorem cmmax_insert_val_no_ub (cm : Option CMMax_Sketch) (h : U64) (freq : I64)
   | some cm0 =>
     by_cases hle : freq ≤ 0
     · exact ⟨some cm0, cmmax_insert_val_nonpos cm0 h freq use_max hle⟩
-    · exact ⟨_, cmmax_pos_eval cm0 h freq use_max hle⟩
+    · obtain ⟨cm', hev, _⟩ := cmmax_pos_eval cm0 h freq use_max hle
+      exact ⟨some cm', hev⟩
 
 theorem cmmax_insert_val_max_ge (cm cm' : CMMax_Sketch) (h : U64) (freq : I64)
     (hpos : freq > 0)
@@ -300,11 +369,13 @@ theorem cmmax_insert_val_max_ge (cm cm' : CMMax_Sketch) (h : U64) (freq : I64)
     have h1 := Int64.lt_iff_toInt_lt.mp hpos
     have h2 := Int64.le_iff_toInt_le.mp hle
     omega
-  have hev := cmmax_pos_eval cm h freq true hnot
+  obtain ⟨cm1, hev, hrows⟩ := cmmax_pos_eval cm h freq true hnot
   rw [hins] at hev
-  cases hev
+  have hcm : cm' = cm1 := Option.some.inj (Result.ok.inj hev)
+  subst hcm
   intro r
   unfold cmRowGet
+  rw [hrows]
   rcases fin4_cases r with rfl | rfl | rfl | rfl <;> dsimp only
   · rw [cmRowsStep_get_ne_row _ 3 0 _ (by decide) (by decide) _ (by decide),
       cmRowsStep_get_ne_row _ 2 0 _ (by decide) (by decide) _ (by decide),
@@ -336,11 +407,13 @@ theorem cmmax_insert_val_add_ge (cm cm' : CMMax_Sketch) (h : U64) (freq : I64)
     have h1 := Int64.lt_iff_toInt_lt.mp hpos
     have h2 := Int64.le_iff_toInt_le.mp hle
     omega
-  have hev := cmmax_pos_eval cm h freq false hnot
+  obtain ⟨cm1, hev, hrows⟩ := cmmax_pos_eval cm h freq false hnot
   rw [hins] at hev
-  cases hev
+  have hcm : cm' = cm1 := Option.some.inj (Result.ok.inj hev)
+  subst hcm
   intro r
   unfold cmRowGet
+  rw [hrows]
   rcases fin4_cases r with rfl | rfl | rfl | rfl <;> dsimp only
   · rw [cmRowsStep_get_ne_row _ 3 0 _ (by decide) (by decide) _ (by decide),
       cmRowsStep_get_ne_row _ 2 0 _ (by decide) (by decide) _ (by decide),
@@ -373,10 +446,12 @@ theorem cmmax_insert_val_preserves_other_buckets (cm cm' : CMMax_Sketch) (h : U6
     rw [hins] at hev
     cases hev
     rfl
-  · have hev := cmmax_pos_eval cm h freq use_max hle
+  · obtain ⟨cm1, hev, hrows⟩ := cmmax_pos_eval cm h freq use_max hle
     rw [hins] at hev
-    cases hev
+    have hcm : cm' = cm1 := Option.some.inj (Result.ok.inj hev)
+    subst hcm
     unfold cmRowGet
+    rw [hrows]
     rcases c with ⟨cn, hcn⟩
     rcases fin4_cases r with rfl | rfl | rfl | rfl <;> dsimp only
     · have hcne : (cmBucket h ⟨0, by decide⟩).1 ≠ cn := fun he => hne (Fin.ext he.symm)

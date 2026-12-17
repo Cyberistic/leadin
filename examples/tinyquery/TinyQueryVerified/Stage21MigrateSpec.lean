@@ -37,14 +37,16 @@ termination_by xs.size - i
 def firstMatchIdx {α : Type} (p : α → Bool) (xs : Array α) : I64 :=
   firstMatchIdxAux p xs 0
 
-/-- Reference specification of `schema.odin:key_eq` on ASCII `on_delete`/`on_update`. -/
+/-- Reference specification of `schema.odin:key_eq` on ASCII `on_delete`/`on_update`/`cols`:
+    case-insensitive and symmetric even when keys contain duplicate column names. -/
 def expectedKeyEq (a b : Key) : Bool :=
   a.kind == b.kind &&
   a.ref == b.ref &&
   asciiEqualFold a.on_delete b.on_delete &&
   asciiEqualFold a.on_update b.on_update &&
   a.cols.size == b.cols.size &&
-  a.cols.toList.all (fun c => b.cols.toList.contains c)
+  a.cols.toList.all (fun c => b.cols.toList.any (fun d => asciiEqualFold c d)) &&
+  b.cols.toList.all (fun c => a.cols.toList.any (fun d => asciiEqualFold c d))
 
 /-- Elementwise ASCII case-insensitive equality on two column name lists. -/
 def colsEqualFoldList : List OdinString → List OdinString → Bool
@@ -72,9 +74,10 @@ def expectedFindKey (keys : OdinSlice Key) (target : Key) : I64 :=
 def expectedFindIndex (indexes : OdinSlice Index) (target : Index) : I64 :=
   firstMatchIdx (fun idx => expectedIndexEq idx target) indexes
 
-/-- ASCII precondition for a `Key` (`on_delete` and `on_update`). -/
+/-- ASCII precondition for a `Key` (`on_delete`, `on_update`, and all column names in `cols`). -/
 def keyAscii (k : Key) : Prop :=
-  isAsciiStr k.on_delete ∧ isAsciiStr k.on_update
+  isAsciiStr k.on_delete ∧ isAsciiStr k.on_update ∧
+  ∀ j (hj : j < k.cols.size), isAsciiStr (k.cols[j]'hj)
 
 /-- ASCII precondition for an `Index` (`name` and all column names in `cols`). -/
 def indexAscii (idx : Index) : Prop :=
