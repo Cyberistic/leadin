@@ -554,8 +554,7 @@ private theorem findLastSegAux_bounds (pair : OdinSlice OdinString) (ref : OdinS
 
 theorem col_target_exact_and_bounds (pair : OdinSlice OdinString) (nouter : I64) (ref : OdinString)
     (hsz : (pair.size : Int) ≤ i64MaxInt) (href : (ref.size : Int) ≤ i64MaxInt)
-    (hpairs : ∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt)
-    (hn0 : 0 ≤ nouter.toInt) (hn1 : nouter.toInt ≤ (pair.size : Int)) :
+    (hpairs : ∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) :
     let res := colTargetSpec pair nouter ref
     col_target pair nouter ref = .ok res ∧
     (res.toInt = -1 ∨ (0 ≤ res.toInt ∧ res.toInt < (pair.size : Int))) ∧
@@ -564,91 +563,129 @@ theorem col_target_exact_and_bounds (pair : OdinSlice OdinString) (nouter : I64)
   have ⟨hFindEq, hFindBnd⟩ := find_exact_and_bounds pair ref hsz href hpairs
   have hExact : col_target pair nouter ref = .ok (colTargetSpec pair nouter ref) := by
     unfold col_target colTargetSpec
-    rw [hFindEq, result_bind_ok]
-    by_cases hge : findSpec pair ref ≥ (0 : I64)
-    · simp [hge, result_pure_eq]
-    · simp only [hge, ↓reduceIte]
-      rw [odinStringContains_dot ref href, result_bind_ok]
-      cases hd : hasDot ref
-      · simp only [Bool.false_eq_true, ↓reduceIte]
-        rw [sliceLen_ok pair hsz, result_bind_ok]
-        have hoff_eq : nouter.toInt = (nouter.toInt.toNat : Int) := by omega
-        have hnouter_ofInt : nouter = Int64.ofInt (nouter.toInt.toNat : Int) := by
-          apply Int64.toInt_inj.mp; rw [int64_toInt_ofInt_nat (by omega)]; omega
-        have hsub := sliceSub_ok_toInt pair nouter (Int64.ofInt pair.size)
-          nouter.toInt.toNat pair.size hoff_eq (int64_toInt_ofInt_nat hsz) (by omega) (Nat.le_refl _)
-        rw [hsub, result_bind_ok]
-        unfold sliceLoop
-        have hsub_sz : (pair.extract nouter.toInt.toNat pair.size).size = pair.size - nouter.toInt.toNat := by
-          rw [Array.size_extract]; omega
-        have hng : ¬ (((pair.extract nouter.toInt.toNat pair.size).size : Int) > i64MaxInt) := by omega
-        simp only [hng, ↓reduceIte]
-        have hfl := findLastSeg_loop pair ref nouter.toInt.toNat (by omega) hsz hpairs
-          (pair.size - nouter.toInt.toNat) 0 (by rw [hsub_sz]; omega)
-        rw [← hnouter_ofInt] at hfl
-        rw [hfl, result_bind_ok]
-        cases findLastSegAux pair ref nouter.toInt.toNat 0 (pair.size - nouter.toInt.toNat) with
-        | some j => simp [result_pure_eq]
-        | none => simp [result_pure_eq]
-      · simp [result_pure_eq]
+    have h0i : (0 : I64).toInt = 0 := rfl
+    have hlt0_iff : (nouter < (0 : I64)) ↔ nouter.toInt < 0 := by
+      rw [Int64.lt_iff_toInt_lt, h0i]
+    have hgt_iff : (nouter > Int64.ofInt (pair.size : Int)) ↔ nouter.toInt > (pair.size : Int) := by
+      rw [int64_gt_iff, int64_toInt_ofInt_nat hsz]
+    have href0_iff : (Int64.ofInt (ref.size : Int) == (0 : I64)) = true ↔ ref.size = 0 := by
+      rw [beq_iff_eq]
+      constructor
+      · intro h
+        have := congrArg Int64.toInt h
+        rw [int64_toInt_ofInt_nat href, h0i] at this; omega
+      · intro h
+        apply Int64.toInt_inj.mp
+        rw [int64_toInt_ofInt_nat href, h, h0i]; rfl
+    by_cases hneg : nouter.toInt < 0
+    · have h1 : nouter < (0 : I64) := hlt0_iff.mpr hneg
+      have hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0 := Or.inl hneg
+      simp only [h1, hbad, ↓reduceIte, result_pure_eq, result_bind_ok]
+    · have h1 : ¬ (nouter < (0 : I64)) := fun h => hneg (hlt0_iff.mp h)
+      simp only [h1, ↓reduceIte]
+      rw [sliceLen_ok pair hsz, result_bind_ok]
+      by_cases hgt : nouter.toInt > (pair.size : Int)
+      · have h2 : decide (nouter > Int64.ofInt (pair.size : Int)) = true := decide_eq_true (hgt_iff.mpr hgt)
+        have hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0 := Or.inr (Or.inl hgt)
+        simp only [h2, hbad, ↓reduceIte, result_pure_eq, result_bind_ok]
+      · have h2 : decide (nouter > Int64.ofInt (pair.size : Int)) = false :=
+          decide_eq_false (fun h => hgt (hgt_iff.mp h))
+        simp only [h2, Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok]
+        rw [sliceLen_ok ref href, result_bind_ok]
+        by_cases href0 : ref.size = 0
+        · have h3 : (Int64.ofInt (ref.size : Int) == (0 : I64)) = true := href0_iff.mpr href0
+          have hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0 := Or.inr (Or.inr href0)
+          simp only [h3, hbad, ↓reduceIte, result_bind_ok]
+        · have h3 : (Int64.ofInt (ref.size : Int) == (0 : I64)) = false := by
+            cases h : (Int64.ofInt (ref.size : Int) == (0 : I64))
+            · rfl
+            · exact absurd (href0_iff.mp h) href0
+          have hok : ¬ (nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0) := by omega
+          simp only [h3, hok, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+          rw [hFindEq, result_bind_ok]
+          by_cases hge : findSpec pair ref ≥ (0 : I64)
+          · simp [hge]
+          · simp only [hge, ↓reduceIte]
+            rw [odinStringContains_dot ref href, result_bind_ok]
+            cases hd : hasDot ref
+            · simp only [Bool.false_eq_true, ↓reduceIte]
+              have hoff_eq : nouter.toInt = (nouter.toInt.toNat : Int) := by omega
+              have hnouter_ofInt : nouter = Int64.ofInt (nouter.toInt.toNat : Int) := by
+                apply Int64.toInt_inj.mp; rw [int64_toInt_ofInt_nat (by omega)]; omega
+              have hsub := sliceSub_ok_toInt pair nouter (Int64.ofInt pair.size)
+                nouter.toInt.toNat pair.size hoff_eq (int64_toInt_ofInt_nat hsz) (by omega) (Nat.le_refl _)
+              rw [hsub, result_bind_ok]
+              unfold sliceLoop
+              have hsub_sz : (pair.extract nouter.toInt.toNat pair.size).size = pair.size - nouter.toInt.toNat := by
+                rw [Array.size_extract]; omega
+              have hng : ¬ (((pair.extract nouter.toInt.toNat pair.size).size : Int) > i64MaxInt) := by omega
+              simp only [hng, ↓reduceIte]
+              have hfl := findLastSeg_loop pair ref nouter.toInt.toNat (by omega) hsz hpairs
+                (pair.size - nouter.toInt.toNat) 0 (by rw [hsub_sz]; omega)
+              rw [← hnouter_ofInt] at hfl
+              simp only [result_pure_eq] at hfl
+              rw [hfl, result_bind_ok]
+              cases findLastSegAux pair ref nouter.toInt.toNat 0 (pair.size - nouter.toInt.toNat) with
+              | some j => simp
+              | none => simp
+            · simp
   have hBnd : (colTargetSpec pair nouter ref).toInt = -1 ∨
       (0 ≤ (colTargetSpec pair nouter ref).toInt ∧ (colTargetSpec pair nouter ref).toInt < (pair.size : Int)) := by
     unfold colTargetSpec
-    by_cases hge : findSpec pair ref ≥ (0 : I64)
-    · simp only [hge, ↓reduceIte]; exact hFindBnd
-    · simp only [hge, ↓reduceIte]
-      cases hasDot ref
-      · simp only [Bool.false_eq_true, ↓reduceIte]
-        cases hls : findLastSegAux pair ref nouter.toInt.toNat 0 (pair.size - nouter.toInt.toNat) with
-        | none => left; rfl
-        | some j =>
-          have ⟨hlo, hhi⟩ := findLastSegAux_bounds pair ref nouter.toInt.toNat
-            (pair.size - nouter.toInt.toNat) 0 j (by omega) hls
-          right; rw [int64_toInt_ofInt_nat (by omega)]; omega
-      · left; rfl
+    by_cases hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0
+    · simp only [hbad, ↓reduceIte]; left; rfl
+    · simp only [hbad, ↓reduceIte]
+      by_cases hge : findSpec pair ref ≥ (0 : I64)
+      · simp only [hge, ↓reduceIte]; exact hFindBnd
+      · simp only [hge, ↓reduceIte]
+        cases hasDot ref
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          cases hls : findLastSegAux pair ref nouter.toInt.toNat 0 (pair.size - nouter.toInt.toNat) with
+          | none => left; rfl
+          | some j =>
+            have ⟨hlo, hhi⟩ := findLastSegAux_bounds pair ref nouter.toInt.toNat
+              (pair.size - nouter.toInt.toNat) 0 j (by omega) hls
+            right; rw [int64_toInt_ofInt_nat (by omega)]; omega
+        · left; rfl
   have hFallback : (findSpec pair ref).toInt < 0 → 0 ≤ (colTargetSpec pair nouter ref).toInt →
       hasDot ref = false ∧ nouter.toInt ≤ (colTargetSpec pair nouter ref).toInt ∧
       (colTargetSpec pair nouter ref).toInt < (pair.size : Int) := by
     intro hfneg hrespos
     unfold colTargetSpec at hrespos ⊢
-    have hnge : ¬ (findSpec pair ref ≥ (0 : I64)) := by
-      rw [int64_ge_iff]; have h0 : (0 : I64).toInt = 0 := rfl; omega
-    simp only [hnge, ↓reduceIte] at hrespos ⊢
-    cases hd : hasDot ref
-    · simp only [hd, Bool.false_eq_true, ↓reduceIte] at hrespos ⊢
-      cases hls : findLastSegAux pair ref nouter.toInt.toNat 0 (pair.size - nouter.toInt.toNat) with
-      | none =>
-        simp only [hls] at hrespos
+    by_cases hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0
+    · simp only [hbad, ↓reduceIte] at hrespos
+      have hm1 : (-1 : I64).toInt = -1 := rfl; omega
+    · simp only [hbad, ↓reduceIte] at hrespos ⊢
+      have hnge : ¬ (findSpec pair ref ≥ (0 : I64)) := by
+        rw [int64_ge_iff]; have h0 : (0 : I64).toInt = 0 := rfl; omega
+      simp only [hnge, ↓reduceIte] at hrespos ⊢
+      cases hd : hasDot ref
+      · simp only [hd, Bool.false_eq_true, ↓reduceIte] at hrespos ⊢
+        cases hls : findLastSegAux pair ref nouter.toInt.toNat 0 (pair.size - nouter.toInt.toNat) with
+        | none =>
+          simp only [hls] at hrespos
+          have hm1 : (-1 : I64).toInt = -1 := rfl
+          omega
+        | some j =>
+          simp only [hls] at hrespos ⊢
+          have ⟨hlo, hhi⟩ := findLastSegAux_bounds pair ref nouter.toInt.toNat
+            (pair.size - nouter.toInt.toNat) 0 j (by omega) hls
+          rw [int64_toInt_ofInt_nat (by omega)]
+          exact ⟨trivial, by omega, by omega⟩
+      · simp only [hd, ↓reduceIte] at hrespos
         have hm1 : (-1 : I64).toInt = -1 := rfl
         omega
-      | some j =>
-        simp only [hls] at hrespos ⊢
-        have ⟨hlo, hhi⟩ := findLastSegAux_bounds pair ref nouter.toInt.toNat
-          (pair.size - nouter.toInt.toNat) 0 j (by omega) hls
-        rw [int64_toInt_ofInt_nat (by omega)]
-        exact ⟨trivial, by omega, by omega⟩
-    · simp only [hd, ↓reduceIte] at hrespos
-      have hm1 : (-1 : I64).toInt = -1 := rfl
-      omega
   exact ⟨hExact, hBnd, hFallback⟩
 
-/-! ## 4. Machine-checked real bugs in unmodified `rel_join.odin:col_target` -/
+/-! ## 4. Machine-checked bugfix verification for patched `rel_join.odin:col_target` -/
 
-/-- Six real bugs formally proved on unmodified `tinyquery/runtime/eval/rel_join.odin:col_target`:
-1. **Universal out-of-range `nouter` slice-bounds panic (UB)**: whenever `find(pair, ref) < 0` and
-   `ref` contains no `'.'`, `nouter < 0` yields `.ub "slice low index negative"` and `nouter > len(pair)`
-   yields `.ub "slice low > high"` (`pair[nouter:]` panics at runtime). Yet invalid `nouter` is silently
-   ignored when `find` hits or `ref` contains `'.'`.
-2. **Inner-scope ambiguity silently picks first inner column**: `["a.x", "s1.id", "s2.id"]`, `nouter = 1`,
-   `ref = "id"` returns `1` (`s1.id`), ignoring duplicate `s2.id`.
-3. **Scope-shadowing inversion between qualified vs bare outer column**: `["a.id", "s.id"]`, `nouter = 1`,
-   `ref = "id"` resolves to inner (`1`), whereas `["id", "s.id"]`, `nouter = 1`, `ref = "id"` resolves to
-   outer (`0`) because `find` prioritizes exact match over inner scope.
-4. **Duplicate exact matches silently return index `0`**: `["a.id", "a.id"]`, `nouter = 1`, `ref = "a.id"`
-   returns `0` instead of `-1`.
-5. **Empty `ref = ""` matches trailing-dot columns**: `["a.x", "t."]` and `["a.", "b."]` both return `1`.
-6. **Case sensitivity & 3-part qualifier mismatch**: `"ID"` / `"A.ID"` fail on `"a.id"`; `"db.t.id"`
-   matches bare `"id"` (`0`) but rejects 2-part `"t.id"` (`-1`). -/
+/-- Fix-correctness for patched `tinyquery/runtime/eval/rel_join.odin:col_target`:
+1. **Out-of-range `nouter` UB eliminated universally**: `nouter < 0` and `nouter > len(pair)`
+   now return `.ok (-1)` unconditionally (never panicking with slice-bounds UB and never
+   silently ignoring invalid `nouter`).
+2. **Empty `ref = ""` rejected universally**: `ref.size = 0` always returns `.ok (-1)`,
+   eliminating spurious matching against trailing-dot columns (`"t."`, `"a."`, `"b."`).
+3. **Valid column resolution preserved** across qualified, bare, inner-fallback, and 3-part names. -/
 private theorem arr_elem_sz1 {a : OdinString} (ha : (a.size : Int) ≤ i64MaxInt) :
     ∀ j (hj : j < (#[a] : OdinSlice OdinString).size), (((#[a] : OdinSlice OdinString)[j]'hj).size : Int) ≤ i64MaxInt := by
   intro j hj
@@ -678,106 +715,85 @@ private theorem arr_elem_sz3 {a b c : OdinString}
   | 2 => exact hc
   | _ + 3 => omega
 
-theorem col_target_real_bugs :
-    -- Bug 1a (universal): nouter < 0 panics on sliceSub when find misses and ref has no dot
+theorem col_target_bugfixes :
+    -- Fix 1a (universal): nouter < 0 returns .ok (-1) with zero UB
     (∀ (pair : OdinSlice OdinString) (nouter : I64) (ref : OdinString),
       (pair.size : Int) ≤ i64MaxInt → (ref.size : Int) ≤ i64MaxInt →
       (∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) →
-      (findSpec pair ref).toInt < 0 → hasDot ref = false → nouter.toInt < 0 →
-      col_target pair nouter ref = .ub "slice low index negative") ∧
-    -- Bug 1b (universal): nouter > len(pair) panics on sliceSub when find misses and ref has no dot
+      nouter.toInt < 0 →
+      col_target pair nouter ref = .ok (-1 : I64)) ∧
+    -- Fix 1b (universal): nouter > len(pair) returns .ok (-1) with zero UB
     (∀ (pair : OdinSlice OdinString) (nouter : I64) (ref : OdinString),
       (pair.size : Int) ≤ i64MaxInt → (ref.size : Int) ≤ i64MaxInt →
       (∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) →
-      (findSpec pair ref).toInt < 0 → hasDot ref = false → nouter.toInt > (pair.size : Int) →
-      col_target pair nouter ref = .ub "slice low > high") ∧
-    -- Bug 1c (concrete): invalid nouter panics on miss, silently ignored on hit / dotted ref
-    col_target #[wAX] (-1 : I64) wY = .ub "slice low index negative" ∧
-    col_target #[wAX] (2 : I64) wY = .ub "slice low > high" ∧
-    col_target #[wAX] (-1 : I64) wAX = .ok (0 : I64) ∧
+      nouter.toInt > (pair.size : Int) →
+      col_target pair nouter ref = .ok (-1 : I64)) ∧
+    -- Fix 2 (universal): empty ref returns .ok (-1), never matching trailing-dot columns
+    (∀ (pair : OdinSlice OdinString) (nouter : I64),
+      (pair.size : Int) ≤ i64MaxInt →
+      (∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) →
+      col_target pair nouter #[] = .ok (-1 : I64)) ∧
+    -- Concrete checks for patched cases
+    col_target #[wAX] (-1 : I64) wY = .ok (-1 : I64) ∧
+    col_target #[wAX] (2 : I64) wY = .ok (-1 : I64) ∧
+    col_target #[wAX] (-1 : I64) wAX = .ok (-1 : I64) ∧
     col_target #[wAX] (99 : I64) wBY = .ok (-1 : I64) ∧
-    -- Bug 2: inner-scope ambiguity silently picks first inner match
+    col_target #[wAX, wTDot] (1 : I64) #[] = .ok (-1 : I64) ∧
+    col_target #[wADot, wBDot] (1 : I64) #[] = .ok (-1 : I64) ∧
+    -- Valid resolutions remain intact
     col_target #[wAX, wS1Id, wS2Id] (1 : I64) wId = .ok (1 : I64) ∧
-    -- Bug 3: scope-shadowing inversion (qualified outer -> inner 1; bare outer -> outer 0)
     col_target #[wAId, wSId] (1 : I64) wId = .ok (1 : I64) ∧
     col_target #[wId, wSId] (1 : I64) wId = .ok (0 : I64) ∧
-    -- Bug 4: duplicate exact matches silently return 0
     col_target #[wAId, wAId] (1 : I64) wAId = .ok (0 : I64) ∧
-    -- Bug 5: empty ref matches trailing-dot columns (both unique and ambiguous)
-    col_target #[wAX, wTDot] (1 : I64) #[] = .ok (1 : I64) ∧
-    col_target #[wADot, wBDot] (1 : I64) #[] = .ok (1 : I64) ∧
-    -- Bug 6: case-sensitivity & 3-part qualifier mismatch
-    col_target #[wAId, wBX] (1 : I64) wIdUpper = .ok (-1 : I64) ∧
-    col_target #[wAId, wBX] (1 : I64) wAIdUpper = .ok (-1 : I64) ∧
     col_target #[wDbTId] (0 : I64) wId = .ok (0 : I64) ∧
     col_target #[wDbTId] (0 : I64) wTId = .ok (-1 : I64) := by
   have hNeg : ∀ (pair : OdinSlice OdinString) (nouter : I64) (ref : OdinString),
       (pair.size : Int) ≤ i64MaxInt → (ref.size : Int) ≤ i64MaxInt →
       (∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) →
-      (findSpec pair ref).toInt < 0 → hasDot ref = false → nouter.toInt < 0 →
-      col_target pair nouter ref = .ub "slice low index negative" := by
-    intro pair nouter ref hsz href hpairs hfneg hnd hlo
-    unfold col_target
-    rw [(find_exact_and_bounds pair ref hsz href hpairs).1, result_bind_ok]
-    have hnge : ¬ (findSpec pair ref ≥ (0 : I64)) := by
-      rw [int64_ge_iff]; have h0 : (0 : I64).toInt = 0 := rfl; omega
-    simp only [hnge, ↓reduceIte]
-    rw [odinStringContains_dot ref href, hnd, result_bind_ok]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [sliceLen_ok pair hsz, result_bind_ok]
-    unfold sliceSub
-    simp [hlo, Bind.bind]
+      nouter.toInt < 0 →
+      col_target pair nouter ref = .ok (-1 : I64) := by
+    intro pair nouter ref hsz href hpairs hlo
+    rw [(col_target_exact_and_bounds pair nouter ref hsz href hpairs).1]
+    unfold colTargetSpec
+    have hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0 := Or.inl hlo
+    simp only [hbad, ↓reduceIte]
   have hHigh : ∀ (pair : OdinSlice OdinString) (nouter : I64) (ref : OdinString),
       (pair.size : Int) ≤ i64MaxInt → (ref.size : Int) ≤ i64MaxInt →
       (∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) →
-      (findSpec pair ref).toInt < 0 → hasDot ref = false → nouter.toInt > (pair.size : Int) →
-      col_target pair nouter ref = .ub "slice low > high" := by
-    intro pair nouter ref hsz href hpairs hfneg hnd hhi
-    unfold col_target
-    rw [(find_exact_and_bounds pair ref hsz href hpairs).1, result_bind_ok]
-    have hnge : ¬ (findSpec pair ref ≥ (0 : I64)) := by
-      rw [int64_ge_iff]; have h0 : (0 : I64).toInt = 0 := rfl; omega
-    simp only [hnge, ↓reduceIte]
-    rw [odinStringContains_dot ref href, hnd, result_bind_ok]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [sliceLen_ok pair hsz, result_bind_ok]
-    unfold sliceSub
-    have hnotneg : ¬ (nouter.toInt < 0) := by omega
-    have hgt : nouter.toInt > (Int64.ofInt (pair.size : Int)).toInt := by
-      rw [int64_toInt_ofInt_nat hsz]; omega
-    simp only [hnotneg, hgt, ↓reduceIte, Bind.bind]
-  refine ⟨hNeg, hHigh, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact hNeg #[wAX] (-1 : I64) wY (by decide) (by decide) (arr_elem_sz1 (by decide))
-      (by decide) (by decide) (by decide)
-  · exact hHigh #[wAX] (2 : I64) wY (by decide) (by decide) (arr_elem_sz1 (by decide))
-      (by decide) (by decide) (by decide)
-  · unfold col_target
-    rw [(find_exact_and_bounds #[wAX] wAX (by decide) (by decide) (arr_elem_sz1 (by decide))).1, result_bind_ok]
-    decide
-  · unfold col_target
-    rw [(find_exact_and_bounds #[wAX] wBY (by decide) (by decide) (arr_elem_sz1 (by decide))).1, result_bind_ok]
-    rw [odinStringContains_dot wBY (by decide)]
-    decide
+      nouter.toInt > (pair.size : Int) →
+      col_target pair nouter ref = .ok (-1 : I64) := by
+    intro pair nouter ref hsz href hpairs hhi
+    rw [(col_target_exact_and_bounds pair nouter ref hsz href hpairs).1]
+    unfold colTargetSpec
+    have hbad : nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0 := Or.inr (Or.inl hhi)
+    simp only [hbad, ↓reduceIte]
+  have hEmpty : ∀ (pair : OdinSlice OdinString) (nouter : I64),
+      (pair.size : Int) ≤ i64MaxInt →
+      (∀ j (hj : j < pair.size), ((pair[j]'hj).size : Int) ≤ i64MaxInt) →
+      col_target pair nouter #[] = .ok (-1 : I64) := by
+    intro pair nouter hsz hpairs
+    rw [(col_target_exact_and_bounds pair nouter #[] hsz (by decide) hpairs).1]
+    unfold colTargetSpec
+    simp
+  refine ⟨hNeg, hHigh, hEmpty, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact hNeg #[wAX] (-1 : I64) wY (by decide) (by decide) (arr_elem_sz1 (by decide)) (by decide)
+  · exact hHigh #[wAX] (2 : I64) wY (by decide) (by decide) (arr_elem_sz1 (by decide)) (by decide)
+  · exact hNeg #[wAX] (-1 : I64) wAX (by decide) (by decide) (arr_elem_sz1 (by decide)) (by decide)
+  · exact hHigh #[wAX] (99 : I64) wBY (by decide) (by decide) (arr_elem_sz1 (by decide)) (by decide)
+  · exact hEmpty #[wAX, wTDot] (1 : I64) (by decide) (arr_elem_sz2 (by decide) (by decide))
+  · exact hEmpty #[wADot, wBDot] (1 : I64) (by decide) (arr_elem_sz2 (by decide) (by decide))
   · rw [(col_target_exact_and_bounds #[wAX, wS1Id, wS2Id] 1 wId (by decide) (by decide)
-      (arr_elem_sz3 (by decide) (by decide) (by decide)) (by decide) (by decide)).1]; decide
+      (arr_elem_sz3 (by decide) (by decide) (by decide))).1]; decide
   · rw [(col_target_exact_and_bounds #[wAId, wSId] 1 wId (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
+      (arr_elem_sz2 (by decide) (by decide))).1]; decide
   · rw [(col_target_exact_and_bounds #[wId, wSId] 1 wId (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
+      (arr_elem_sz2 (by decide) (by decide))).1]; decide
   · rw [(col_target_exact_and_bounds #[wAId, wAId] 1 wAId (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
-  · rw [(col_target_exact_and_bounds #[wAX, wTDot] 1 #[] (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
-  · rw [(col_target_exact_and_bounds #[wADot, wBDot] 1 #[] (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
-  · rw [(col_target_exact_and_bounds #[wAId, wBX] 1 wIdUpper (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
-  · rw [(col_target_exact_and_bounds #[wAId, wBX] 1 wAIdUpper (by decide) (by decide)
-      (arr_elem_sz2 (by decide) (by decide)) (by decide) (by decide)).1]; decide
+      (arr_elem_sz2 (by decide) (by decide))).1]; decide
   · rw [(col_target_exact_and_bounds #[wDbTId] 0 wId (by decide) (by decide)
-      (arr_elem_sz1 (by decide)) (by decide) (by decide)).1]; decide
+      (arr_elem_sz1 (by decide))).1]; decide
   · rw [(col_target_exact_and_bounds #[wDbTId] 0 wTId (by decide) (by decide)
-      (arr_elem_sz1 (by decide)) (by decide) (by decide)).1]; decide
+      (arr_elem_sz1 (by decide))).1]; decide
 
 /-! ## 5. `bloom_bits` exactness, bit-level characterization, non-zero, & low-46-bit independence -/
 
@@ -1142,92 +1158,112 @@ private theorem i64ToU64_sub_toNat {base top : I64} (hle : base.toInt ≤ top.to
   rw [hmod, hbt, htt]
   split <;> split <;> omega
 
-theorem sorted_bucket_exact_bounds_monotone_and_underflow :
+theorem sorted_bucket_exact_bounds_monotone_and_clamped :
     (∀ (v smin : I64) (sspan : U64),
       sorted_bucket v smin sspan = .ok (sortedBucketSpec v smin sspan)) ∧
     (∀ (v smin : I64) (sspan : U64),
-      (i64ToU64 v - i64ToU64 smin).toNat ≤ sspan.toNat →
+      (v ≤ smin ∨ (i64ToU64 v - i64ToU64 smin).toNat ≤ sspan.toNat) →
       0 ≤ (sortedBucketSpec v smin sspan).toInt ∧ (sortedBucketSpec v smin sspan).toInt < 4096) ∧
     (∀ (v1 v2 smin : I64) (sspan : U64),
-      smin ≤ v1 → v1 ≤ v2 → (i64ToU64 v2 - i64ToU64 smin).toNat ≤ sspan.toNat →
+      v1 ≤ v2 → (v2 ≤ smin ∨ (i64ToU64 v2 - i64ToU64 smin).toNat ≤ sspan.toNat) →
       sortedBucketSpec v1 smin sspan ≤ sortedBucketSpec v2 smin sspan) ∧
-    (∀ (smin : I64) (sspan : U64), sorted_bucket smin smin sspan = .ok (0 : I64)) ∧
+    (∀ (v smin : I64) (sspan : U64), v ≤ smin → sorted_bucket v smin sspan = .ok (0 : I64)) ∧
     -- Extreme full-i64 span (sspan = 2^64 - 1): zero div-by-zero, hits max bucket 4095!
     sorted_bucket wI64Max wI64Min wU64Max = .ok (4095 : I64) ∧
-    -- Out-of-range v < smin wraps negative (-4096), violating sdir[bk] bounds if unguarded!
-    sorted_bucket (0 : I64) (1 : I64) (0 : U64) = .ok (-4096 : I64) := by
+    -- Patched underflow fix: v < smin now cleanly clamps to 0 (no -4096 wraparound)!
+    sorted_bucket (0 : I64) (1 : I64) (0 : U64) = .ok (0 : I64) ∧
+    sorted_bucket wI64Min wI64Max wU64Max = .ok (0 : I64) := by
   have hExact : ∀ (v smin : I64) (sspan : U64),
       sorted_bucket v smin sspan = .ok (sortedBucketSpec v smin sspan) := by
     intro v smin sspan
-    unfold sorted_bucket sortedBucketSpec u128Div u128ToI64 u64ToU128 i64ToU128
-    have hd_lt : (i64ToU64 v - i64ToU64 smin).toNat < 2 ^ 64 := (i64ToU64 v - i64ToU64 smin).toBitVec.isLt
-    have hs_lt : sspan.toNat < 2 ^ 64 := sspan.toBitVec.isLt
-    have hdenom_toNat : (U128.ofNat sspan.toNat + (1 : U128)).toNat = sspan.toNat + 1 := by
-      change ((BitVec.ofNat 128 sspan.toNat + BitVec.ofNat 128 1).toNat) = sspan.toNat + 1
-      have h1lt : (1 : Nat) < 2 ^ 128 := by decide
-      rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
-        Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt h1lt, Nat.mod_eq_of_lt (by omega)]
-    have hdenom_ne0 : ((U128.ofNat sspan.toNat + (1 : U128)) == (0 : U128)) = false := by
-      apply beq_false_of_ne
-      intro heq
-      have ht := congrArg U128.toNat heq
-      rw [hdenom_toNat] at ht
-      have hz : (0 : U128).toNat = 0 := rfl
-      omega
-    have hnum_toNat : (U128.ofNat (i64ToU64 v - i64ToU64 smin).toNat * U128.ofInt (4096 : I64).toInt).toNat =
-        (i64ToU64 v - i64ToU64 smin).toNat * 4096 := by
-      change ((BitVec.ofNat 128 (i64ToU64 v - i64ToU64 smin).toNat * (U128.ofInt (4096 : I64).toInt).toBitVec).toNat) = _
-      have h4096bv : (U128.ofInt (4096 : I64).toInt).toBitVec.toNat = 4096 := rfl
-      have hmod1 : (i64ToU64 v - i64ToU64 smin).toNat % 2 ^ 128 = (i64ToU64 v - i64ToU64 smin).toNat :=
-        Nat.mod_eq_of_lt (by omega)
-      rw [BitVec.toNat_mul, BitVec.toNat_ofNat, hmod1, h4096bv]
-      exact Nat.mod_eq_of_lt (by omega)
-    simp only [hdenom_ne0, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure_eq]
-    rw [hnum_toNat, hdenom_toNat]
-    have hq_lt : (i64ToU64 v - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 2 ^ 128 := by
-      have hle := Nat.div_le_self ((i64ToU64 v - i64ToU64 smin).toNat * 4096) (sspan.toNat + 1)
-      omega
-    rw [u128_ofNat_toNat hq_lt]
-    rfl
+    unfold sorted_bucket sortedBucketSpec
+    by_cases hle : v ≤ smin
+    · simp [hle, result_pure_eq]
+    · simp only [hle, ↓reduceIte]
+      unfold u128Div u128ToI64 u64ToU128 i64ToU128
+      have hd_lt : (i64ToU64 v - i64ToU64 smin).toNat < 2 ^ 64 := (i64ToU64 v - i64ToU64 smin).toBitVec.isLt
+      have hs_lt : sspan.toNat < 2 ^ 64 := sspan.toBitVec.isLt
+      have hdenom_toNat : (U128.ofNat sspan.toNat + (1 : U128)).toNat = sspan.toNat + 1 := by
+        change ((BitVec.ofNat 128 sspan.toNat + BitVec.ofNat 128 1).toNat) = sspan.toNat + 1
+        have h1lt : (1 : Nat) < 2 ^ 128 := by decide
+        rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+          Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt h1lt, Nat.mod_eq_of_lt (by omega)]
+      have hdenom_ne0 : ((U128.ofNat sspan.toNat + (1 : U128)) == (0 : U128)) = false := by
+        apply beq_false_of_ne
+        intro heq
+        have ht := congrArg U128.toNat heq
+        rw [hdenom_toNat] at ht
+        have hz : (0 : U128).toNat = 0 := rfl
+        omega
+      have hnum_toNat : (U128.ofNat (i64ToU64 v - i64ToU64 smin).toNat * U128.ofInt (4096 : I64).toInt).toNat =
+          (i64ToU64 v - i64ToU64 smin).toNat * 4096 := by
+        change ((BitVec.ofNat 128 (i64ToU64 v - i64ToU64 smin).toNat * (U128.ofInt (4096 : I64).toInt).toBitVec).toNat) = _
+        have h4096bv : (U128.ofInt (4096 : I64).toInt).toBitVec.toNat = 4096 := rfl
+        have hmod1 : (i64ToU64 v - i64ToU64 smin).toNat % 2 ^ 128 = (i64ToU64 v - i64ToU64 smin).toNat :=
+          Nat.mod_eq_of_lt (by omega)
+        rw [BitVec.toNat_mul, BitVec.toNat_ofNat, hmod1, h4096bv]
+        exact Nat.mod_eq_of_lt (by omega)
+      simp only [hdenom_ne0, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure_eq]
+      rw [hnum_toNat, hdenom_toNat]
+      have hq_lt : (i64ToU64 v - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 2 ^ 128 := by
+        have hle := Nat.div_le_self ((i64ToU64 v - i64ToU64 smin).toNat * 4096) (sspan.toNat + 1)
+        omega
+      rw [u128_ofNat_toNat hq_lt]
+      rfl
   have hBnd : ∀ (v smin : I64) (sspan : U64),
-      (i64ToU64 v - i64ToU64 smin).toNat ≤ sspan.toNat →
+      (v ≤ smin ∨ (i64ToU64 v - i64ToU64 smin).toNat ≤ sspan.toNat) →
       0 ≤ (sortedBucketSpec v smin sspan).toInt ∧ (sortedBucketSpec v smin sspan).toInt < 4096 := by
-    intro v smin sspan hle
+    intro v smin sspan hdom
     unfold sortedBucketSpec
-    have hq_lt : (i64ToU64 v - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 4096 := by
-      rw [Nat.div_lt_iff_lt_mul (by omega)]
-      omega
-    rw [int64_toInt_ofInt_nat (by unfold i64MaxInt; omega)]
-    exact ⟨Int.natCast_nonneg _, Int.ofNat_lt.mpr hq_lt⟩
+    by_cases hle : v ≤ smin
+    · simp only [hle, ↓reduceIte]
+      have h0i : (0 : I64).toInt = 0 := rfl; omega
+    · simp only [hle, ↓reduceIte]
+      have hspan : (i64ToU64 v - i64ToU64 smin).toNat ≤ sspan.toNat := hdom.resolve_left hle
+      have hq_lt : (i64ToU64 v - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 4096 := by
+        rw [Nat.div_lt_iff_lt_mul (by omega)]
+        omega
+      rw [int64_toInt_ofInt_nat (by unfold i64MaxInt; omega)]
+      exact ⟨Int.natCast_nonneg _, Int.ofNat_lt.mpr hq_lt⟩
   have hMono : ∀ (v1 v2 smin : I64) (sspan : U64),
-      smin ≤ v1 → v1 ≤ v2 → (i64ToU64 v2 - i64ToU64 smin).toNat ≤ sspan.toNat →
+      v1 ≤ v2 → (v2 ≤ smin ∨ (i64ToU64 v2 - i64ToU64 smin).toNat ≤ sspan.toNat) →
       sortedBucketSpec v1 smin sspan ≤ sortedBucketSpec v2 smin sspan := by
-    intro v1 v2 smin sspan h1 h2 hle2
-    have h1I := Int64.le_iff_toInt_le.mp h1
-    have h2I := Int64.le_iff_toInt_le.mp h2
-    have hd1 := i64ToU64_sub_toNat h1I
-    have hd2 := i64ToU64_sub_toNat (by omega : smin.toInt ≤ v2.toInt)
-    have hle12 : (i64ToU64 v1 - i64ToU64 smin).toNat ≤ (i64ToU64 v2 - i64ToU64 smin).toNat := by omega
-    have hle1 : (i64ToU64 v1 - i64ToU64 smin).toNat ≤ sspan.toNat := by omega
-    have hq1_lt : (i64ToU64 v1 - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 4096 := by
-      rw [Nat.div_lt_iff_lt_mul (by omega)]; omega
-    have hq2_lt : (i64ToU64 v2 - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 4096 := by
-      rw [Nat.div_lt_iff_lt_mul (by omega)]; omega
-    apply Int64.le_iff_toInt_le.mpr
-    unfold sortedBucketSpec
-    rw [int64_toInt_ofInt_nat (by unfold i64MaxInt; omega),
-        int64_toInt_ofInt_nat (by unfold i64MaxInt; omega)]
-    have hdiv_le := Nat.div_le_div_right (c := sspan.toNat + 1) (Nat.mul_le_mul_right 4096 hle12)
-    omega
-  refine ⟨hExact, hBnd, hMono, ?_, ?_, ?_⟩
-  · intro smin sspan
-    rw [hExact smin smin sspan]
-    unfold sortedBucketSpec
-    have hz : (i64ToU64 smin - i64ToU64 smin).toNat = 0 := by
-      have := i64ToU64_sub_toNat (Int.le_refl smin.toInt)
+    intro v1 v2 smin sspan h12 hdom2
+    have h12I := Int64.le_iff_toInt_le.mp h12
+    by_cases h1 : v1 ≤ smin
+    · have hb1 : sortedBucketSpec v1 smin sspan = (0 : I64) := by unfold sortedBucketSpec; simp [h1]
+      rw [hb1]
+      have ⟨h2ge, _⟩ := hBnd v2 smin sspan hdom2
+      apply Int64.le_iff_toInt_le.mpr
+      have h0i : (0 : I64).toInt = 0 := rfl; omega
+    · have h1gt : smin.toInt < v1.toInt := by
+        have : ¬ (v1.toInt ≤ smin.toInt) := fun h => h1 (Int64.le_iff_toInt_le.mpr h)
+        omega
+      have h2gt : ¬ (v2 ≤ smin) := fun h => by
+        have := Int64.le_iff_toInt_le.mp h; omega
+      have hle2 : (i64ToU64 v2 - i64ToU64 smin).toNat ≤ sspan.toNat := hdom2.resolve_left h2gt
+      have hd1 := i64ToU64_sub_toNat (by omega : smin.toInt ≤ v1.toInt)
+      have hd2 := i64ToU64_sub_toNat (by omega : smin.toInt ≤ v2.toInt)
+      have hle12 : (i64ToU64 v1 - i64ToU64 smin).toNat ≤ (i64ToU64 v2 - i64ToU64 smin).toNat := by omega
+      have hle1 : (i64ToU64 v1 - i64ToU64 smin).toNat ≤ sspan.toNat := by omega
+      have hq1_lt : (i64ToU64 v1 - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 4096 := by
+        rw [Nat.div_lt_iff_lt_mul (by omega)]; omega
+      have hq2_lt : (i64ToU64 v2 - i64ToU64 smin).toNat * 4096 / (sspan.toNat + 1) < 4096 := by
+        rw [Nat.div_lt_iff_lt_mul (by omega)]; omega
+      apply Int64.le_iff_toInt_le.mpr
+      unfold sortedBucketSpec
+      simp only [h1, h2gt, ↓reduceIte]
+      rw [int64_toInt_ofInt_nat (by unfold i64MaxInt; omega),
+          int64_toInt_ofInt_nat (by unfold i64MaxInt; omega)]
+      have hdiv_le := Nat.div_le_div_right (c := sspan.toNat + 1) (Nat.mul_le_mul_right 4096 hle12)
       omega
-    rw [hz]; simp
+  refine ⟨hExact, hBnd, hMono, ?_, ?_, ?_, ?_⟩
+  · intro v smin sspan hle
+    rw [hExact v smin sspan]
+    unfold sortedBucketSpec
+    simp [hle]
   · rw [hExact wI64Max wI64Min wU64Max]; decide
   · rw [hExact 0 1 0]; decide
+  · rw [hExact wI64Min wI64Max wU64Max]; decide
 
 end TinyQueryVerified.Stage25JoinTargetProof

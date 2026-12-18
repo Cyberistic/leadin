@@ -67,11 +67,12 @@ def ctypeCode : CType → U8
   | .MAP    => 11
   | .STRUCT => 12
 
-/-- Exact bytes emitted by `w_field` given previous field id `prevId`, new `id`, and `typ`. -/
+/-- Exact bytes emitted by `w_field` given previous field id `prevId`, new `id`, and `typ`
+    (using exact non-wrapping `I64` delta `i32ToI64 id - i32ToI64 prevId`). -/
 def encodeFieldBytes (prevId id : I32) (typ : CType) : Array U8 :=
-  let delta : I32 := id - prevId
-  if delta > (0 : I32) && delta <= (15 : I32) then
-    #[((i64ToU8 (i32ToI64 (delta <<< (4 : I32)))) ||| ctypeCode typ)]
+  let delta : I64 := i32ToI64 id - i32ToI64 prevId
+  if delta > (0 : I64) && delta <= (15 : I64) then
+    #[(i64ToU8 (delta <<< (4 : I64))) ||| ctypeCode typ]
   else
     #[ctypeCode typ] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 id))
 

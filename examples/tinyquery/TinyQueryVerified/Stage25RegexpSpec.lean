@@ -175,63 +175,66 @@ def parseDigitsAux (pat : OdinString) (j acc dig : Nat) : Option (Nat × Nat × 
   parseDigitsGo pat j acc dig (pat.size - j)
 
 def parseBraceQuantSpec (pat : OdinString) (idx : I64) : (U8 × U8 × Bool) × Option I64 :=
-  let j0 := idx.toInt.toNat
-  if h0 : j0 < pat.size then
-    if pat[j0]'h0 != (123 : U8) then
-      ((0, 0, false), some idx)
-    else
-      match parseDigitsAux pat (j0 + 1) 0 0 with
-      | none => ((0, 0, false), some idx)
-      | some (j1, m, mDig) =>
-        if h1 : j1 < pat.size then
-          let c1 := pat[j1]'h1
-          if c1 == (125 : U8) then
-            if mDig == 0 || m == 0 then
+  if idx.toInt < 0 then
+    ((0, 0, false), some idx)
+  else
+    let j0 := idx.toInt.toNat
+    if h0 : j0 < pat.size then
+      if pat[j0]'h0 != (123 : U8) then
+        ((0, 0, false), some idx)
+      else
+        match parseDigitsAux pat (j0 + 1) 0 0 with
+        | none => ((0, 0, false), some idx)
+        | some (j1, m, mDig) =>
+          if h1 : j1 < pat.size then
+            let c1 := pat[j1]'h1
+            if c1 == (125 : U8) then
+              if mDig == 0 || m == 0 then
+                ((0, 0, false), some idx)
+              else
+                let j2 := j1 + 1
+                if h2 : j2 < pat.size then
+                  if pat[j2]'h2 == (63 : U8) then ((0, 0, false), some idx)
+                  else ((UInt8.ofNat m, UInt8.ofNat m, true), some (Int64.ofInt j2))
+                else
+                  ((UInt8.ofNat m, UInt8.ofNat m, true), some (Int64.ofInt j2))
+            else if c1 != (44 : U8) then
               ((0, 0, false), some idx)
             else
               let j2 := j1 + 1
               if h2 : j2 < pat.size then
-                if pat[j2]'h2 == (63 : U8) then ((0, 0, false), some idx)
-                else ((UInt8.ofNat m, UInt8.ofNat m, true), some (Int64.ofInt j2))
-              else
-                ((UInt8.ofNat m, UInt8.ofNat m, true), some (Int64.ofInt j2))
-          else if c1 != (44 : U8) then
-            ((0, 0, false), some idx)
-          else
-            let j2 := j1 + 1
-            if h2 : j2 < pat.size then
-              if pat[j2]'h2 == (125 : U8) then
-                if mDig == 0 then
-                  ((0, 0, false), some idx)
-                else
-                  let j3 := j2 + 1
-                  if h3 : j3 < pat.size then
-                    if pat[j3]'h3 == (63 : U8) then ((0, 0, false), some idx)
-                    else ((UInt8.ofNat m, 255, true), some (Int64.ofInt j3))
-                  else
-                    ((UInt8.ofNat m, 255, true), some (Int64.ofInt j3))
-              else
-                match parseDigitsAux pat j2 0 0 with
-                | none => ((0, 0, false), some idx)
-                | some (j3, n, nDig) =>
-                  if h3 : j3 < pat.size then
-                    if nDig == 0 || n == 0 || n < m || pat[j3]'h3 != (125 : U8) then
-                      ((0, 0, false), some idx)
-                    else
-                      let j4 := j3 + 1
-                      if h4 : j4 < pat.size then
-                        if pat[j4]'h4 == (63 : U8) then ((0, 0, false), some idx)
-                        else ((UInt8.ofNat m, UInt8.ofNat n, true), some (Int64.ofInt j4))
-                      else
-                        ((UInt8.ofNat m, UInt8.ofNat n, true), some (Int64.ofInt j4))
-                  else
+                if pat[j2]'h2 == (125 : U8) then
+                  if mDig == 0 then
                     ((0, 0, false), some idx)
-            else
-              ((0, 0, false), some idx)
-        else
-          ((0, 0, false), some idx)
-  else
-    ((0, 0, false), some idx)
+                  else
+                    let j3 := j2 + 1
+                    if h3 : j3 < pat.size then
+                      if pat[j3]'h3 == (63 : U8) then ((0, 0, false), some idx)
+                      else ((UInt8.ofNat m, 255, true), some (Int64.ofInt j3))
+                    else
+                      ((UInt8.ofNat m, 255, true), some (Int64.ofInt j3))
+                else
+                  match parseDigitsAux pat j2 0 0 with
+                  | none => ((0, 0, false), some idx)
+                  | some (j3, n, nDig) =>
+                    if h3 : j3 < pat.size then
+                      if nDig == 0 || n == 0 || n < m || pat[j3]'h3 != (125 : U8) then
+                        ((0, 0, false), some idx)
+                      else
+                        let j4 := j3 + 1
+                        if h4 : j4 < pat.size then
+                          if pat[j4]'h4 == (63 : U8) then ((0, 0, false), some idx)
+                          else ((UInt8.ofNat m, UInt8.ofNat n, true), some (Int64.ofInt j4))
+                        else
+                          ((UInt8.ofNat m, UInt8.ofNat n, true), some (Int64.ofInt j4))
+                    else
+                      ((0, 0, false), some idx)
+              else
+                ((0, 0, false), some idx)
+          else
+            ((0, 0, false), some idx)
+    else
+      ((0, 0, false), some idx)
 
 /-! ### 5. Bracket Class Parser Specification (`parse_bracket_class`) -/
 
@@ -434,8 +437,11 @@ def fullMatchReplSpec (repl s : OdinString) (caps : OdinSlice (Vector I64 2)) (n
 
 /-! ### 7. Concrete Witnesses for Valid Cases & Discovered Real Bugs -/
 
--- UTF-8 stepper bug witnesses
+-- UTF-8 stepper witnesses
 def wUtf8EAcute : OdinString := #[0xC3, 0xA9]
+def wUtf8Trunc2 : OdinString := #[0xC3]
+def wUtf8Trunc3 : OdinString := #[0xE2, 0x82]
+def wUtf8Trunc4 : OdinString := #[0xF0, 0x9F, 0x98]
 def wUtf8InvalidLeadAscii : OdinString := #[0xFF, 97, 98, 99]
 def wUtf8InvalidE0Newlines : OdinString := #[0xE0, 10, 10]
 

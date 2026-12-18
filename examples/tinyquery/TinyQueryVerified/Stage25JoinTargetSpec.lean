@@ -85,16 +85,18 @@ def findLastSegAux (pair : OdinSlice OdinString) (ref : OdinString) (off i : Nat
       else findLastSegAux pair ref off (i + 1) rem
     else none
 
-/-- Reference specification of `rel_join.odin:col_target` (when `0 ≤ nouter ≤ pair.size`). -/
+/-- Reference specification of `rel_join.odin:col_target` (universally safe for all `nouter` and `ref`). -/
 def colTargetSpec (pair : OdinSlice OdinString) (nouter : I64) (ref : OdinString) : I64 :=
-  let i := findSpec pair ref
-  if i >= (0 : I64) then i
-  else if hasDot ref then (-1 : I64)
+  if nouter.toInt < 0 ∨ nouter.toInt > (pair.size : Int) ∨ ref.size = 0 then (-1 : I64)
   else
-    let off := nouter.toInt.toNat
-    match findLastSegAux pair ref off 0 (pair.size - off) with
-    | some j => Int64.ofInt j
-    | none => (-1 : I64)
+    let i := findSpec pair ref
+    if i >= (0 : I64) then i
+    else if hasDot ref then (-1 : I64)
+    else
+      let off := nouter.toInt.toNat
+      match findLastSegAux pair ref off 0 (pair.size - off) with
+      | some j => Int64.ofInt j
+      | none => (-1 : I64)
 
 /-- Reference specification of `rel_join.odin:bloom_bits`. -/
 def bloomBitsSpec (fh : U64) : U64 :=
@@ -129,9 +131,10 @@ def intHashInv (h : U64) : I64 :=
 def pairHashSpec (a b : I64) : U64 :=
   intHashSpec (a ^^^ u64ToI64 (intHashSpec b))
 
-/-- Reference specification of `rel_join.odin:sorted_bucket`. -/
+/-- Reference specification of `rel_join.odin:sorted_bucket` (clamps `v ≤ smin` to `0`). -/
 def sortedBucketSpec (v smin : I64) (sspan : U64) : I64 :=
-  Int64.ofInt (((((i64ToU64 v - i64ToU64 smin).toNat * 4096) / (sspan.toNat + 1) : Nat) : Int))
+  if v ≤ smin then (0 : I64)
+  else Int64.ofInt (((((i64ToU64 v - i64ToU64 smin).toNat * 4096) / (sspan.toNat + 1) : Nat) : Int))
 
 -- Concrete string witnesses for `col_target` bug proofs
 def wAX : OdinString := #[97, 46, 120] -- "a.x"

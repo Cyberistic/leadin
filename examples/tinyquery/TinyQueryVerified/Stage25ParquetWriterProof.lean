@@ -1158,19 +1158,27 @@ theorem w_field_compact_and_extended_exact (w : CWriter) (hv : validWriter w)
   refine ⟨hidx_lt, ?_, ⟨hd1, hd32⟩, ?_⟩
   · have hget := fixedGetI64_eq (a := w.last) (idx := w.depth - (1 : I64)) (by omega) hidx_lt
     have hset := fixedSetI64_eq (a := w.last) (idx := w.depth - (1 : I64)) (val := id) (by omega) hidx_lt
+    have hnot_lt1 : ¬ (w.depth < (1 : I64)) := by
+      intro h; have := Int64.lt_iff_toInt_lt.mp h; omega
+    have hnot_gt32 : ¬ (w.depth > (32 : I64)) := by
+      intro h; have := Int64.lt_iff_toInt_lt.mp h
+      have h32 : (32 : I64).toInt = 32 := by decide
+      omega
+    have hgt32_f : decide (w.depth > (32 : I64)) = false := decide_eq_false hnot_gt32
     unfold w_field encodeFieldBytes
-    simp only [derefMut_some, result_bind_ok, hget]
-    by_cases hc : ((id - w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt) > (0 : I32) &&
-                   (id - w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt) <= (15 : I32)) = true
-    · have hshl : i32Shl (id - w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt) (4 : I32) =
-          Result.ok ((id - w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt) <<< (4 : I32)) := by
-        rw [i32Shl_ok (by decide) (by decide)]; rfl
+    simp only [derefMut_some, result_bind_ok, hnot_lt1, hgt32_f, Bool.false_eq_true, ↓reduceIte,
+      result_pure, hget]
+    let d64 : I64 := i32ToI64 id - i32ToI64 (w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt)
+    by_cases hc : (d64 > (0 : I64) && d64 <= (15 : I64)) = true
+    · have hshl : i64Shl d64 (4 : I64) = Result.ok (d64 <<< (4 : I64)) := by
+        rw [i64Shl_ok (by decide) (by decide)]; rfl
+      simp only [d64] at hc hshl
       simp only [hc, ↓reduceIte, hshl, result_bind_ok, w_byte, derefMut_some, hset, result_pure,
         array_push_eq_append_singleton]
       cases typ <;> rfl
-    · have hcf : ((id - w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt) > (0 : I32) &&
-                  (id - w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx_lt) <= (15 : I32)) = false :=
+    · have hcf : (d64 > (0 : I64) && d64 <= (15 : I64)) = false :=
         Bool.eq_false_iff.mpr hc
+      simp only [d64] at hcf
       simp only [hcf, Bool.false_eq_true, ↓reduceIte, w_byte, derefMut_some, result_bind_ok, result_pure]
       cases typ <;>
         (dsimp only
@@ -1344,7 +1352,7 @@ theorem w_binary_exact_and_reader_payload (w : CWriter) (hv : validWriter w)
   rw [hread]; rfl
 
 private theorem w_list_header_exact_no_size (w : CWriter) (hv : validWriter w)
-    (id : I32) (count : I64) (elem : CType) (fuel : Nat) (hfuel : 10 ≤ fuel) :
+    (id : I32) (count : I64) (hcount : 0 ≤ count.toInt) (elem : CType) (fuel : Nat) (hfuel : 10 ≤ fuel) :
     let idx := (w.depth - (1 : I64)).toInt.toNat
     ∃ hidx : idx < 32,
       w_list_header fuel (some w) id count elem =
@@ -1353,9 +1361,13 @@ private theorem w_list_header_exact_no_size (w : CWriter) (hv : validWriter w)
           last := w.last.set idx id hidx,
           depth := w.depth }) := by
   obtain ⟨hidx, hwf, _, _⟩ := w_field_compact_and_extended_exact w hv id CType.LIST fuel hfuel
+  have hnot_neg : ¬ (count < (0 : I64)) := by
+    intro h; have := Int64.lt_iff_toInt_lt.mp h
+    have h0 : (0 : I64).toInt = 0 := by decide
+    omega
   refine ⟨hidx, ?_⟩
   unfold w_list_header encodeListTailBytes
-  simp only [hwf, result_bind_ok]
+  simp only [hnot_neg, ↓reduceIte, hwf, result_bind_ok]
   by_cases hlt : count < (15 : I64)
   · have hshl : i64Shl count (4 : I64) = Result.ok (count <<< (4 : I64)) := by
       rw [i64Shl_ok (by decide) (by decide)]; rfl
@@ -1369,11 +1381,11 @@ private theorem w_list_header_exact_no_size (w : CWriter) (hv : validWriter w)
        simp only [result_bind_ok, array_push_eq_append_singleton, Array.append_assoc, ctypeCode]
        rfl)
 
-/-- Theorem 18: `w_list_header` exact semantics on all valid writers (both short `< 15` and
-    extended `≥ 15` branches), AND for `count ≥ 15`, reading the extended length varint with
+/-- Theorem 18: `w_list_header` exact semantics on all valid writers with `count ≥ 0` (both short `< 15`
+    and extended `≥ 15` branches), AND for `count ≥ 15`, reading the extended length varint with
     `Stage20ThriftCoreCaptured.read_varint` recovers `i64ToU64 count` verbatim! -/
 theorem w_list_header_exact (w : CWriter) (hv : validWriter w)
-    (id : I32) (count : I64) (elem : CType) (fuel : Nat) (hfuel : 11 ≤ fuel)
+    (id : I32) (count : I64) (hcount : 0 ≤ count.toInt) (elem : CType) (fuel : Nat) (hfuel : 11 ≤ fuel)
     (hwsize : (w.data.size : Int) + 32 ≤ i64MaxInt) :
     let idx := (w.depth - (1 : I64)).toInt.toNat
     ∃ hidx : idx < 32,
@@ -1392,7 +1404,7 @@ theorem w_list_header_exact (w : CWriter) (hv : validWriter w)
             { r0 with pos := Int64.ofInt ((w.data.size + hdr.size + 1 : Nat) : Int) }
           let res ← TinyQueryVerified.Stage20ThriftCoreCaptured.read_varint fuel (some r1)
           return res.1) = Result.ok (i64ToU64 count)) := by
-  obtain ⟨hidx, hwl⟩ := w_list_header_exact_no_size w hv id count elem fuel (by omega)
+  obtain ⟨hidx, hwl⟩ := w_list_header_exact_no_size w hv id count hcount elem fuel (by omega)
   let hdr := encodeFieldBytes (w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx) id CType.LIST
   have hhdr_sz : hdr.size ≤ 11 := encodeFieldBytes_size_le _ id CType.LIST
   have h0d : (0 : I64).toInt = 0 := by decide
@@ -1442,8 +1454,9 @@ theorem w_elem_begin_struct_begin_end_exact (w : CWriter)
           data := w.data ++ encodeFieldBytes (w.last[idx]'hidx) id CType.STRUCT,
           last := (w.last.set idx id hidx).set d (0 : I32) hd,
           depth := w.depth + (1 : I64) }) ∧
-      w_struct_end (some w) =
-        Result.ok (some { w with data := w.data.push (0 : U8), depth := w.depth - (1 : I64) }) ∧
+      (2 ≤ w.depth.toInt →
+        w_struct_end (some w) =
+          Result.ok (some { w with data := w.data.push (0 : U8), depth := w.depth - (1 : I64) })) ∧
       (do
         let w1 ← w_struct_begin fuel (some w) id
         w_struct_end w1) =
@@ -1453,21 +1466,38 @@ theorem w_elem_begin_struct_begin_end_exact (w : CWriter)
           depth := w.depth }) := by
   have hd : w.depth.toInt.toNat < 32 := by omega
   have h1i : (1 : I64).toInt = 1 := by decide
+  have h0i : (0 : I64).toInt = 0 := by decide
+  have h32i : (32 : I64).toInt = 32 := by decide
   have hsub : (w.depth - (1 : I64)).toInt = w.depth.toInt - 1 := by
     have h := i64_sub_toInt_of_range (a := w.depth) (b := (1 : I64)) (by rw [h1i]; omega) (by rw [h1i]; omega)
     rw [h, h1i]
+  have hadd : (w.depth + (1 : I64)).toInt = w.depth.toInt + 1 := by
+    have h := i64_add_toInt_of_range (a := w.depth) (b := (1 : I64)) (by rw [h1i]; omega) (by rw [h1i]; omega)
+    rw [h, h1i]
   have hidx : (w.depth - (1 : I64)).toInt.toNat < 32 := by omega
+  have hnot_lt0 : ¬ (w.depth < (0 : I64)) := by
+    intro h; have := Int64.lt_iff_toInt_lt.mp h; omega
+  have hnot_lt1 : ¬ (w.depth < (1 : I64)) := by
+    intro h; have := Int64.lt_iff_toInt_lt.mp h; omega
+  have hge32_f : decide (w.depth >= (32 : I64)) = false := by
+    apply decide_eq_false
+    intro h; have := Int64.le_iff_toInt_le.mp h; omega
   have helem : ∀ (u : CWriter), u.depth = w.depth →
       w_elem_begin (some u) =
         Result.ok (some { u with last := u.last.set w.depth.toInt.toNat (0 : I32) hd, depth := w.depth + (1 : I64) }) := by
     intro u hu
     unfold w_elem_begin
     have hset := fixedSetI64_eq (a := u.last) (idx := w.depth) (val := (0 : I32)) (by omega) hd
-    simp only [derefMut_some, result_bind_ok, hu, hset, result_pure]
-  have hend : ∀ (u : CWriter),
+    simp only [derefMut_some, result_bind_ok, hu, hnot_lt0, hge32_f, Bool.false_eq_true, ↓reduceIte,
+      hset, result_pure]
+  have hend : ∀ (u : CWriter), 2 ≤ u.depth.toInt →
       w_struct_end (some u) =
         Result.ok (some { u with data := u.data.push (0 : U8), depth := u.depth - (1 : I64) }) := by
-    intro u; rfl
+    intro u hu2
+    have hnot_le1 : ¬ (u.depth ≤ (1 : I64)) := by
+      intro h; have := Int64.le_iff_toInt_le.mp h; omega
+    unfold w_struct_end w_byte
+    simp only [derefMut_some, result_bind_ok, hnot_le1, ↓reduceIte, result_pure]
   obtain ⟨_, hwf, _, _⟩ := w_field_compact_and_extended_exact w ⟨h1, by omega⟩ id CType.STRUCT fuel hfuel
   have hsb : w_struct_begin fuel (some w) id =
       Result.ok (some {
@@ -1475,19 +1505,21 @@ theorem w_elem_begin_struct_begin_end_exact (w : CWriter)
         last := (w.last.set (w.depth - (1 : I64)).toInt.toNat id hidx).set w.depth.toInt.toNat (0 : I32) hd,
         depth := w.depth + (1 : I64) }) := by
     unfold w_struct_begin
-    simp only [hwf, result_bind_ok]
+    simp only [derefMut_some, result_bind_ok, hnot_lt1, hge32_f, Bool.false_eq_true, ↓reduceIte,
+      result_pure, hwf]
     rw [helem { data := w.data ++ encodeFieldBytes (w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx) id CType.STRUCT,
                 last := w.last.set (w.depth - (1 : I64)).toInt.toNat id hidx,
                 depth := w.depth } rfl]
     rfl
   have hcancel : (w.depth + (1 : I64)) - (1 : I64) = w.depth := by
     apply Int64.toInt_inj.mp
-    have hadd := i64_add_toInt_of_range (a := w.depth) (b := (1 : I64)) (by rw [h1i]; omega) (by rw [h1i]; omega)
     have hsub2 := i64_sub_toInt_of_range (a := w.depth + (1 : I64)) (b := (1 : I64))
       (by rw [hadd, h1i]; omega) (by rw [hadd, h1i]; omega)
     rw [hsub2, hadd, h1i]; omega
   refine ⟨hd, hidx, helem w rfl, hsb, hend w, ?_⟩
-  simp only [hsb, result_bind_ok, hend, hcancel]
+  simp only [hsb, result_bind_ok]
+  rw [hend _ (by show 2 ≤ (w.depth + (1 : I64)).toInt; rw [hadd]; omega)]
+  simp only [hcancel]
 
 /-- Theorem 20: Nested struct frame isolation — opening a child struct (`w_struct_begin`),
     writing an arbitrary inner `i32` field (`w_i32`), and closing (`w_struct_end`) restores
@@ -1541,7 +1573,12 @@ theorem w_nested_struct_isolation (w : CWriter)
   refine ⟨hidx, w', ?_, ?_, ?_, ?_⟩
   · simp only [hsb, result_bind_ok]
     change (do let w2 ← w_i32 fuel (some w1) innerId innerVal; w_struct_end w2) = Result.ok (some w')
-    rw [hwi]; rfl
+    rw [hwi]; simp only [result_bind_ok]
+    have hnot_le1 : ¬ (w1.depth ≤ (1 : I64)) := by
+      show ¬ ((w.depth + (1 : I64)) ≤ (1 : I64))
+      intro h; have := Int64.le_iff_toInt_le.mp h; omega
+    unfold w_struct_end w_byte
+    simp only [derefMut_some, result_bind_ok, hnot_le1, ↓reduceIte, result_pure, w', w2]
   · exact ⟨by show 1 ≤ ((w.depth + (1 : I64)) - (1 : I64)).toInt; rw [hcancel]; omega,
            by show ((w.depth + (1 : I64)) - (1 : I64)).toInt ≤ 32; rw [hcancel]; omega⟩
   · exact hcancel
@@ -1635,7 +1672,8 @@ theorem encode_dictionary_header_exact (values page_len uncompressed_len : I64)
   rw [hstep3]; simp only [result_bind_ok, derefMut_some]
   rw [hsb]; simp only [result_bind_ok, derefMut_some]
   rw [hstep5]; simp only [result_bind_ok, derefMut_some]
-  rw [hstep6]; simp only [result_bind_ok, derefMut_some, w_struct_end, w_byte, result_pure]
+  rw [hstep6]; simp only [result_bind_ok, derefMut_some, w_struct_end, w_byte,
+    show ¬ ((1 : I64) + (1 : I64) ≤ (1 : I64)) by decide, ↓reduceIte, result_pure]
   have hfinal_eq :
       ((((d4 ++ #[0x15] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (i64ToI32 values))) ++
           #[0x15] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (0 : I32)))).push (0 : U8)).push (0 : U8))) =
@@ -1720,7 +1758,8 @@ theorem encode_page_header_exact (rows page_len uncompressed_len encoding : I64)
   rw [hstep5]; simp only [result_bind_ok, derefMut_some]
   rw [hstep6]; simp only [result_bind_ok, derefMut_some]
   rw [hstep7]; simp only [result_bind_ok, derefMut_some]
-  rw [hstep8]; simp only [result_bind_ok, derefMut_some, w_struct_end, w_byte, result_pure]
+  rw [hstep8]; simp only [result_bind_ok, derefMut_some, w_struct_end, w_byte,
+    show ¬ ((1 : I64) + (1 : I64) ≤ (1 : I64)) by decide, ↓reduceIte, result_pure]
   have hfinal_eq :
       ((((d4 ++ #[0x15] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (i64ToI32 rows))) ++
           #[0x15] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (i64ToI32 encoding))) ++
@@ -2018,161 +2057,228 @@ theorem snappy_encode_exact_and_varint_header_roundtrip (data : OdinSlice U8) (f
   rw [hread]; rfl
 
 -- =========================================================================
--- Group F: Real Bugs Proved in Unmodified `writer.odin`
+-- Group F: Machine-Checked Fix-Correctness Proofs for Patched `writer.odin`
 -- =========================================================================
 
-/-- Theorem 24 (REAL BUG #1 in `writer.odin:65` — `w_list_header` negative `count` corruption):
-    `w_list_header` checks `if count < 15` without rejecting `count < 0`.
-    - For EVERY `count < 0`, it silently enters the 1-byte compact branch without any error or
-      extended varint.
-    - For `count = -1`: emits `0xf0 | elem` (`size = 15`, the Thrift extended-varint sentinel!)
-      with NO following varint, desynchronizing the Thrift stream so the reader parses subsequent
-      bytes as a list length!
-    - For `count = -2`: emits `0xe0 | elem` (silently masquerading as a 14-element list!).
-    - For `count = -16`: emits `0x00 | elem` (silently masquerading as a 0-element list!). -/
-theorem bug_w_list_header_negative_count_corruption (elem : CType) (fuel : Nat) (hfuel : 10 ≤ fuel) :
-    (∀ w : CWriter, validWriter w → ∀ id : I32, ∀ count : I64, count.toInt < 0 →
-      ∃ hidx : (w.depth - (1 : I64)).toInt.toNat < 32,
-      ∃ w' : CWriter,
-        w_list_header fuel (some w) id count elem = Result.ok (some w') ∧
-        w'.data.size =
-          w.data.size + (encodeFieldBytes (w.last[(w.depth - (1 : I64)).toInt.toNat]'hidx) id CType.LIST).size + 1) ∧
+/-- Theorem 24 (FIX #1 in `writer.odin` — `w_list_header` rejects negative `count` as a clean no-op):
+    For ALL writers `w` (even invalid depth or `none`), ALL `id`, ALL `elem`, and EVERY `count < 0`,
+    `w_list_header` returns `Result.ok w` unchanged — emitting zero bytes and zero `0xf0` sentinel
+    corruption (`-1`, `-2`, `-16` all leave `cwriter()` empty). -/
+theorem fix_w_list_header_negative_count_noop (elem : CType) (fuel : Nat) :
+    (∀ (w : Option CWriter) (id : I32) (count : I64), count.toInt < 0 →
+      w_list_header fuel w id count elem = Result.ok w) ∧
     (do let w0 ← cwriter; let w1 ← w_list_header fuel (some w0) 1 (-1 : I64) elem; return (← derefMut w1).data) =
-      Result.ok #[0x19, (0xf0 : U8) ||| ctypeCode elem] ∧
+      Result.ok #[] ∧
     (do let w0 ← cwriter; let w1 ← w_list_header fuel (some w0) 1 (-2 : I64) elem; return (← derefMut w1).data) =
-      Result.ok #[0x19, (0xe0 : U8) ||| ctypeCode elem] ∧
+      Result.ok #[] ∧
     (do let w0 ← cwriter; let w1 ← w_list_header fuel (some w0) 1 (-16 : I64) elem; return (← derefMut w1).data) =
-      Result.ok #[0x19, ctypeCode elem] := by
-  have hv0 : validWriter { depth := (1 : I64) } := validWriter_depth1 _ _
-  have h19 : encodeFieldBytes (0 : I32) (1 : I32) CType.LIST = #[0x19] := by decide
-  have h0idx : ((1 : I64) - (1 : I64)).toInt.toNat = 0 := by decide
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro w hv id count hneg
-    obtain ⟨hidx, hwl⟩ := w_list_header_exact_no_size w hv id count elem fuel hfuel
-    have hlt15 : count < (15 : I64) := Int64.lt_iff_toInt_lt.mpr (by rw [show (15 : I64).toInt = 15 by decide]; omega)
-    have htail_sz : (encodeListTailBytes count elem).size = 1 := by
-      unfold encodeListTailBytes; simp [hlt15]
-    refine ⟨hidx, _, hwl, ?_⟩
-    simp only [Array.size_append, htail_sz]
-  · obtain ⟨hidx, hwl⟩ := w_list_header_exact_no_size { depth := (1 : I64) } hv0 1 (-1 : I64) elem fuel hfuel
-    simp only [h0idx, Vector.getElem_replicate, h19] at hwl
-    unfold cwriter
-    simp only [result_pure, result_bind_ok, hwl, derefMut_some, Array.empty_append]
-    unfold encodeListTailBytes
-    have hlt : (-1 : I64) < (15 : I64) := by decide
-    have hsh : i64ToU8 ((-1 : I64) <<< (4 : I64)) = (0xf0 : U8) := by decide
-    simp only [hlt, ↓reduceIte, hsh]
-    rfl
-  · obtain ⟨hidx, hwl⟩ := w_list_header_exact_no_size { depth := (1 : I64) } hv0 1 (-2 : I64) elem fuel hfuel
-    simp only [h0idx, Vector.getElem_replicate, h19] at hwl
-    unfold cwriter
-    simp only [result_pure, result_bind_ok, hwl, derefMut_some, Array.empty_append]
-    unfold encodeListTailBytes
-    have hlt : (-2 : I64) < (15 : I64) := by decide
-    have hsh : i64ToU8 ((-2 : I64) <<< (4 : I64)) = (0xe0 : U8) := by decide
-    simp only [hlt, ↓reduceIte, hsh]
-    rfl
-  · obtain ⟨hidx, hwl⟩ := w_list_header_exact_no_size { depth := (1 : I64) } hv0 1 (-16 : I64) elem fuel hfuel
-    simp only [h0idx, Vector.getElem_replicate, h19] at hwl
-    unfold cwriter
-    simp only [result_pure, result_bind_ok, hwl, derefMut_some, Array.empty_append]
-    unfold encodeListTailBytes
-    have hlt : (-16 : I64) < (15 : I64) := by decide
-    have hsh : i64ToU8 ((-16 : I64) <<< (4 : I64)) = (0x00 : U8) := by decide
-    simp only [hlt, ↓reduceIte, hsh, UInt8.zero_or]
-    rfl
+      Result.ok #[] := by
+  have hnoop : ∀ (w : Option CWriter) (id : I32) (count : I64), count.toInt < 0 →
+      w_list_header fuel w id count elem = Result.ok w := by
+    intro w id count hneg
+    have hlt0 : count < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by rw [show (0 : I64).toInt = 0 by decide]; omega)
+    unfold w_list_header
+    simp only [hlt0, ↓reduceIte, result_pure]
+  refine ⟨hnoop, ?_, ?_, ?_⟩
+  · unfold cwriter; simp only [result_pure, result_bind_ok, hnoop _ _ (-1 : I64) (by decide), derefMut_some]
+  · unfold cwriter; simp only [result_pure, result_bind_ok, hnoop _ _ (-2 : I64) (by decide), derefMut_some]
+  · unfold cwriter; simp only [result_pure, result_bind_ok, hnoop _ _ (-16 : I64) (by decide), derefMut_some]
 
-/-- Theorem 25 (REAL BUGS #2 & #3 in `writer.odin:42-51` — `w_field` `i32` delta wraparound,
-    STOP-byte collision on `id = 0, typ = .STOP`, and `CWriter.last: [32]i32` vs `CReader.last: [32]i16`
-    desynchronization on `id > 32767`):
-    1. When `last[0] = 2147483647` (`i32Max`) and `id = -2147483648` (`i32Min`), 32-bit wrapping
-       subtraction computes `delta = id - last = +1`, taking the compact branch and emitting a
-       single byte `0x15` (`delta = +1`) instead of extended form + zigzag(`-2147483648`)!
-    2. `w_field(0, .STOP)` emits `#[0x00, 0x00]` whose leading `0x00` byte is the Thrift struct
-       STOP terminator, prematurely aborting struct parsing in `thrift.odin:field_begin`.
-    3. Writing `id = 40000` then `id = 40001` emits extended `40000` followed by compact `delta = +1`
-       (`0x15`) because `CWriter.last` is `[32]i32`, whereas `thrift.odin:CReader.last` stores
-       `i16(40000) = -25536`, causing the reader to decode field `40001` as `-25535`! -/
-theorem bug_w_field_i32_delta_overflow_and_i16_reader_mismatch (fuel : Nat) (hfuel : 10 ≤ fuel) :
-    let wMax : CWriter := { last := (Vector.replicate 32 (0 : I32)).set 0 (2147483647 : I32) (by decide), depth := (1 : I64) }
-    (do let w1 ← w_field fuel (some wMax) (-2147483648 : I32) CType.I32; return (← derefMut w1).data) =
-      Result.ok #[0x15] ∧
-    (do let w0 ← cwriter; let w1 ← w_field fuel (some w0) (0 : I32) CType.STOP; return (← derefMut w1).data) =
-      Result.ok #[0x00, 0x00] ∧
-    (do
-      let w0 ← cwriter
-      let w1 ← w_field fuel (some w0) (40000 : I32) CType.I32
-      let w2 ← w_field fuel w1 (40001 : I32) CType.I32
-      return (← derefMut w2).data) =
-      Result.ok #[0x05, 0x80, 0xf1, 0x04, 0x15] ∧
-    ((Int16.ofInt ((40000 : I32).toInt)).toInt + 1 = -25535) := by
-  have h0idx : ((1 : I64) - (1 : I64)).toInt.toNat = 0 := by decide
-  refine ⟨?_, ?_, ?_, by decide⟩
+/-- Theorem 25 (FIX #2 in `writer.odin` — `w_field` non-wrapping `i64` delta):
+    1. Universally, `w_field` takes the 1-byte compact branch iff the exact mathematical difference
+       `1 ≤ id.toInt - prevId.toInt ≤ 15` (zero 32-bit wraparound!).
+    2. For `last[0] = 2147483647` (`i32Max`) and `id = -2147483648` (`i32Min`), `w_field` now
+       emits the exact 6-byte extended encoding `#[0x05] ++ encodeVarintSpec(zigzag(-2147483648))`
+       (NOT the bogus 1-byte `0x15`), AND `Stage20ThriftCoreCaptured.read_i32` recovers
+       `-2147483648` verbatim! -/
+theorem fix_w_field_i64_delta_no_wraparound (fuel : Nat) (hfuel : 11 ≤ fuel) :
+    (∀ prevId id : I32,
+      ((i32ToI64 id - i32ToI64 prevId) > (0 : I64) && (i32ToI64 id - i32ToI64 prevId) <= (15 : I64)) = true ↔
+      (1 ≤ id.toInt - prevId.toInt ∧ id.toInt - prevId.toInt ≤ 15)) ∧
+    (let wMax : CWriter := { last := (Vector.replicate 32 (0 : I32)).set 0 (2147483647 : I32) (by decide), depth := (1 : I64) }
+     (do let w1 ← w_field fuel (some wMax) (-2147483648 : I32) CType.I32; return (← derefMut w1).data) =
+       Result.ok (#[0x05] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32)))) ∧
+     (do
+       let w1 ← w_field fuel (some wMax) (-2147483648 : I32) CType.I32
+       let w1' ← derefMut w1
+       let r0 ← TinyQueryVerified.Stage20ThriftCoreCaptured.creader w1'.data
+       let r1 : TinyQueryVerified.Stage20ThriftCoreCaptured.CReader := { r0 with pos := (1 : I64) }
+       let res ← TinyQueryVerified.Stage20ThriftCoreCaptured.read_i32 fuel (some r1)
+       return res.1) = Result.ok (-2147483648 : I32)) := by
+  have hiff : ∀ prevId id : I32,
+      ((i32ToI64 id - i32ToI64 prevId) > (0 : I64) && (i32ToI64 id - i32ToI64 prevId) <= (15 : I64)) = true ↔
+      (1 ≤ id.toInt - prevId.toInt ∧ id.toInt - prevId.toInt ≤ 15) := by
+    intro prevId id
+    have hlo1 := Int32.le_toInt id; have hhi1 := Int32.toInt_lt id
+    have hlo2 := Int32.le_toInt prevId; have hhi2 := Int32.toInt_lt prevId
+    have hi1 : (i32ToI64 id).toInt = id.toInt := Int32.toInt_toInt64 id
+    have hi2 : (i32ToI64 prevId).toInt = prevId.toInt := Int32.toInt_toInt64 prevId
+    have hsub : (i32ToI64 id - i32ToI64 prevId).toInt = id.toInt - prevId.toInt := by
+      have h := i64_sub_toInt_of_range (a := i32ToI64 id) (b := i32ToI64 prevId)
+        (by rw [hi1, hi2]; omega) (by rw [hi1, hi2]; omega)
+      rw [h, hi1, hi2]
+    have h0i : (0 : I64).toInt = 0 := by decide
+    have h15i : (15 : I64).toInt = 15 := by decide
+    simp only [Bool.and_eq_true, decide_eq_true_eq, gt_iff_lt, Int64.lt_iff_toInt_lt,
+      Int64.le_iff_toInt_le, hsub, h0i, h15i]
+    omega
+  refine ⟨hiff, ?_, ?_⟩
   · let wMax : CWriter := { last := (Vector.replicate 32 (0 : I32)).set 0 (2147483647 : I32) (by decide), depth := (1 : I64) }
-    obtain ⟨hidx, hwf, _, _⟩ := w_field_compact_and_extended_exact wMax (validWriter_depth1 _ _) (-2147483648 : I32) CType.I32 fuel hfuel
-    simp only [wMax, h0idx, Vector.getElem_set_self,
-      show encodeFieldBytes (2147483647 : I32) (-2147483648 : I32) CType.I32 = #[0x15] by decide] at hwf
+    have h0idx : ((1 : I64) - (1 : I64)).toInt.toNat = 0 := by decide
+    obtain ⟨_, hwf, _, _⟩ := w_field_compact_and_extended_exact wMax (validWriter_depth1 _ _) (-2147483648 : I32) CType.I32 fuel (by omega)
+    have henc : encodeFieldBytes (2147483647 : I32) (-2147483648 : I32) CType.I32 =
+        #[0x05] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32))) := by
+      unfold encodeFieldBytes
+      have hnot : ¬ ((i32ToI64 (-2147483648 : I32) - i32ToI64 (2147483647 : I32)) > (0 : I64) &&
+                     (i32ToI64 (-2147483648 : I32) - i32ToI64 (2147483647 : I32)) <= (15 : I64)) = true := by decide
+      simp [hnot, ctypeCode]
+    simp only [wMax, h0idx, Vector.getElem_set_self, henc] at hwf
     simp only [hwf, result_bind_ok, derefMut_some, result_pure, Array.empty_append]
-  · obtain ⟨hidx, hwf, _, _⟩ := w_field_compact_and_extended_exact { depth := (1 : I64) } (validWriter_depth1 _ _) (0 : I32) CType.STOP fuel hfuel
-    simp only [h0idx, Vector.getElem_replicate,
-      show encodeFieldBytes (0 : I32) (0 : I32) CType.STOP = #[0x00, 0x00] by decide] at hwf
-    unfold cwriter
-    simp only [result_pure, result_bind_ok, hwf, derefMut_some, Array.empty_append]
-  · obtain ⟨_, hwf1, _, _⟩ := w_field_compact_and_extended_exact { depth := (1 : I64) } (validWriter_depth1 _ _) (40000 : I32) CType.I32 fuel hfuel
-    simp only [h0idx, Vector.getElem_replicate,
-      show encodeFieldBytes (0 : I32) (40000 : I32) CType.I32 = #[0x05, 0x80, 0xf1, 0x04] by decide] at hwf1
-    obtain ⟨_, hwf2, _, _⟩ := w_field_compact_and_extended_exact
-      { data := #[] ++ #[0x05, 0x80, 0xf1, 0x04],
-        last := (Vector.replicate 32 (0 : I32)).set 0 (40000 : I32) (by decide),
-        depth := (1 : I64) } (validWriter_depth1 _ _) (40001 : I32) CType.I32 fuel hfuel
-    simp only [h0idx, Vector.getElem_set_self,
-      show encodeFieldBytes (40000 : I32) (40001 : I32) CType.I32 = #[0x15] by decide] at hwf2
-    unfold cwriter
-    simp only [result_pure, result_bind_ok, hwf1, hwf2, derefMut_some]
-    rfl
+  · let wMax : CWriter := { last := (Vector.replicate 32 (0 : I32)).set 0 (2147483647 : I32) (by decide), depth := (1 : I64) }
+    have h0idx : ((1 : I64) - (1 : I64)).toInt.toNat = 0 := by decide
+    obtain ⟨_, hwf, _, _⟩ := w_field_compact_and_extended_exact wMax (validWriter_depth1 _ _) (-2147483648 : I32) CType.I32 fuel (by omega)
+    have henc : encodeFieldBytes (2147483647 : I32) (-2147483648 : I32) CType.I32 =
+        #[0x05] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32))) := by
+      unfold encodeFieldBytes
+      have hnot : ¬ ((i32ToI64 (-2147483648 : I32) - i32ToI64 (2147483647 : I32)) > (0 : I64) &&
+                     (i32ToI64 (-2147483648 : I32) - i32ToI64 (2147483647 : I32)) <= (15 : I64)) = true := by decide
+      simp [hnot, ctypeCode]
+    simp only [wMax, h0idx, Vector.getElem_set_self, henc] at hwf
+    simp only [hwf, result_bind_ok, derefMut_some, Array.empty_append]
+    unfold TinyQueryVerified.Stage20ThriftCoreCaptured.creader
+    simp only [result_pure, result_bind_ok]
+    let r1 : TinyQueryVerified.Stage20ThriftCoreCaptured.CReader := {
+      data := #[0x05] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32))),
+      pos := (1 : I64) }
+    have h0d : (0 : I64).toInt = 0 := by decide
+    have h1d : (1 : I64).toInt = 1 := by decide
+    have hi32eq : i32ToI64 (-2147483648 : I32) = Int64.ofInt ((-2147483648 : I32).toInt) := by decide
+    have hread := TinyQueryVerified.Stage20ThriftCoreProof.read_i32_exact_and_roundtrip.1
+      (-2147483648 : I32) #[0x05] #[] r1 fuel hfuel
+      (by show #[0x05] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32))) = _
+          rw [hi32eq, encodeVarintSpec_eq_stage20, zigzagEncodeSpec_eq_stage20, Array.append_empty])
+      (by show ((#[0x05] ++ encodeVarintSpec (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32)))).size : Int) ≤ i64MaxInt
+          have hb := (encodeVarintSpec_size_bounds (zigzagEncodeSpec (i32ToI64 (-2147483648 : I32)))).2
+          simp only [Array.size_append]; unfold i64MaxInt; simp; omega)
+      (by show (1 : I64).toInt = _; rw [h1d]; rfl)
+      (by show 0 ≤ (0 : I64).toInt; rw [h0d]; omega)
+      (by show (0 : I64).toInt ≤ 32; rw [h0d]; omega) rfl
+    change (do let res ← TinyQueryVerified.Stage20ThriftCoreCaptured.read_i32 fuel (some r1); return res.1) = _
+    rw [hread]; rfl
 
-/-- Theorem 26 (REAL BUGS #4 & #5 in `writer.odin:43,69,71,110,268` — missing `depth` bounds
-    checks causing OOB panics/UB AND silent `i64 -> i32` truncation in page/dictionary headers):
-    1. Depth overflow UB: `w_elem_begin` at `depth = 32` traps with `"fixed array index out of bounds (i64)"`.
-    2. Depth underflow UB: calling `w_struct_end` once on fresh `cwriter()` silently drops `depth`
-       to `0`, and the very next `w_field` traps with `"fixed array index negative"` (`last[-1]`);
-       calling `w_struct_end` twice drops `depth` to `-1` so `w_elem_begin` also traps with
-       `"fixed array index negative"`!
-    3. Silent `i64 -> i32` page-header truncation: `rows = 2^32` (`4294967296`) produces the
-       IDENTICAL header bytes as `rows = 0`, and `uncompressed_len = 2^31` (`2147483648`)
-       silently produces the IDENTICAL header bytes as negative `-2147483648`! -/
-theorem bug_depth_bounds_and_header_truncation_ub (fuel : Nat) (hfuel : 10 ≤ fuel) :
-    w_elem_begin (some { depth := (32 : I64) }) = Result.ub "fixed array index out of bounds (i64)" ∧
-    (do let w0 ← cwriter; let w1 ← w_struct_end (some w0); w_field fuel w1 1 CType.I32) =
-      Result.ub "fixed array index negative" ∧
-    (do let w0 ← cwriter; let w1 ← w_struct_end (some w0); let w2 ← w_struct_end w1; w_elem_begin w2) =
-      Result.ub "fixed array index negative" ∧
-    (∀ page_len uncompressed_len encoding : I64,
-      encode_page_header fuel (4294967296 : I64) page_len uncompressed_len encoding =
-      encode_page_header fuel (0 : I64) page_len uncompressed_len encoding) ∧
-    (∀ values page_len : I64,
-      encode_dictionary_header fuel values page_len (2147483648 : I64) =
-      encode_dictionary_header fuel values page_len (-2147483648 : I64)) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · unfold w_elem_begin fixedSetI64
-    simp only [derefMut_some, result_bind_ok,
-      show ¬ ((32 : I64).toInt < 0) by decide,
-      show ¬ ((32 : I64).toInt.toNat < 32) by decide, ↓reduceIte, ↓reduceDIte, result_bind_ub]
-  · unfold cwriter w_struct_end w_byte w_field fixedGetI64
-    simp only [result_pure, result_bind_ok, derefMut_some,
-      show (((1 : I64) - (1 : I64)) - (1 : I64)).toInt < 0 by decide, ↓reduceIte, result_bind_ub]
-  · unfold cwriter w_struct_end w_byte w_elem_begin fixedSetI64
-    simp only [result_pure, result_bind_ok, derefMut_some,
-      show (((1 : I64) - (1 : I64)) - (1 : I64)).toInt < 0 by decide, ↓reduceIte, result_bind_ub]
-  · intro page_len uncompressed_len encoding
-    rw [encode_page_header_exact _ _ _ _ fuel hfuel, encode_page_header_exact _ _ _ _ fuel hfuel]
-    have htr : i64ToI32 (4294967296 : I64) = i64ToI32 (0 : I64) := by decide
-    unfold encodePageHeaderSpec
-    rw [htr]
-  · intro values page_len
-    rw [encode_dictionary_header_exact _ _ _ fuel hfuel, encode_dictionary_header_exact _ _ _ fuel hfuel]
-    have htr : i64ToI32 (2147483648 : I64) = i64ToI32 (-2147483648 : I64) := by decide
-    unfold encodeDictHeaderSpec
-    rw [htr]
+/-- Theorem 26 (FIX #3 in `writer.odin` — universal depth-bounds UB elimination & `validWriter` preservation):
+    1. Out-of-range depths in `w_field`, `w_elem_begin`, `w_struct_begin`, and `w_struct_end` are
+       universally safe no-ops (`Result.ok (some w)`) with ZERO fixed-array OOB/underflow UB.
+    2. All four procedures unconditionally preserve `validWriter` (`1 ≤ depth ≤ 32`).
+    3. Previously-panicking sequences (`depth = 32` overflow, repeated `w_struct_end` on fresh `cwriter()`)
+       all succeed cleanly without UB. -/
+theorem fix_depth_bounds_no_ub_and_invariant (fuel : Nat) (hfuel : 10 ≤ fuel) :
+    (∀ (w : CWriter) (id : I32) (typ : CType), ¬ validWriter w →
+      w_field fuel (some w) id typ = Result.ok (some w)) ∧
+    (∀ (w : CWriter), (w.depth.toInt < 0 ∨ w.depth.toInt ≥ 32) →
+      w_elem_begin (some w) = Result.ok (some w)) ∧
+    (∀ (w : CWriter) (id : I32), (w.depth.toInt < 1 ∨ w.depth.toInt ≥ 32) →
+      w_struct_begin fuel (some w) id = Result.ok (some w)) ∧
+    (∀ (w : CWriter), w.depth.toInt ≤ 1 →
+      w_struct_end (some w) = Result.ok (some w)) ∧
+    (∀ (w : CWriter), validWriter w →
+      (∃ w1, w_elem_begin (some w) = Result.ok (some w1) ∧ validWriter w1) ∧
+      (∀ id, ∃ w2, w_struct_begin fuel (some w) id = Result.ok (some w2) ∧ validWriter w2) ∧
+      (∃ w3, w_struct_end (some w) = Result.ok (some w3) ∧ validWriter w3)) ∧
+    w_elem_begin (some { depth := (32 : I64) }) = Result.ok (some { depth := (32 : I64) }) ∧
+    w_struct_begin fuel (some { depth := (32 : I64) }) 1 = Result.ok (some { depth := (32 : I64) }) ∧
+    (do let w0 ← cwriter; let w1 ← w_struct_end (some w0); let w2 ← w_field fuel w1 1 CType.I32; return (← derefMut w2).data) =
+      Result.ok #[0x15] ∧
+    (do let w0 ← cwriter; let w1 ← w_struct_end (some w0); let w2 ← w_struct_end w1; let w3 ← w_elem_begin w2; return (← derefMut w3).depth) =
+      Result.ok (2 : I64) := by
+  have h0i : (0 : I64).toInt = 0 := by decide
+  have h1i : (1 : I64).toInt = 1 := by decide
+  have h32i : (32 : I64).toInt = 32 := by decide
+  have hwf_noop : ∀ (w : CWriter) (id : I32) (typ : CType), ¬ validWriter w →
+      w_field fuel (some w) id typ = Result.ok (some w) := by
+    intro w id typ hnv
+    unfold validWriter at hnv
+    unfold w_field
+    by_cases hlt : w.depth.toInt < 1
+    · have h1 : w.depth < (1 : I64) := Int64.lt_iff_toInt_lt.mpr (by omega)
+      simp only [derefMut_some, result_bind_ok, h1, ↓reduceIte, result_pure]
+    · have hnotlt : ¬ (w.depth < (1 : I64)) := fun h => hlt (by have := Int64.lt_iff_toInt_lt.mp h; omega)
+      have hgt : decide (w.depth > (32 : I64)) = true :=
+        decide_eq_true (Int64.lt_iff_toInt_lt.mpr (by omega))
+      simp only [derefMut_some, result_bind_ok, hnotlt, hgt, ↓reduceIte, result_pure]
+  have heb_noop : ∀ (w : CWriter), (w.depth.toInt < 0 ∨ w.depth.toInt ≥ 32) →
+      w_elem_begin (some w) = Result.ok (some w) := by
+    intro w hbad
+    unfold w_elem_begin
+    by_cases hlt : w.depth.toInt < 0
+    · have h1 : w.depth < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by omega)
+      simp only [derefMut_some, result_bind_ok, h1, ↓reduceIte, result_pure]
+    · have hnotlt : ¬ (w.depth < (0 : I64)) := fun h => hlt (by have := Int64.lt_iff_toInt_lt.mp h; omega)
+      have hge : decide (w.depth >= (32 : I64)) = true :=
+        decide_eq_true (Int64.le_iff_toInt_le.mpr (by omega))
+      simp only [derefMut_some, result_bind_ok, hnotlt, hge, ↓reduceIte, result_pure]
+  have hsb_noop : ∀ (w : CWriter) (id : I32), (w.depth.toInt < 1 ∨ w.depth.toInt ≥ 32) →
+      w_struct_begin fuel (some w) id = Result.ok (some w) := by
+    intro w id hbad
+    unfold w_struct_begin
+    by_cases hlt : w.depth.toInt < 1
+    · have h1 : w.depth < (1 : I64) := Int64.lt_iff_toInt_lt.mpr (by omega)
+      simp only [derefMut_some, result_bind_ok, h1, ↓reduceIte, result_pure]
+    · have hnotlt : ¬ (w.depth < (1 : I64)) := fun h => hlt (by have := Int64.lt_iff_toInt_lt.mp h; omega)
+      have hge : decide (w.depth >= (32 : I64)) = true :=
+        decide_eq_true (Int64.le_iff_toInt_le.mpr (by omega))
+      simp only [derefMut_some, result_bind_ok, hnotlt, hge, ↓reduceIte, result_pure]
+  have hse_noop : ∀ (w : CWriter), w.depth.toInt ≤ 1 →
+      w_struct_end (some w) = Result.ok (some w) := by
+    intro w hle
+    have hle1 : w.depth ≤ (1 : I64) := Int64.le_iff_toInt_le.mpr (by omega)
+    unfold w_struct_end
+    simp only [derefMut_some, result_bind_ok, hle1, ↓reduceIte, result_pure]
+  refine ⟨hwf_noop, heb_noop, hsb_noop, hse_noop, ?_, ?_, ?_, ?_, ?_⟩
+  · intro w ⟨h1, h32⟩
+    refine ⟨?_, ?_, ?_⟩
+    · by_cases h31 : w.depth.toInt ≤ 31
+      · obtain ⟨hd, _, he, _, _, _⟩ := w_elem_begin_struct_begin_end_exact w h1 h31 0 fuel hfuel
+        have hadd := i64_add_toInt_of_range (a := w.depth) (b := (1 : I64)) (by omega) (by omega)
+        exact ⟨_, he, ⟨by show 1 ≤ (w.depth + (1 : I64)).toInt; rw [hadd]; omega,
+                       by show (w.depth + (1 : I64)).toInt ≤ 32; rw [hadd]; omega⟩⟩
+      · exact ⟨w, heb_noop w (Or.inr (by omega)), ⟨h1, h32⟩⟩
+    · intro id
+      by_cases h31 : w.depth.toInt ≤ 31
+      · obtain ⟨hd, _, _, hs, _, _⟩ := w_elem_begin_struct_begin_end_exact w h1 h31 id fuel hfuel
+        have hadd := i64_add_toInt_of_range (a := w.depth) (b := (1 : I64)) (by omega) (by omega)
+        exact ⟨_, hs, ⟨by show 1 ≤ (w.depth + (1 : I64)).toInt; rw [hadd]; omega,
+                       by show (w.depth + (1 : I64)).toInt ≤ 32; rw [hadd]; omega⟩⟩
+      · exact ⟨w, hsb_noop w id (Or.inr (by omega)), ⟨h1, h32⟩⟩
+    · by_cases h2 : 2 ≤ w.depth.toInt
+      · have hnot_le1 : ¬ (w.depth ≤ (1 : I64)) := fun h => by have := Int64.le_iff_toInt_le.mp h; omega
+        have hsub := i64_sub_toInt_of_range (a := w.depth) (b := (1 : I64)) (by omega) (by omega)
+        refine ⟨{ w with data := w.data.push (0 : U8), depth := w.depth - (1 : I64) }, ?_,
+          ⟨by show 1 ≤ (w.depth - (1 : I64)).toInt; rw [hsub]; omega,
+           by show (w.depth - (1 : I64)).toInt ≤ 32; rw [hsub]; omega⟩⟩
+        unfold w_struct_end w_byte
+        simp only [derefMut_some, result_bind_ok, hnot_le1, ↓reduceIte, result_pure]
+      · exact ⟨w, hse_noop w (by omega), ⟨h1, h32⟩⟩
+  · exact heb_noop { depth := (32 : I64) } (Or.inr (by show (32 : I64).toInt ≥ 32; omega))
+  · exact hsb_noop { depth := (32 : I64) } 1 (Or.inr (by show (32 : I64).toInt ≥ 32; omega))
+  · unfold cwriter
+    simp only [result_pure, result_bind_ok]
+    rw [hse_noop { depth := (1 : I64) } (by show (1 : I64).toInt ≤ 1; omega)]
+    simp only [result_bind_ok]
+    obtain ⟨_, hwf, _, _⟩ := w_field_compact_and_extended_exact { depth := (1 : I64) } (validWriter_depth1 _ _) 1 CType.I32 fuel hfuel
+    have h0idx : ((1 : I64) - (1 : I64)).toInt.toNat = 0 := by decide
+    have hf01 : encodeFieldBytes (0 : I32) (1 : I32) CType.I32 = #[0x15] := by decide
+    simp only [h0idx, Vector.getElem_replicate, hf01] at hwf
+    simp only [hwf, result_bind_ok, derefMut_some, Array.empty_append]
+  · unfold cwriter
+    simp only [result_pure, result_bind_ok]
+    rw [hse_noop { depth := (1 : I64) } (by show (1 : I64).toInt ≤ 1; omega)]
+    simp only [result_bind_ok]
+    rw [hse_noop { depth := (1 : I64) } (by show (1 : I64).toInt ≤ 1; omega)]
+    simp only [result_bind_ok]
+    obtain ⟨_, _, he, _, _, _⟩ := w_elem_begin_struct_begin_end_exact { depth := (1 : I64) }
+      (by show 1 ≤ (1 : I64).toInt; decide) (by show (1 : I64).toInt ≤ 31; decide) 0 fuel hfuel
+    simp only [he, result_bind_ok, derefMut_some]
+    decide
 
 end TinyQueryVerified.Stage25ParquetWriterProof
