@@ -1197,14 +1197,12 @@ private theorem findUniqueBareAux_bounds (names : OdinSlice OdinString) (bare : 
 
 private theorem allDigits_loop_exact (name : OdinString) (hname : (name.size : Int) ≤ i64MaxInt) :
     ∀ rem (i : Nat), i + rem = name.size →
-      @rangeLoopNat OdinBool I64 (i : Int) rem true
-        (fun (idx : I64) (__bst : OdinBool) => do
-          let mut all_digits : OdinBool := __bst
+      @rangeLoopNat Unit I64 (i : Int) rem ()
+        (fun (idx : I64) (__bst : Unit) => do
           if (← (if ((← sliceGet name idx) < (48 : U8)) then pure true else (do pure (((← sliceGet name idx) > (57 : U8)))))) then do
-            all_digits := false
-            return LoopStep.brk all_digits
-          return LoopStep.cont all_digits) =
-      .ok (.done (isAllAsciiDigitsAux name i rem)) := by
+            return LoopStep.ret (-1 : I64)
+          return LoopStep.cont ()) =
+      .ok (if isAllAsciiDigitsAux name i rem then .done () else .ret (-1 : I64)) := by
   intro rem
   induction rem with
   | zero =>
@@ -1219,11 +1217,11 @@ private theorem allDigits_loop_exact (name : OdinString) (hname : (name.size : I
     rw [hget]
     dsimp only [Bind.bind, pure]
     by_cases hlo : name[i]'hlt < (48 : U8)
-    · simp only [hlo, ↓reduceIte, decide_true, Bool.true_or]
+    · simp [hlo, decide_true]
     · simp only [hlo, ↓reduceIte, decide_false, Bool.false_or]
       by_cases hhi : name[i]'hlt > (57 : U8)
-      · simp only [hhi, ↓reduceIte, decide_true]
-      · simp only [hhi, decide_false]
+      · simp [hhi, decide_true]
+      · simp only [hhi, decide_false, ↓reduceIte]
         have hinc : (i : Int) + 1 = ((i + 1 : Nat) : Int) := by omega
         rw [hinc]
         exact ih (i + 1) (by omega)
@@ -1303,36 +1301,35 @@ theorem find_col_or_pos_exact_and_bounds (names : OdinSlice OdinString) (name : 
   have hLast := last_segment_exact_and_idempotent name hname
   have hTail :
       (do
-        if ((← sliceLen name) > (0 : I64)) then do
-          let mut all_digits : OdinBool := true
-          match ← rangeLoop (ρ := I64) (0 : I64) (← sliceLen name) all_digits
-            (fun (i : I64) (__bst : OdinBool) => do
-              let mut all_digits : OdinBool := __bst
-              if (← (if ((← sliceGet name i) < (48 : U8)) then pure true else (do pure (((← sliceGet name i) > (57 : U8)))))) then do
-                all_digits := false
-                return LoopStep.brk all_digits
-              return LoopStep.cont all_digits) with
-          | .ret __lret => return __lret
-          | .done __ldone => all_digits := __ldone
-          if all_digits then do
-            let __tup ← odinStrconvParseInt name (10 : I64)
-            let mut pos : I64 := __tup.1
-            let mut ok : OdinBool := __tup.2
-            if (← (if (ok && (pos ≥ (1 : I64))) then do pure (decide (pos ≤ (← sliceLen names))) else pure false)) then
-              return pos - (1 : I64)
+        if ((← sliceLen name) == (0 : I64)) then do
+          return (-1 : I64)
+        match ← rangeLoop (ρ := I64) (0 : I64) (← sliceLen name) ()
+          (fun (i : I64) (__bst : Unit) => do
+            if (← (if ((← sliceGet name i) < (48 : U8)) then pure true else (do pure (((← sliceGet name i) > (57 : U8)))))) then do
+              return LoopStep.ret (-1 : I64)
+            return LoopStep.cont ()) with
+        | .ret __lret => return __lret
+        | .done _ => pure ()
+        let __tup ← odinStrconvParseInt name (10 : I64)
+        let mut pos : I64 := __tup.1
+        let mut ok : OdinBool := __tup.2
+        if (← (if (ok && (pos ≥ (1 : I64))) then do pure (decide (pos ≤ (← sliceLen names))) else pure false)) then
+          return pos - (1 : I64)
         return (-1 : I64)) =
       .ok (if isAllAsciiDigits name then
         let (pos, ok) := parsePos10 name
         if ok && pos ≥ (1 : I64) && pos.toInt ≤ (names.size : Int) then pos - (1 : I64) else (-1 : I64)
       else (-1 : I64)) := by
     rw [sliceLen_ok name hname, result_bind_ok]
-    have hgt0_iff : (Int64.ofInt (name.size : Int) > (0 : I64)) ↔ name.size > 0 := by
-      rw [int64_gt_iff, int64_toInt_ofInt_nat hname]
-      have h0 : (0 : I64).toInt = 0 := rfl
-      omega
     by_cases hpos : name.size > 0
-    · have hgt : Int64.ofInt (name.size : Int) > (0 : I64) := hgt0_iff.mpr hpos
-      simp only [hgt, ↓reduceIte]
+    · have hne0 : (Int64.ofInt (name.size : Int) == (0 : I64)) = false := by
+        apply beq_false_of_ne
+        intro heq
+        have hti := congrArg Int64.toInt heq
+        rw [int64_toInt_ofInt_nat hname] at hti
+        have h0 : (0 : I64).toInt = 0 := rfl
+        omega
+      simp only [hne0, Bool.false_eq_true, ↓reduceIte]
       rw [result_bind_ok]
       unfold rangeLoop
       have h0i : (0 : I64).toInt = 0 := rfl
@@ -1343,19 +1340,18 @@ theorem find_col_or_pos_exact_and_bounds (names : OdinSlice OdinString) (name : 
       have hloop := allDigits_loop_exact name hname name.size 0 (by omega)
       rw [Int.natCast_zero] at hloop
       rw [hloop, result_bind_ok]
-      dsimp only
       unfold isAllAsciiDigits
       simp only [hpos, decide_true, Bool.true_and]
       cases had : isAllAsciiDigitsAux name 0 name.size
       · simp only [Bool.false_eq_true, ↓reduceIte, pure]
-      · simp only [↓reduceIte]
+      · simp only [↓reduceIte, result_pure_eq]
         rw [parseInt10_eq name, result_bind_ok]
         cases hpp : parsePos10 name with
         | mk pos ok =>
           dsimp only
           by_cases h1 : (ok && (pos ≥ (1 : I64))) = true
           · simp only [h1, Bool.true_and, ↓reduceIte]
-            rw [sliceLen_ok names hnsz, result_bind_ok, result_pure_eq, result_bind_ok]
+            rw [sliceLen_ok names hnsz, result_bind_ok, result_bind_ok]
             have hle_iff : pos ≤ Int64.ofInt (names.size : Int) ↔ pos.toInt ≤ (names.size : Int) := by
               rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hnsz]
             by_cases hle : pos.toInt ≤ (names.size : Int)
@@ -1364,9 +1360,10 @@ theorem find_col_or_pos_exact_and_bounds (names : OdinSlice OdinString) (name : 
             · have hle' : ¬ (pos ≤ Int64.ofInt (names.size : Int)) := fun h => hle (hle_iff.mp h)
               simp [hle, hle', result_pure_eq]
           · simp only [h1, Bool.false_eq_true, Bool.false_and, ↓reduceIte, result_pure_eq, result_bind_ok]
-    · have hngt : ¬ (Int64.ofInt (name.size : Int) > (0 : I64)) := fun h => hpos (hgt0_iff.mp h)
+    · have h0eq : name.size = 0 := by omega
+      have hbeq0 : (Int64.ofInt (name.size : Int) == (0 : I64)) = true := by rw [h0eq]; rfl
       unfold isAllAsciiDigits
-      simp only [hngt, hpos, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, pure]
+      simp only [hbeq0, hpos, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, pure]
   have hExact : find_col_or_pos names name = .ok (findColOrPosSpec names name) := by
     unfold find_col_or_pos findColOrPosSpec
     rw [hFind.1, result_bind_ok]
@@ -1395,23 +1392,20 @@ theorem find_col_or_pos_exact_and_bounds (names : OdinSlice OdinString) (name : 
           | .ret r => return r
           | .done st =>
             if st.2 ≥ (0 : I64) then return st.2
-            if ((← sliceLen name) > (0 : I64)) then do
-              let mut all_digits : OdinBool := true
-              match ← rangeLoop (ρ := I64) (0 : I64) (← sliceLen name) all_digits
-                (fun (i : I64) (__bst : OdinBool) => do
-                  let mut all_digits : OdinBool := __bst
-                  if (← (if ((← sliceGet name i) < (48 : U8)) then pure true else (do pure (((← sliceGet name i) > (57 : U8)))))) then do
-                    all_digits := false
-                    return LoopStep.brk all_digits
-                  return LoopStep.cont all_digits) with
-              | .ret __lret => return __lret
-              | .done __ldone => all_digits := __ldone
-              if all_digits then do
-                let __tup ← odinStrconvParseInt name (10 : I64)
-                let mut pos : I64 := __tup.1
-                let mut ok : OdinBool := __tup.2
-                if (← (if (ok && (pos ≥ (1 : I64))) then do pure (decide (pos ≤ (← sliceLen names))) else pure false)) then
-                  return pos - (1 : I64)
+            if ((← sliceLen name) == (0 : I64)) then do
+              return (-1 : I64)
+            match ← rangeLoop (ρ := I64) (0 : I64) (← sliceLen name) ()
+              (fun (i : I64) (__bst : Unit) => do
+                if (← (if ((← sliceGet name i) < (48 : U8)) then pure true else (do pure (((← sliceGet name i) > (57 : U8)))))) then do
+                  return LoopStep.ret (-1 : I64)
+                return LoopStep.cont ()) with
+            | .ret __lret => return __lret
+            | .done _ => pure ()
+            let __tup ← odinStrconvParseInt name (10 : I64)
+            let mut pos : I64 := __tup.1
+            let mut ok : OdinBool := __tup.2
+            if (← (if (ok && (pos ≥ (1 : I64))) then do pure (decide (pos ≤ (← sliceLen names))) else pure false)) then
+              return pos - (1 : I64)
             return (-1 : I64)) = _
         rw [hloop, result_bind_ok]
         dsimp only

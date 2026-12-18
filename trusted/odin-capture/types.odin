@@ -288,3 +288,137 @@ Capture_Ctx :: struct {
 	inline_specs:          [dynamic]string,
 	tmp_counter:           int,
 }
+
+@(private)
+make_pair_type :: proc(a, b: Odin_Type) -> Odin_Type {
+	elems := make([]Odin_Type, 2)
+	elems[0] = a
+	elems[1] = b
+	return Odin_Type{kind = .TUPLE, elems = elems}
+}
+
+@(private)
+make_tuple_type :: proc(ts: ..Odin_Type) -> Odin_Type {
+	elems := make([]Odin_Type, len(ts))
+	for t, i in ts { elems[i] = t }
+	return Odin_Type{kind = .TUPLE, elems = elems}
+}
+
+@(private)
+make_slice_type :: proc(elem: Odin_Type, is_dyn := false) -> Odin_Type {
+	ep := new(Odin_Type)
+	ep^ = elem
+	return Odin_Type{kind = .SLICE, elem = ep, is_dyn = is_dyn}
+}
+
+@(private)
+scalar_int_kind_by_name :: proc(name: string) -> (Type_Kind, bool) {
+	switch name {
+	case "u8", "byte":  return .U8, true
+	case "i8":          return .I8, true
+	case "u16":         return .U16, true
+	case "i16":         return .I16, true
+	case "i32":         return .I32, true
+	case "u32":         return .U32, true
+	case "i64", "int":  return .I64, true
+	case "u64", "uint": return .U64, true
+	case "i128":        return .I128, true
+	case "u128":        return .U128, true
+	}
+	return .INVALID, false
+}
+
+@(private)
+builtin_type_by_name :: proc(name: string) -> (Odin_Type, bool) {
+	if kt, ok := scalar_int_kind_by_name(name); ok {
+		return Odin_Type{kind = kt}, true
+	}
+	switch name {
+	case "bool":   return Odin_Type{kind = .BOOL}, true
+	case "rune":   return Odin_Type{kind = .I32}, true
+	case "f64":    return Odin_Type{kind = .F64}, true
+	case "string": return Odin_Type{kind = .STRING}, true
+	}
+	return Odin_Type{}, false
+}
+
+@(private)
+is_int_kind :: proc(k: Type_Kind) -> bool {
+	return k == .U8 || k == .I8 || k == .U16 || k == .I16 || k == .I32 || k == .U32 || k == .I64 || k == .U64 || k == .I128 || k == .U128
+}
+
+@(private)
+types_equal :: proc(a, b: Odin_Type) -> bool {
+	if a.kind != b.kind { return false }
+	switch a.kind {
+	case .ENUM, .STRUCT:
+		return a.name == b.name
+	case .HEAP_STRUCT_PTR:
+		return a.name == b.name && a.nullable == b.nullable
+	case .ARRAY, .HEAP_ARR_PTR:
+		return a.arr_len == b.arr_len && a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
+	case .SLICE, .PTR, .HEAP_SCALAR_PTR:
+		return a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
+	case .ENUM_TABLE:
+		return a.name == b.name && a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
+	case .TUPLE:
+		if len(a.elems) != len(b.elems) { return false }
+		for i in 0 ..< len(a.elems) {
+			if !types_equal(a.elems[i], b.elems[i]) { return false }
+		}
+		return true
+	case .INVALID, .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .F64, .STRING, .STRING_BUILDER, .RAWPTR, .HEAP_BYTE_SLICE, .HEAP_I64_SLICE, .SEP_HEAP, .OPAQUE:
+		return true
+	}
+	return false
+}
+
+@(private)
+type_contains_kind :: proc(ctx: ^Capture_Ctx, t: Odin_Type, target: Type_Kind) -> bool {
+	if t.kind == target { return true }
+	#partial switch t.kind {
+	case .ARRAY, .SLICE, .PTR:
+		return t.elem != nil && type_contains_kind(ctx, t.elem^, target)
+	case .STRUCT:
+		sinfo, ok := ctx.structs[Sym_Key{pkg = t.pkg, name = t.name}]
+		if !ok {
+			for s in ctx.ordered_structs {
+				if s.lean_name == t.name { sinfo = s; ok = true; break }
+			}
+		}
+		if !ok { return false }
+		return target == .F64 ? sinfo.has_f64 : sinfo.has_opaque
+	case .TUPLE:
+		for e in t.elems {
+			if type_contains_kind(ctx, e, target) { return true }
+		}
+	}
+	return false
+}
+
+@(private)
+type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
+	return type_contains_kind(ctx, t, .F64)
+}
+
+@(private)
+type_contains_opaque :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
+	return type_contains_kind(ctx, t, .OPAQUE)
+}
+
+@(private)
+find_struct_info :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Struct_Info, bool) {
+	if t.kind != .STRUCT && t.kind != .HEAP_STRUCT_PTR { return nil, false }
+	for sinfo in ctx.ordered_structs {
+		if sinfo.lean_name == t.name { return sinfo, true }
+	}
+	return nil, false
+}
+
+@(private)
+find_enum_by_lean :: proc(ctx: ^Capture_Ctx, lean_name: string) -> (^Enum_Info, bool) {
+	for e in ctx.ordered_enums {
+		if e.lean_name == lean_name { return e, true }
+	}
+	return nil, false
+}

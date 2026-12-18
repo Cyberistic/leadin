@@ -707,7 +707,7 @@ private theorem simple_column_loop_exact (s : OdinString) (hmax : (s.size : Int)
           let __init_25 : U8 := (← sliceGet (s) (i))
           let mut c : U8 := __init_25
           if (c == (46 : U8)) then do
-            if (← (if seg_start then pure true else pure ((i + (1 : I64)) == Int64.ofInt (s.size : Int)))) then do
+            if seg_start then do
               return LoopStep.ret (false)
             let __asgn_26 : OdinBool := true
             seg_start := __asgn_26
@@ -716,14 +716,10 @@ private theorem simple_column_loop_exact (s : OdinString) (hmax : (s.size : Int)
           let mut is_alpha : OdinBool := __init_27
           let __init_28 : OdinBool := ((c >= (48 : U8)) && (c <= (57 : U8)))
           let mut is_digit : OdinBool := __init_28
-          if seg_start then do
-            if (!(is_alpha)) then do
-              return LoopStep.ret (false)
-            let __asgn_29 : OdinBool := false
-            seg_start := __asgn_29
-          else do
-            if ((!(is_alpha)) && (!(is_digit))) then do
-              return LoopStep.ret (false)
+          if (if seg_start then (!(is_alpha)) else (((!(is_alpha)) && (!(is_digit))))) then do
+            return LoopStep.ret (false)
+          let __asgn_29 : OdinBool := false
+          seg_start := __asgn_29
           return LoopStep.cont seg_start) with
       | .ret __lret_30 => return __lret_30
       | .done __ldone_31 => do
@@ -745,37 +741,12 @@ private theorem simple_column_loop_exact (s : OdinString) (hmax : (s.size : Int)
     by_cases hdot : (s[cur]'hlt == (46 : U8)) = true
     · simp only [hdot, ↓reduceIte]
       cases seg
-      · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or]
-        have h1 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
-        have haddEq : Int64.ofInt (cur : Int) + (1 : I64) = Int64.ofInt ((cur + 1 : Nat) : Int) := by
-          rw [h1]; exact int64_add_nat (by omega)
-        have hadd1 : (Int64.ofInt (cur : Int) + (1 : I64)).toInt = ((cur + 1 : Nat) : Int) := by
-          rw [haddEq, int64_toInt_ofInt_nat (by omega)]
-        have hcmp : (Int64.ofInt (cur : Int) + (1 : I64) == Int64.ofInt (s.size : Int)) =
-            (s.toList.drop (cur + 1)).isEmpty := by
-          by_cases hk0 : k = 0
-          · have hcur1 : cur + 1 = s.size := by omega
-            have heq : Int64.ofInt (cur : Int) + (1 : I64) = Int64.ofInt (s.size : Int) := by
-              rw [haddEq, hcur1]
-            have hemp : s.toList.drop (cur + 1) = [] := by
-              apply List.drop_eq_nil_of_le; simp only [Array.length_toList]; omega
-            rw [heq, hemp]; simp
-          · have hne : Int64.ofInt (cur : Int) + (1 : I64) ≠ Int64.ofInt (s.size : Int) := by
-              intro heq
-              have hti := congrArg Int64.toInt heq
-              rw [hadd1, int64_toInt_ofInt_nat hmax] at hti; omega
-            have hneEmp : (s.toList.drop (cur + 1)).isEmpty = false := by
-              have hlt1 : cur + 1 < s.toList.length := by simp only [Array.length_toList]; omega
-              rw [List.drop_eq_getElem_cons hlt1]; rfl
-            rw [beq_false_of_ne hne, hneEmp]
-        rw [hcmp, result_pure, result_bind_ok]
-        cases (s.toList.drop (cur + 1)).isEmpty
-        · simp only [Bool.false_eq_true, ↓reduceIte]
-          rw [result_pure, result_bind_ok]
-          have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
-          rw [hstep]
-          exact ih (cur + 1) (by omega) true
-        · simp only [↓reduceIte, result_pure, result_bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [result_pure, result_bind_ok]
+        have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
+        rw [hstep]
+        refine Eq.trans (ih (cur + 1) (by omega) true) ?_
+        cases s.toList.drop (cur + 1) <;> rfl
       · simp only [↓reduceIte, Bool.true_or, result_pure, result_bind_ok]
     · have hdotF : (s[cur]'hlt == (46 : U8)) = false := Bool.eq_false_iff.mpr hdot
       simp only [hdotF, Bool.false_eq_true, ↓reduceIte]
@@ -1287,21 +1258,15 @@ theorem simple_column_exact_and_bugfixes :
     intro s hsz
     unfold simple_column expectedSimpleColumn
     rw [sliceLen_ok s hsz, result_bind_ok]
+    unfold rangeLoop
     by_cases h0 : s.size = 0
-    · simp [h0, result_pure]
-    · have h0I : (Int64.ofInt (s.size : Int) == (0 : I64)) = false := by
-        apply beq_false_of_ne
-        intro heq
-        have hti := congrArg Int64.toInt heq
-        rw [int64_toInt_ofInt_nat hsz] at hti
-        change (s.size : Int) = 0 at hti
-        omega
-      have hne : (s.size != 0) = true := by simp [bne, beq_false_of_ne h0]
-      simp only [h0I, Bool.false_eq_true, ↓reduceIte, hne, Bool.true_and, result_bind_ok]
-      unfold rangeLoop
+    · have hlt : ¬ ((0 : I64).toInt < (Int64.ofInt (s.size : Int)).toInt) := by
+        rw [int64_toInt_ofInt_nat hsz]; change ¬ ((0 : Int) < (s.size : Int)); omega
+      simp [h0, hlt, result_pure, result_bind_ok]
+    · have hne : (s.size != 0) = true := by simp [bne, beq_false_of_ne h0]
       have hlt : ((0 : I64).toInt < (Int64.ofInt (s.size : Int)).toInt) := by
         rw [int64_toInt_ofInt_nat hsz]; change (0 : Int) < (s.size : Int); omega
-      simp only [hlt, ↓reduceIte]
+      simp only [hne, Bool.true_and, hlt, ↓reduceIte]
       have hsub : ((Int64.ofInt (s.size : Int)).toInt - (0 : I64).toInt).toNat = s.size := by
         rw [int64_toInt_ofInt_nat hsz]; change ((s.size : Int) - 0).toNat = s.size; omega
       have hzero : (0 : I64).toInt = (0 : Nat) := rfl

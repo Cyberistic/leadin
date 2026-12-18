@@ -1246,4 +1246,58 @@ def odinSliceLinearSearch {α : Type} [BEq α] (s : OdinSlice α) (key : α) : R
   else
     .ok (odinLinearSearchLoop s key 0 s.size)
 
+-- Stage 27: `core:net.split_url` (core/net/url.odin:30-77) and
+-- `core:encoding/entity.percent_decode` (core/encoding/entity/entity.odin:449-476).
+
+def odinNetSplitUrl (url : OdinString) : Result (OdinString × OdinString × OdinString × Unit × OdinString) :=
+  if (url.size : Int) > i64MaxInt then
+    .ub "net.split_url: string length overflows i64"
+  else
+    let sep : OdinString := #[(58 : U8), (47 : U8), (47 : U8)]
+    let i0 := if sep.size > url.size then (-1 : I64) else odinStringIndexAux url sep 0 (url.size - sep.size + 1)
+    let (scheme, s1) :=
+      if i0 >= (0 : I64) then
+        let k := i0.toInt.toNat
+        (url.extract 0 k, url.extract (k + 3) url.size)
+      else
+        ((#[] : OdinString), url)
+    let i1 := odinStringIndexByteAux s1 (35 : U8) 0
+    let (fragment, s2) :=
+      if i1 >= (0 : I64) then
+        let k := i1.toInt.toNat
+        (s1.extract (k + 1) s1.size, s1.extract 0 k)
+      else
+        ((#[] : OdinString), s1)
+    let i2 := odinStringIndexByteAux s2 (63 : U8) 0
+    let s3 := if i2 >= (0 : I64) then s2.extract 0 i2.toInt.toNat else s2
+    let i3 := odinStringIndexByteAux s3 (47 : U8) 0
+    let (host, path) :=
+      if i3 < (0 : I64) then
+        (s3, (#[(47 : U8)] : OdinString))
+      else
+        let k := i3.toInt.toNat
+        (s3.extract 0 k, s3.extract k s3.size)
+    .ok (scheme, host, path, (), fragment)
+
+def odinEntityPercentDecodeLoop (s : OdinString) (i : Nat) (acc : OdinString) (escaped : Bool) : Nat → OdinString × OdinBool × I64
+  | 0 => if escaped then (acc, true, (0 : I64)) else (s, false, (0 : I64))
+  | rem + 1 =>
+    if h : i < s.size then
+      if s[i] == (37 : U8) then
+        let (v, ok) := odinHexDecodeSequence (s.extract (i + 1) (min (i + 3) s.size))
+        if ok then
+          odinEntityPercentDecodeLoop s (i + 3) (acc.push v) true rem
+        else
+          ((#[] : OdinString), false, (1 : I64))
+      else
+        odinEntityPercentDecodeLoop s (i + 1) (acc.push s[i]) escaped rem
+    else
+      if escaped then (acc, true, (0 : I64)) else (s, false, (0 : I64))
+
+def odinEntityPercentDecode (s : OdinString) : Result (OdinString × OdinBool × I64) :=
+  if (s.size : Int) > i64MaxInt - 2 then
+    .ub "entity.percent_decode: string length overflows i64"
+  else
+    .ok (odinEntityPercentDecodeLoop s 0 #[] false s.size)
+
 end LeadinTrusted

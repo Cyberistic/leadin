@@ -893,17 +893,15 @@ theorem valid_segment_value_witnesses :
 private theorem check_accept_step_eq (key content_type eff ext_mime raw : OdinString)
     (hkey_sz : (key.size : Int) ≤ i64MaxInt) (hkey_a : isAsciiStr key)
     (heff_sz : (eff.size : Int) ≤ i64MaxInt) (heff_a : isAsciiStr eff)
-    (hext_sz : (ext_mime.size : Int) ≤ i64MaxInt) (hext_a : isAsciiStr ext_mime)
+    (hct_imp : content_type = #[] → eff = ext_mime)
     (hraw_sz : (raw.size : Int) ≤ i64MaxInt) (hraw_a : isAsciiStr raw)
     (idx_i64 : I64) :
-    (fun (raw : OdinString) (__idx_16 : I64) (__bst_17 : (OdinString × OdinString)) => do
-      let (__bst_17_eff, __bst_17_ext_mime) := __bst_17
-      let mut eff : OdinString := __bst_17_eff
-      let mut ext_mime : OdinString := __bst_17_ext_mime
-      let __init_18 : OdinString := (odinStringTrimSpace (raw))
-      let mut r : OdinString := __init_18
+    (fun (raw : OdinString) (__idx_17 : I64) (__bst_18 : OdinString) => do
+      let mut eff : OdinString := __bst_18
+      let __init_19 : OdinString := (odinStringTrimSpace (raw))
+      let mut r : OdinString := __init_19
       if (r == (#[] : OdinString)) then do
-        return LoopStep.cont (eff, ext_mime)
+        return LoopStep.cont eff
       if ((r == (#[(42 : U8)] : OdinString)) || (r == (#[(42 : U8), (47 : U8), (42 : U8)] : OdinString))) then do
         return LoopStep.ret (true)
       if ((← sliceGet (r) ((0 : I64))) == (46 : U8)) then do
@@ -911,18 +909,18 @@ private theorem check_accept_step_eq (key content_type eff ext_mime raw : OdinSt
           return LoopStep.ret (true)
       else do
         if (← strings_has_suffix (r) ((#[(47 : U8), (42 : U8)] : OdinString))) then do
-          let __init_19 : OdinString := (← sliceSub (r) ((0 : I64)) (((← sliceLen (r)) - (1 : I64))))
-          let mut px : OdinString := __init_19
-          if (← (if ((← (if ((← sliceLen (eff)) > (← sliceLen (px))) then (do pure ((← odinStringEqualFold ((← sliceSub (eff) ((0 : I64)) ((← sliceLen (px))))) (px)))) else pure false))) then pure true else (do pure (((← (if (← (if (content_type == (#[] : OdinString)) then (do pure (decide (((← sliceLen (ext_mime)) > (← sliceLen (px)))))) else pure false)) then (do pure ((← odinStringEqualFold ((← sliceSub (ext_mime) ((0 : I64)) ((← sliceLen (px))))) (px)))) else pure false))))))) then do
+          let __init_20 : OdinString := (← sliceSub (r) ((0 : I64)) (((← sliceLen (r)) - (1 : I64))))
+          let mut px : OdinString := __init_20
+          if (← (if ((← sliceLen (eff)) > (← sliceLen (px))) then (do pure ((← odinStringEqualFold ((← sliceSub (eff) ((0 : I64)) ((← sliceLen (px))))) (px)))) else pure false)) then do
             return LoopStep.ret (true)
         else do
-          if (← (if (← odinStringEqualFold (eff) (r)) then pure true else (do pure (((← (if (content_type == (#[] : OdinString)) then (do pure ((← odinStringEqualFold (ext_mime) (r)))) else pure false))))))) then do
+          if (← odinStringEqualFold (eff) (r)) then do
             return LoopStep.ret (true)
-      return LoopStep.cont (eff, ext_mime)) raw idx_i64 (eff, ext_mime) =
+      return LoopStep.cont eff) raw idx_i64 eff =
     .ok (if acceptRuleMatches key content_type eff ext_mime raw then
            LoopStep.ret true
          else
-           LoopStep.cont (eff, ext_mime)) := by
+           LoopStep.cont eff) := by
   dsimp only
   unfold acceptRuleMatches
   have hr_sz : ((odinStringTrimSpace raw).size : Int) ≤ i64MaxInt := by
@@ -962,14 +960,13 @@ private theorem check_accept_step_eq (key content_type eff ext_mime raw : OdinSt
         cases hss : hasSuffixSpec r sSlashStar
         · simp only [Bool.false_eq_true, ↓reduceIte,
             odinStringEqualFold_ascii heff_a hr_a, result_bind_ok]
-          cases heq1 : asciiEqualFold eff r
-          · simp only [Bool.false_eq_true, Bool.false_or, ↓reduceIte]
-            cases hct : (content_type == #[])
-            · simp [hct]
-            · simp only [↓reduceIte, Bool.true_and, odinStringEqualFold_ascii hext_a hr_a,
-                result_bind_ok, result_pure_eq]
-              cases asciiEqualFold ext_mime r <;> rfl
-          · simp
+          by_cases hct : content_type = #[]
+          · have hctb : (content_type == #[]) = true := beq_iff_eq.mpr hct
+            rw [hct_imp hct, hctb]
+            cases asciiEqualFold ext_mime r <;> simp
+          · have hctb : (content_type == #[]) = false := beq_false_of_ne hct
+            rw [hctb]
+            cases asciiEqualFold eff r <;> simp
         · simp only [↓reduceIte, sliceLen_ok r hr_sz, result_bind_ok]
           have hsub_px := sliceSub_ok_toInt r (0 : I64) (Int64.ofInt (r.size : Int) - (1 : I64))
             0 (r.size - 1) (by decide) (int64_sub_nat (a := r.size) (b := 1) (by omega) hr_sz)
@@ -997,26 +994,15 @@ private theorem check_accept_step_eq (key content_type eff ext_mime raw : OdinSt
             · have h1i : ¬ (Int64.ofInt (eff.size : Int) > Int64.ofInt (px.size : Int)) := fun hc => h1 (hgt_eff.mp hc)
               simp [h1i, h1]
           rw [hbranch1, result_bind_ok]
-          cases hb1 : (decide (eff.size > px.size) && asciiEqualFold (eff.extract 0 px.size) px)
-          · simp only [Bool.false_eq_true, Bool.false_or, ↓reduceIte]
-            cases hct : (content_type == #[])
-            · simp [hct]
-            · simp only [↓reduceIte, Bool.true_and, sliceLen_ok ext_mime hext_sz,
-                sliceLen_ok px hpx_sz, result_bind_ok, result_pure_eq]
-              have hgt_ext : (Int64.ofInt (ext_mime.size : Int) > Int64.ofInt (px.size : Int)) ↔ ext_mime.size > px.size := by
-                rw [int64_gt_iff, int64_toInt_ofInt_nat hext_sz, int64_toInt_ofInt_nat hpx_sz]; omega
-              by_cases h2 : ext_mime.size > px.size
-              · have h2i : decide (Int64.ofInt (ext_mime.size : Int) > Int64.ofInt (px.size : Int)) = true :=
-                  decide_eq_true (hgt_ext.mpr h2)
-                have hsub2 := sliceSub_ok_toInt ext_mime (0 : I64) (Int64.ofInt (px.size : Int))
-                  0 px.size (by decide) (int64_toInt_ofInt_nat hpx_sz) (Nat.zero_le _) (Nat.le_of_lt h2)
-                simp only [h2i, h2, decide_true, Bool.true_and, ↓reduceIte, hsub2, result_bind_ok,
-                  odinStringEqualFold_ascii (isAscii_extract hext_a 0 px.size) hpx_a, result_pure_eq]
-                cases asciiEqualFold (ext_mime.extract 0 px.size) px <;> rfl
-              · have h2i : decide (Int64.ofInt (ext_mime.size : Int) > Int64.ofInt (px.size : Int)) = false :=
-                  decide_eq_false (fun hc => h2 (hgt_ext.mp hc))
-                simp [h2i, h2]
-          · simp
+          by_cases hct : content_type = #[]
+          · have hctb : (content_type == #[]) = true := beq_iff_eq.mpr hct
+            rw [hct_imp hct, hctb]
+            cases hmb : (decide (ext_mime.size > px.size) && asciiEqualFold (ext_mime.extract 0 px.size) px) <;>
+              simp [hmb, result_pure_eq, result_bind_ok]
+          · have hctb : (content_type == #[]) = false := beq_false_of_ne hct
+            rw [hctb]
+            cases hmb : (decide (eff.size > px.size) && asciiEqualFold (eff.extract 0 px.size) px) <;>
+              simp [hmb, result_pure_eq, result_bind_ok]
       · simp only [↓reduceIte, sliceLen_ok key hkey_sz, sliceLen_ok r hr_sz, result_bind_ok]
         have hge_iff : (Int64.ofInt (key.size : Int) ≥ Int64.ofInt (r.size : Int)) ↔ r.size ≤ key.size := by
           rw [int64_ge_iff, int64_toInt_ofInt_nat hkey_sz, int64_toInt_ofInt_nat hr_sz]; omega
@@ -1093,68 +1079,69 @@ theorem check_accept_exact (accept : OdinSlice OdinString) (key content_type : O
         cases lastByteIndex key (47 : U8) with
         | none => exact isAscii_extract hkey_a d key.size
         | some sl => intro _; exact isAscii_extract hkey_a d key.size
-    rw [infer_content_type_exact key hkey_sz hkey_ext, result_bind_ok]
     have heff0_sz : ((odinStringTrimSpace content_type).size : Int) ≤ i64MaxInt := by
       have := trimSpace_size_le content_type; omega
     have heff0_a : isAsciiStr (odinStringTrimSpace content_type) := isAscii_trimSpace hct_a
-    generalize heff0_gen : odinStringTrimSpace content_type = eff0 at heff0_sz heff0_a ⊢
+    have heff0_emp : content_type = #[] → odinStringTrimSpace content_type = #[] := by
+      intro h; rw [h]
+      exact Array.eq_empty_of_size_eq_zero (Nat.eq_zero_of_le_zero (by have := trimSpace_size_le #[]; simpa using this))
+    generalize heff0_gen : odinStringTrimSpace content_type = eff0 at heff0_sz heff0_a heff0_emp ⊢
     clear heff0_gen
     rw [odinStringIndexByte_eq eff0 (59 : U8) heff0_sz, result_bind_ok]
     have hloop_tail : ∀ (eff1 : OdinString),
         (eff1.size : Int) ≤ i64MaxInt → isAsciiStr eff1 →
+        (content_type = #[] → eff1 = #[]) →
         (do
           let mut eff := eff1
           if (eff == (#[] : OdinString)) then do
-            let __asgn_14 : OdinString := inferContentTypeSpec key
-            eff := __asgn_14
-          match ← sliceLoop accept (eff, inferContentTypeSpec key)
-            (fun (raw : OdinString) (__idx_16 : I64) (__bst_17 : (OdinString × OdinString)) => do
-              let (__bst_17_eff, __bst_17_ext_mime) := __bst_17
-              let mut eff : OdinString := __bst_17_eff
-              let mut ext_mime : OdinString := __bst_17_ext_mime
-              let __init_18 : OdinString := (odinStringTrimSpace (raw))
-              let mut r : OdinString := __init_18
-              if (r == (#[] : OdinString)) then do return LoopStep.cont (eff, ext_mime)
+            let __asgn_15 : OdinString := (← infer_content_type (key))
+            eff := __asgn_15
+          match ← sliceLoop accept eff
+            (fun (raw : OdinString) (__idx_17 : I64) (__bst_18 : OdinString) => do
+              let mut eff : OdinString := __bst_18
+              let __init_19 : OdinString := (odinStringTrimSpace (raw))
+              let mut r : OdinString := __init_19
+              if (r == (#[] : OdinString)) then do return LoopStep.cont eff
               if ((r == (#[(42 : U8)] : OdinString)) || (r == (#[(42 : U8), (47 : U8), (42 : U8)] : OdinString))) then do return LoopStep.ret (true)
               if ((← sliceGet (r) ((0 : I64))) == (46 : U8)) then do
                 if (← (if ((← sliceLen (key)) >= (← sliceLen (r))) then (do pure ((← odinStringEqualFold ((← sliceSub (key) (((← sliceLen (key)) - (← sliceLen (r)))) ((← sliceLen (key))))) (r)))) else pure false)) then do return LoopStep.ret (true)
               else do
                 if (← strings_has_suffix (r) ((#[(47 : U8), (42 : U8)] : OdinString))) then do
-                  let __init_19 : OdinString := (← sliceSub (r) ((0 : I64)) (((← sliceLen (r)) - (1 : I64))))
-                  let mut px : OdinString := __init_19
-                  if (← (if ((← (if ((← sliceLen (eff)) > (← sliceLen (px))) then (do pure ((← odinStringEqualFold ((← sliceSub (eff) ((0 : I64)) ((← sliceLen (px))))) (px)))) else pure false))) then pure true else (do pure (((← (if (← (if (content_type == (#[] : OdinString)) then (do pure (decide (((← sliceLen (ext_mime)) > (← sliceLen (px)))))) else pure false)) then (do pure ((← odinStringEqualFold ((← sliceSub (ext_mime) ((0 : I64)) ((← sliceLen (px))))) (px)))) else pure false))))))) then do return LoopStep.ret (true)
+                  let __init_20 : OdinString := (← sliceSub (r) ((0 : I64)) (((← sliceLen (r)) - (1 : I64))))
+                  let mut px : OdinString := __init_20
+                  if (← (if ((← sliceLen (eff)) > (← sliceLen (px))) then (do pure ((← odinStringEqualFold ((← sliceSub (eff) ((0 : I64)) ((← sliceLen (px))))) (px)))) else pure false)) then do return LoopStep.ret (true)
                 else do
-                  if (← (if (← odinStringEqualFold (eff) (r)) then pure true else (do pure (((← (if (content_type == (#[] : OdinString)) then (do pure ((← odinStringEqualFold (ext_mime) (r)))) else pure false))))))) then do return LoopStep.ret (true)
-              return LoopStep.cont (eff, ext_mime)) with
-          | .ret __lret_20 => return __lret_20
-          | .done __ldone_21 => do
-            let (__ldone_21_eff, __ldone_21_ext_mime) := __ldone_21
-            eff := __ldone_21_eff
+                  if (← odinStringEqualFold (eff) (r)) then do return LoopStep.ret (true)
+              return LoopStep.cont eff) with
+          | .ret __lret_21 => return __lret_21
+          | .done __ldone_22 => do
+            eff := __ldone_22
           return false) =
         .ok (accept.toList.any (fun raw => acceptRuleMatches key content_type (if eff1 == #[] then inferContentTypeSpec key else eff1) (inferContentTypeSpec key) raw)) := by
-      intro eff1 heff1_sz heff1_a
+      intro eff1 heff1_sz heff1_a heff1_emp
       have hgt : ¬ ((accept.size : Int) > i64MaxInt) := by omega
       cases heq1 : (eff1 == #[])
       · simp only [heq1, Bool.false_eq_true, ↓reduceIte]
+        have hct_ne : content_type = #[] → eff1 = inferContentTypeSpec key := by
+          intro hct; have := heff1_emp hct; rw [this] at heq1; exact absurd heq1 (by decide)
         unfold sliceLoop
         simp only [hgt, ↓reduceIte]
-        rw [sliceLoopAux_any_match accept (eff1, inferContentTypeSpec key)
+        rw [sliceLoopAux_any_match accept eff1
           (fun raw => acceptRuleMatches key content_type eff1 (inferContentTypeSpec key) raw)
           _ (fun j hj => check_accept_step_eq key content_type eff1 (inferContentTypeSpec key) (accept[j]'hj)
-              hkey_sz hkey_a heff1_sz heff1_a
-              (inferContentTypeSpec_size_le key) (inferContentTypeSpec_ascii key)
+              hkey_sz hkey_a heff1_sz heff1_a hct_ne
               (hacc_sz j hj) (hacc_a j hj) (Int64.ofInt ↑j)) 0]
         simp only [List.drop_zero]
         cases accept.toList.any (fun raw => acceptRuleMatches key content_type eff1 (inferContentTypeSpec key) raw) <;> rfl
-      · simp only [heq1, ↓reduceIte]
+      · simp only [heq1, ↓reduceIte, infer_content_type_exact key hkey_sz hkey_ext, result_bind_ok]
         unfold sliceLoop
         simp only [hgt, ↓reduceIte]
-        rw [sliceLoopAux_any_match accept (inferContentTypeSpec key, inferContentTypeSpec key)
+        rw [sliceLoopAux_any_match accept (inferContentTypeSpec key)
           (fun raw => acceptRuleMatches key content_type (inferContentTypeSpec key) (inferContentTypeSpec key) raw)
           _ (fun j hj => check_accept_step_eq key content_type (inferContentTypeSpec key) (inferContentTypeSpec key) (accept[j]'hj)
               hkey_sz hkey_a
               (inferContentTypeSpec_size_le key) (inferContentTypeSpec_ascii key)
-              (inferContentTypeSpec_size_le key) (inferContentTypeSpec_ascii key)
+              (fun _ => rfl)
               (hacc_sz j hj) (hacc_a j hj) (Int64.ofInt ↑j)) 0]
         simp only [List.drop_zero]
         cases accept.toList.any (fun raw => acceptRuleMatches key content_type (inferContentTypeSpec key) (inferContentTypeSpec key) raw) <;> rfl
@@ -1162,7 +1149,7 @@ theorem check_accept_exact (accept : OdinSlice OdinString) (key content_type : O
     | none =>
       have hneg : ¬ ((-1 : Int64) ≥ (0 : Int64)) := by decide
       simp only [hneg, ↓reduceIte]
-      exact hloop_tail eff0 heff0_sz heff0_a
+      exact hloop_tail eff0 heff0_sz heff0_a heff0_emp
     | some semi =>
       have hlt : semi < eff0.size := firstByteIndexAux_lt eff0 (59 : U8) 0 semi hfb
       have htoInt : (Int64.ofNat semi).toInt = (semi : Int) := int64_toInt_ofNat (by omega)
@@ -1178,7 +1165,9 @@ theorem check_accept_exact (accept : OdinSlice OdinString) (key content_type : O
         simp only [Array.size_extract] at h1; omega
       have heff1_a : isAsciiStr (odinStringTrimSpace (eff0.extract 0 semi)) :=
         isAscii_trimSpace (isAscii_extract heff0_a 0 semi)
-      exact hloop_tail (odinStringTrimSpace (eff0.extract 0 semi)) heff1_sz heff1_a
+      have heff1_emp : content_type = #[] → odinStringTrimSpace (eff0.extract 0 semi) = #[] := by
+        intro hct; have h0e := heff0_emp hct; rw [h0e] at hlt; simp at hlt
+      exact hloop_tail (odinStringTrimSpace (eff0.extract 0 semi)) heff1_sz heff1_a heff1_emp
 
 /-- Unconditional empty-accept theorem + wildcard/parameter/edge-case witnesses for `check_accept`:
     1. Empty `accept = #[]` unconditionally accepts ANY `(key, content_type)` (even non-ASCII!).

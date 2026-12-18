@@ -557,27 +557,59 @@ private theorem parse_amz_unix_after_format (s : OdinString) (h16 : s.size = 16)
   have htoS : (Int64.ofInt (amzSec s h16)).toInt = amzSec s h16 :=
     int64_toInt_ofInt_bounds (by unfold i64MinInt amzSec; omega) (by unfold i64MaxInt amzSec; omega)
   have hcond_iff :
-      (((((((Int64.ofInt (amzMonth s h16) < (1 : I64)) || (Int64.ofInt (amzMonth s h16) > (12 : I64))) ||
-           (Int64.ofInt (amzDay s h16) < (1 : I64))) || (Int64.ofInt (amzDay s h16) > (31 : I64))) ||
-          (Int64.ofInt (amzHour s h16) > (23 : I64))) || (Int64.ofInt (amzMin s h16) > (59 : I64))) ||
+      (((Int64.ofInt (amzHour s h16) > (23 : I64)) || (Int64.ofInt (amzMin s h16) > (59 : I64))) ||
          (Int64.ofInt (amzSec s h16) > (60 : I64))) = true ↔
-      (amzMonth s h16 < 1 ∨ amzMonth s h16 > 12 ∨ amzDay s h16 < 1 ∨ amzDay s h16 > 31 ∨
-       amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60) := by
+      (amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60) := by
     simp only [Bool.or_eq_true, decide_eq_true_eq, GT.gt, Int64.lt_iff_toInt_lt,
-      htoM, htoD, htoH, htoMin, htoS]
-    have c1 : (1 : I64).toInt = 1 := rfl
-    have c12 : (12 : I64).toInt = 12 := rfl
-    have c31 : (31 : I64).toInt = 31 := rfl
+      htoH, htoMin, htoS]
     have c23 : (23 : I64).toInt = 23 := rfl
     have c59 : (59 : I64).toInt = 59 := rfl
     have c60 : (60 : I64).toInt = 60 := rfl
-    rw [c1, c12, c31, c23, c59, c60]
+    rw [c23, c59, c60]
     omega
-  by_cases hbad : amzMonth s h16 < 1 ∨ amzMonth s h16 > 12 ∨ amzDay s h16 < 1 ∨ amzDay s h16 > 31 ∨
-      amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60
-  · rw [if_pos (hcond_iff.mpr hbad), if_pos hbad]
-  · have hf := mt hcond_iff.mp hbad
-    rw [if_neg hf, if_neg hbad]
+  by_cases htime : amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60
+  · have hbad : amzMonth s h16 < 1 ∨ amzMonth s h16 > 12 ∨ amzDay s h16 < 1 ∨ amzDay s h16 > 31 ∨
+        amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60 := Or.inr (Or.inr (Or.inr (Or.inr htime)))
+    rw [if_pos (hcond_iff.mpr htime), if_pos hbad]
+  · rw [if_neg (mt hcond_iff.mp htime)]
+    by_cases hmd : amzMonth s h16 < 1 ∨ amzMonth s h16 > 12 ∨ amzDay s h16 < 1 ∨ amzDay s h16 > 31
+    · have hbad : amzMonth s h16 < 1 ∨ amzMonth s h16 > 12 ∨ amzDay s h16 < 1 ∨ amzDay s h16 > 31 ∨
+          amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60 := by omega
+      rw [if_pos hbad]
+      have hy_i : (Int64.ofInt (amzYear s h16)).toInt = amzYear s h16 := by
+        have ⟨_, h0⟩ := odinDigitVal_of_digit _ (hdigs 0 (by omega) (by omega) (by omega))
+        have ⟨_, h1⟩ := odinDigitVal_of_digit _ (hdigs 1 (by omega) (by omega) (by omega))
+        have ⟨_, h2⟩ := odinDigitVal_of_digit _ (hdigs 2 (by omega) (by omega) (by omega))
+        have ⟨_, h3⟩ := odinDigitVal_of_digit _ (hdigs 3 (by omega) (by omega) (by omega))
+        exact int64_toInt_ofInt_bounds (by unfold i64MinInt amzYear dec4; omega) (by unfold i64MaxInt amzYear dec4; omega)
+      have hy_ok : ¬(amzYear s h16 < -25252734927766552 ∨ amzYear s h16 > 25252734927766552) := by
+        have ⟨_, h0⟩ := odinDigitVal_of_digit _ (hdigs 0 (by omega) (by omega) (by omega))
+        have ⟨_, h1⟩ := odinDigitVal_of_digit _ (hdigs 1 (by omega) (by omega) (by omega))
+        have ⟨_, h2⟩ := odinDigitVal_of_digit _ (hdigs 2 (by omega) (by omega) (by omega))
+        have ⟨_, h3⟩ := odinDigitVal_of_digit _ (hdigs 3 (by omega) (by omega) (by omega))
+        unfold amzYear dec4; omega
+      unfold odinDatetimeComponentsToOrdinal
+      rw [hy_i, htoM, htoD]
+      simp only [hy_ok, Bool.or_eq_true, decide_eq_true_eq, ↓reduceIte]
+      by_cases hm_bad : amzMonth s h16 < 1 ∨ amzMonth s h16 > 12
+      · simp only [hm_bad, ↓reduceIte, result_bind_ok, result_pure_eq]; rfl
+      · simp only [hm_bad, ↓reduceIte]
+        rw [month_days_eq (amzYear s h16) (amzMonth s h16) (by omega) (by omega)]
+        have hdim_le := gregorianDaysInMonth_le_31 (amzYear s h16) (amzMonth s h16)
+        have hd_bad : amzDay s h16 < 1 ∨ amzDay s h16 > gregorianDaysInMonth (amzYear s h16) (amzMonth s h16) := by omega
+        simp only [hd_bad, ↓reduceIte, result_bind_ok, result_pure_eq]; rfl
+    · have hnotbad : ¬(amzMonth s h16 < 1 ∨ amzMonth s h16 > 12 ∨ amzDay s h16 < 1 ∨ amzDay s h16 > 31 ∨
+          amzHour s h16 > 23 ∨ amzMin s h16 > 59 ∨ amzSec s h16 > 60) := by omega
+      rw [if_neg hnotbad]
+      unfold schema_days_from_civil_checked
+      cases hord : odinDatetimeComponentsToOrdinal (Int64.ofInt (amzYear s h16)) (Int64.ofInt (amzMonth s h16)) (Int64.ofInt (amzDay s h16)) with
+      | ub msg => rfl
+      | ok p =>
+        rcases p with ⟨ord, err⟩
+        simp only [result_bind_ok, result_pure_eq]
+        by_cases herr : (err != (0 : I64)) = true
+        · simp [herr]
+        · simp [herr]
 
 private theorem dec4_bounds (s : OdinString) (h16 : s.size = 16)
     (hdigs : ∀ i (hi : i < 16), i ≠ 8 → i ≠ 15 → isAmzDigit (s[i]'(by omega)) = true) :

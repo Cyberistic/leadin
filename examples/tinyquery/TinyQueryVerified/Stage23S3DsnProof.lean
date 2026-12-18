@@ -504,35 +504,253 @@ private theorem array_extract_split (s : OdinString) (k : Nat) (hk : k ≤ s.siz
 
 /-! ## 1. `http_os.odin:split_uri_key` — Exactness, Laws & Fix-Correctness -/
 
+private theorem firstByteIndexAux_none_forall {s : OdinString} {c : U8} {i rem : Nat}
+    (h : firstByteIndexAux s c i rem = none) :
+    ∀ j (hj : j < s.size), i ≤ j → j < i + rem → s[j]'hj ≠ c := by
+  induction rem generalizing i with
+  | zero => intro _ _ h1 h2; omega
+  | succ k ih =>
+    unfold firstByteIndexAux at h
+    intro j hj h1 h2
+    have hi : i < s.size := by omega
+    simp only [hi, ↓reduceDIte] at h
+    cases hb : (s[i]'hi == c)
+    · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases hji : j = i
+      · subst hji; exact beq_eq_false_iff_ne.mp hb
+      · exact ih h j hj (by omega) (by omega)
+    · simp only [hb, ↓reduceIte] at h; cases h
+
+private theorem firstByteIndexAux_some_none_before {s : OdinString} {c : U8} {i rem k : Nat}
+    (h : firstByteIndexAux s c i rem = some k) :
+    ∀ j (hj : j < s.size), i ≤ j → j < k → s[j]'hj ≠ c := by
+  induction rem generalizing i with
+  | zero => unfold firstByteIndexAux at h; cases h
+  | succ m ih =>
+    unfold firstByteIndexAux at h
+    split at h
+    · rename_i hi
+      cases hb : (s[i]'hi == c)
+      · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h
+        intro j hj h1 h2
+        by_cases hji : j = i
+        · subst hji; exact beq_eq_false_iff_ne.mp hb
+        · exact ih h j hj (by omega) h2
+      · simp only [hb, ↓reduceIte, Option.some.injEq] at h
+        intro j _ h1 h2; omega
+    · cases h
+
+private theorem firstByteIndexAux_none_of_forall {s : OdinString} {c : U8} {i rem : Nat}
+    (h : ∀ j (hj : j < s.size), i ≤ j → j < i + rem → s[j]'hj ≠ c) :
+    firstByteIndexAux s c i rem = none := by
+  induction rem generalizing i with
+  | zero => rfl
+  | succ k ih =>
+    unfold firstByteIndexAux
+    by_cases hi : i < s.size
+    · simp only [hi, ↓reduceDIte]
+      have hne : (s[i]'hi == c) = false := beq_false_of_ne (h i hi (Nat.le_refl _) (by omega))
+      simp only [hne, Bool.false_eq_true, ↓reduceIte]
+      exact ih (fun j hj h1 h2 => h j hj (by omega) (by omega))
+    · simp only [hi, ↓reduceDIte]
+
+private theorem firstByteIndex_extract_none {s : OdinString} {c : U8} (lo hi : Nat)
+    (h : ∀ j (hj : j < s.size), lo ≤ j → j < hi → s[j]'hj ≠ c) :
+    firstByteIndex (s.extract lo hi) c = none := by
+  unfold firstByteIndex
+  apply firstByteIndexAux_none_of_forall
+  intro j hj _ _
+  rw [Array.getElem_extract]
+  have hj_lt : j < min hi s.size - lo := by simpa [Array.size_extract] using hj
+  exact h (lo + j) (by omega) (by omega) (by omega)
+
+private theorem trimLeftSlash_of_slash_at (s : OdinString) (sl : Nat) (hsl : sl < s.size)
+    (hslash : s[sl]'hsl = (47 : U8)) :
+    trimLeftSlash (s.extract sl s.size) = trimLeftSlash (s.extract (sl + 1) s.size) := by
+  unfold trimLeftSlash
+  congr 1
+  have hcons : (s.extract sl s.size).toList = (47 : U8) :: (s.extract (sl + 1) s.size).toList := by
+    apply List.ext_getElem
+    · simp [Array.size_extract]; omega
+    · intro i h1 h2
+      cases i with
+      | zero =>
+        simp only [List.getElem_cons_zero]
+        change (s.extract sl s.size)[0]'(by simpa using h1) = (47 : U8)
+        rw [Array.getElem_extract]; simpa using hslash
+      | succ j =>
+        simp only [List.getElem_cons_succ]
+        change (s.extract sl s.size)[j + 1]'(by simpa using h1) = (s.extract (sl + 1) s.size)[j]'(by simpa using h2)
+        rw [Array.getElem_extract, Array.getElem_extract]
+        congr 1; omega
+  rw [hcons]
+  rfl
+
+private theorem odinNetSplitUrl_no_hash_query (base : OdinString)
+    (hmax : (base.size : Int) ≤ i64MaxInt)
+    (hnoHash : firstByteIndex base (35 : U8) = none)
+    (hnoQuery : firstByteIndex base (63 : U8) = none) :
+    odinNetSplitUrl base = .ok (
+      match firstSubIndex base sColonSlashSlash with
+      | some sep =>
+        let raw_scheme := base.extract 0 sep
+        let rest := base.extract (sep + 3) base.size
+        match firstByteIndex rest (47 : U8) with
+        | some sl => (raw_scheme, rest.extract 0 sl, rest.extract sl rest.size, (), #[])
+        | none => (raw_scheme, rest, #[(47 : U8)], (), #[])
+      | none =>
+        match firstByteIndex base (47 : U8) with
+        | some sl => (#[], base.extract 0 sl, base.extract sl base.size, (), #[])
+        | none => (#[], base, #[(47 : U8)], (), #[])) := by
+  unfold odinNetSplitUrl
+  have hnot_gt : ¬((base.size : Int) > i64MaxInt) := by omega
+  simp only [hnot_gt, ↓reduceIte]
+  have hsep_sz : sColonSlashSlash.size = 3 := rfl
+  have hnoH : ∀ j (hj : j < base.size), base[j]'hj ≠ (35 : U8) :=
+    fun j hj => firstByteIndexAux_none_forall hnoHash j hj (Nat.zero_le _) (by omega)
+  have hnoQ : ∀ j (hj : j < base.size), base[j]'hj ≠ (63 : U8) :=
+    fun j hj => firstByteIndexAux_none_forall hnoQuery j hj (Nat.zero_le _) (by omega)
+  have hi0_eq : (if sColonSlashSlash.size > base.size then (-1 : I64)
+      else odinStringIndexAux base sColonSlashSlash 0 (base.size - sColonSlashSlash.size + 1)) =
+      match firstSubIndex base sColonSlashSlash with
+      | some sep => Int64.ofNat sep
+      | none => (-1 : I64) := by
+    unfold firstSubIndex
+    have hne0 : (sColonSlashSlash.size == 0) = false := rfl
+    simp only [hne0, Bool.false_eq_true, ↓reduceIte]
+    by_cases hgt : sColonSlashSlash.size > base.size
+    · simp only [hgt, ↓reduceIte]
+    · simp only [hgt, ↓reduceIte]
+      rw [odinStringIndexAux_eq]
+      cases firstSubIndexAux base sColonSlashSlash 0 (base.size - sColonSlashSlash.size + 1) <;> rfl
+  change Result.ok (
+    let i0 := if sColonSlashSlash.size > base.size then (-1 : I64)
+      else odinStringIndexAux base sColonSlashSlash 0 (base.size - sColonSlashSlash.size + 1)
+    let (scheme, s1) :=
+      if i0 ≥ (0 : I64) then
+        let k := i0.toInt.toNat
+        (base.extract 0 k, base.extract (k + 3) base.size)
+      else (#[], base)
+    let i1 := odinStringIndexByteAux s1 (35 : U8) 0
+    let (fragment, s2) :=
+      if i1 ≥ (0 : I64) then
+        let k := i1.toInt.toNat
+        (s1.extract (k + 1) s1.size, s1.extract 0 k)
+      else (#[], s1)
+    let i2 := odinStringIndexByteAux s2 (63 : U8) 0
+    let s3 := if i2 ≥ (0 : I64) then s2.extract 0 i2.toInt.toNat else s2
+    let i3 := odinStringIndexByteAux s3 (47 : U8) 0
+    let (host, path) :=
+      if i3 < (0 : I64) then (s3, #[(47 : U8)])
+      else
+        let k := i3.toInt.toNat
+        (s3.extract 0 k, s3.extract k s3.size)
+    (scheme, host, path, (), fragment)) = _
+  rw [hi0_eq]
+  cases hsep : firstSubIndex base sColonSlashSlash with
+  | none =>
+    have hnge : ¬((-1 : I64) ≥ (0 : I64)) := by decide
+    have hb35 : odinStringIndexByteAux base (35 : U8) 0 = (-1 : I64) := by
+      rw [odinStringIndexByteAux_eq base (35 : U8) 0 base.size (by omega)]
+      change (match firstByteIndex base (35 : U8) with | none => (-1 : I64) | some k => Int64.ofNat k) = _
+      rw [hnoHash]
+    have hb63 : odinStringIndexByteAux base (63 : U8) 0 = (-1 : I64) := by
+      rw [odinStringIndexByteAux_eq base (63 : U8) 0 base.size (by omega)]
+      change (match firstByteIndex base (63 : U8) with | none => (-1 : I64) | some k => Int64.ofNat k) = _
+      rw [hnoQuery]
+    have hb47 : odinStringIndexByteAux base (47 : U8) 0 =
+        match firstByteIndex base (47 : U8) with | none => (-1 : I64) | some k => Int64.ofNat k :=
+      odinStringIndexByteAux_eq base (47 : U8) 0 base.size (by omega)
+    simp only [hnge, hb35, hb63, hb47, ↓reduceIte]
+    cases hsl : firstByteIndex base (47 : U8) with
+    | none =>
+      have hlt0 : ((-1 : I64) < (0 : I64)) := by decide
+      simp only [hlt0, ↓reduceIte]
+    | some sl =>
+      have hsl_lt : sl < base.size := (firstByteIndexAux_lt hsl).1
+      have hsl_int : (Int64.ofNat sl).toInt = (sl : Int) := int64_toInt_ofNat (by omega)
+      have hnlt : ¬(Int64.ofNat sl < (0 : I64)) := by
+        rw [int64_lt_iff, hsl_int]; change ¬((sl : Int) < 0); omega
+      simp only [hnlt, ↓reduceIte, hsl_int, Int.toNat_natCast]
+  | some sep =>
+    obtain ⟨hsep_b, _⟩ := firstSubIndex_bounds hsep
+    have hsep_int : (Int64.ofNat sep).toInt = (sep : Int) := int64_toInt_ofNat (by omega)
+    have hge_sep : Int64.ofNat sep ≥ (0 : I64) := by
+      rw [int64_ge_iff, hsep_int]; change (0 : Int) ≤ (sep : Int); omega
+    simp only [hge_sep, ↓reduceIte, hsep_int, Int.toNat_natCast]
+    let rest := base.extract (sep + 3) base.size
+    have hrest_sz : rest.size = base.size - (sep + 3) := by simp [rest, Array.size_extract]
+    have hrest_max : (rest.size : Int) ≤ i64MaxInt := by omega
+    have hrest_noH : firstByteIndex rest (35 : U8) = none :=
+      firstByteIndex_extract_none (sep + 3) base.size (fun j hj _ _ => hnoH j hj)
+    have hrest_noQ : firstByteIndex rest (63 : U8) = none :=
+      firstByteIndex_extract_none (sep + 3) base.size (fun j hj _ _ => hnoQ j hj)
+    have hnge : ¬((-1 : I64) ≥ (0 : I64)) := by decide
+    have hr35 : odinStringIndexByteAux rest (35 : U8) 0 = (-1 : I64) := by
+      rw [odinStringIndexByteAux_eq rest (35 : U8) 0 rest.size (by omega)]
+      change (match firstByteIndex rest (35 : U8) with | none => (-1 : I64) | some k => Int64.ofNat k) = _
+      rw [hrest_noH]
+    have hr63 : odinStringIndexByteAux rest (63 : U8) 0 = (-1 : I64) := by
+      rw [odinStringIndexByteAux_eq rest (63 : U8) 0 rest.size (by omega)]
+      change (match firstByteIndex rest (63 : U8) with | none => (-1 : I64) | some k => Int64.ofNat k) = _
+      rw [hrest_noQ]
+    have hr47 : odinStringIndexByteAux rest (47 : U8) 0 =
+        match firstByteIndex rest (47 : U8) with | none => (-1 : I64) | some k => Int64.ofNat k :=
+      odinStringIndexByteAux_eq rest (47 : U8) 0 rest.size (by omega)
+    change Result.ok (
+      let i1 := odinStringIndexByteAux rest (35 : U8) 0
+      let (fragment, s2) :=
+        if i1 ≥ (0 : I64) then
+          let k := i1.toInt.toNat
+          (rest.extract (k + 1) rest.size, rest.extract 0 k)
+        else (#[], rest)
+      let i2 := odinStringIndexByteAux s2 (63 : U8) 0
+      let s3 := if i2 ≥ (0 : I64) then s2.extract 0 i2.toInt.toNat else s2
+      let i3 := odinStringIndexByteAux s3 (47 : U8) 0
+      let (host, path) :=
+        if i3 < (0 : I64) then (s3, #[(47 : U8)])
+        else
+          let k := i3.toInt.toNat
+          (s3.extract 0 k, s3.extract k s3.size)
+      (base.extract 0 sep, host, path, (), fragment)) = _
+    simp only [hnge, hr35, hr63, hr47, ↓reduceIte]
+    cases hsl : firstByteIndex (base.extract (sep + 3) base.size) (47 : U8) with
+    | none =>
+      have hlt0 : ((-1 : I64) < (0 : I64)) := by decide
+      simp only [rest, hsl, hlt0, ↓reduceIte]
+    | some sl =>
+      have hsl_lt : sl < rest.size := (firstByteIndexAux_lt hsl).1
+      have hsl_int : (Int64.ofNat sl).toInt = (sl : Int) := int64_toInt_ofNat (by omega)
+      have hnlt : ¬(Int64.ofNat sl < (0 : I64)) := by
+        rw [int64_lt_iff, hsl_int]; change ¬((sl : Int) < 0); omega
+      simp only [rest, hsl, hnlt, ↓reduceIte, hsl_int, Int.toNat_natCast]
+
 private theorem split_uri_key_tail (base qpart : OdinString)
     (hascii : isAsciiStr base)
-    (hmax : ((base.size + qpart.size : Nat) : Int) ≤ i64MaxInt) :
+    (hmax : ((base.size + qpart.size : Nat) : Int) ≤ i64MaxInt)
+    (hnoHash : firstByteIndex base (35 : U8) = none)
+    (hnoQuery : firstByteIndex base (63 : U8) = none) :
     (do
-      let sep ← odinStringIndex base sColonSlashSlash
-      if (sep ≤ (0 : I64)) then
+      let __tup_8 ← odinNetSplitUrl base
+      let raw_scheme : OdinString := __tup_8.1
+      let host : OdinString := __tup_8.2.1
+      let raw_path : OdinString := __tup_8.2.2.1
+      if ((raw_scheme == (#[] : OdinString)) || (host == (#[] : OdinString))) then
         return (#[], #[], false)
-      let scheme ← odinStringToLower (← sliceSub base (0 : I64) sep)
-      let rest ← sliceSub base (sep + (3 : I64)) (← sliceLen base)
+      let scheme ← odinStringToLower raw_scheme
+      let after ← odinStringTrimLeft raw_path sSlash
       if ((scheme == sS3) || (scheme == sR2)) then do
-        let sl ← odinStringIndexByte rest (47 : U8)
-        if (sl ≤ (0 : I64)) then
+        if ((← sliceLen after) == (0 : I64)) then
           return (#[], #[], false)
-        let k ← odinStringTrimLeft (← sliceSub rest (sl + (1 : I64)) (← sliceLen rest)) sSlash
-        if ((← sliceLen k) == (0 : I64)) then
-          return (#[], #[], false)
-        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, ← sliceSub rest (0 : I64) sl, qpart] : OdinSlice OdinString), k, true)
+        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, host, qpart] : OdinSlice OdinString), after, true)
       else if ((scheme == sHttp) || (scheme == sHttps)) then do
-        let sl ← odinStringIndexByte rest (47 : U8)
-        if (sl ≤ (0 : I64)) then
-          return (#[], #[], false)
-        let after ← odinStringTrimLeft (← sliceSub rest (sl + (1 : I64)) (← sliceLen rest)) sSlash
         let bsl ← odinStringIndexByte after (47 : U8)
         if (bsl ≤ (0 : I64)) then
           return (#[], #[], false)
         let k ← odinStringTrimLeft (← sliceSub after (bsl + (1 : I64)) (← sliceLen after)) sSlash
         if ((← sliceLen k) == (0 : I64)) then
           return (#[], #[], false)
-        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, ← sliceSub rest (0 : I64) sl, sSlash, ← sliceSub after (0 : I64) bsl, qpart] : OdinSlice OdinString), k, true)
+        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, host, sSlash, ← sliceSub after (0 : I64) bsl, qpart] : OdinSlice OdinString), k, true)
       else pure ()
       return (#[], #[], false)) =
     Result.ok (match firstSubIndex base sColonSlashSlash with
@@ -569,114 +787,108 @@ private theorem split_uri_key_tail (base qpart : OdinString)
       | none => (#[], #[], false)) := by
   have hbase_max : (base.size : Int) ≤ i64MaxInt := by omega
   have h0_i64 : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
-  rw [odinStringIndex_eq base sColonSlashSlash hbase_max, result_bind_ok]
+  rw [odinNetSplitUrl_no_hash_query base hbase_max hnoHash hnoQuery, result_bind_ok]
   cases hsep : firstSubIndex base sColonSlashSlash with
   | none =>
-    have hle : ((-1 : I64) ≤ (0 : I64)) := by decide
-    simp [hle]
+    cases hsl : firstByteIndex base (47 : U8) <;> simp
   | some sep =>
     obtain ⟨hsep_b, _⟩ := firstSubIndex_bounds hsep
     have hsep_sz : sColonSlashSlash.size = 3 := rfl
-    have hsep_int : (Int64.ofNat sep).toInt = (sep : Int) := int64_toInt_ofNat (by omega)
     by_cases hsep0 : sep = 0
-    · subst hsep0; simp
-    · have hnotle : ¬ (Int64.ofNat sep ≤ (0 : I64)) := by
-        rw [int64_le_iff, hsep_int]; change ¬ ((sep : Int) ≤ 0); omega
-      simp only [hsep0, hnotle, ↓reduceIte]
-      have hsub_sch : sliceSub base (0 : I64) (Int64.ofNat sep) = .ok (base.extract 0 sep) :=
-        sliceSub_ok_toInt base _ _ 0 sep rfl hsep_int (Nat.zero_le _) (by omega)
-      rw [hsub_sch, result_bind_ok, odinStringToLower_ascii (isAscii_extract hascii 0 sep), result_bind_ok]
-      have hsep3_int : (Int64.ofNat sep + (3 : I64)).toInt = ((sep + 3 : Nat) : Int) :=
-        int64_add_nat (a := sep) (b := 3) (by omega)
-      rw [sliceLen_ok base hbase_max, result_bind_ok]
-      have hrest_sub : sliceSub base (Int64.ofNat sep + (3 : I64)) (Int64.ofInt (base.size : Int)) =
-          .ok (base.extract (sep + 3) base.size) :=
-        sliceSub_ok_toInt base _ _ (sep + 3) base.size hsep3_int (int64_toInt_ofInt_nat hbase_max) (by omega) (Nat.le_refl _)
-      rw [hrest_sub, result_bind_ok]
+    · subst hsep0
+      have hemp : base.extract 0 0 = #[] := by apply Array.ext <;> simp
+      dsimp only
+      cases hsl : firstByteIndex (base.extract (0 + 3) base.size) (47 : U8) <;>
+        simp [hemp]
+    · have hraw_ne : (base.extract 0 sep == (#[] : OdinString)) = false := by
+        apply beq_false_of_ne; intro heq
+        have hsz := congrArg Array.size heq
+        simp only [Array.size_extract] at hsz
+        have h0 : (#[] : OdinString).size = 0 := rfl
+        omega
       have hsch_sz : (asciiToLowerStr (base.extract 0 sep)).size = sep := by
         unfold asciiToLowerStr; simp [Array.size_extract]; omega
       have hrest_sz : (base.extract (sep + 3) base.size).size = base.size - (sep + 3) := by
         simp [Array.size_extract]
-      generalize asciiToLowerStr (base.extract 0 sep) = scheme at hsch_sz ⊢
-      generalize base.extract (sep + 3) base.size = rest at hrest_sz ⊢
-      have hrest_max : (rest.size : Int) ≤ i64MaxInt := by omega
-      cases hs3 : (scheme == sS3 || scheme == sR2) with
-      | true =>
-        simp only [↓reduceIte]
-        rw [odinStringIndexByte_eq rest (47 : U8) hrest_max, result_bind_ok]
-        cases hsl : firstByteIndex rest (47 : U8) with
-        | none =>
-          have hle1 : ((-1 : I64) ≤ (0 : I64)) := by decide
-          simp [hle1]
-        | some sl =>
-          have hsl_lt : sl < rest.size := (firstByteIndexAux_lt hsl).1
-          have hsl_int : (Int64.ofNat sl).toInt = (sl : Int) := int64_toInt_ofNat (by omega)
-          by_cases hsl0 : sl = 0
-          · subst hsl0; simp
-          · have hnotle1 : ¬ (Int64.ofNat sl ≤ (0 : I64)) := by
-              rw [int64_le_iff, hsl_int]; change ¬ ((sl : Int) ≤ 0); omega
-            simp only [hsl0, hnotle1, ↓reduceIte]
-            have hsl1_int : (Int64.ofNat sl + (1 : I64)).toInt = ((sl + 1 : Nat) : Int) :=
-              int64_add_nat (a := sl) (b := 1) (by omega)
-            rw [sliceLen_ok rest hrest_max, result_bind_ok]
-            have hsub_k : sliceSub rest (Int64.ofNat sl + (1 : I64)) (Int64.ofInt (rest.size : Int)) =
-                .ok (rest.extract (sl + 1) rest.size) :=
-              sliceSub_ok_toInt rest _ _ (sl + 1) rest.size hsl1_int (int64_toInt_ofInt_nat hrest_max) (by omega) (Nat.le_refl _)
-            rw [hsub_k, result_bind_ok, odinStringTrimLeft_slash_ok, result_bind_ok]
-            have hk_sz : (trimLeftSlash (rest.extract (sl + 1) rest.size)).size ≤ rest.size :=
-              Nat.le_trans (trimLeftSlash_size_le _) (by simp [Array.size_extract])
-            generalize trimLeftSlash (rest.extract (sl + 1) rest.size) = k at hk_sz ⊢
-            rw [sliceLen_ok k (by omega), result_bind_ok]
-            by_cases hk0 : k.size = 0
-            · have hk0t : (k.size == 0) = true := beq_iff_eq.mpr hk0
-              have hki0 : (Int64.ofInt (k.size : Int) == (0 : I64)) = true := by rw [hk0, h0_i64]; rfl
+      simp only [hsep0, ↓reduceIte]
+      generalize hrest_def : base.extract (sep + 3) base.size = rest
+      rw [hrest_def] at hrest_sz
+      cases hsl : firstByteIndex rest (47 : U8) with
+      | none =>
+        dsimp only
+        rw [hraw_ne, Bool.false_or]
+        by_cases hr0 : rest.size = 0
+        · have hre : rest = #[] := Array.eq_empty_of_size_eq_zero hr0
+          simp only [hre, beq_self_eq_true, ↓reduceIte]
+          cases (asciiToLowerStr (base.extract 0 sep) == sS3 || asciiToLowerStr (base.extract 0 sep) == sR2) <;>
+            cases (asciiToLowerStr (base.extract 0 sep) == sHttp || asciiToLowerStr (base.extract 0 sep) == sHttps) <;> rfl
+        · have hrne : (rest == (#[] : OdinString)) = false := by
+            apply beq_false_of_ne; intro heq; rw [heq] at hr0; exact hr0 rfl
+          simp only [hrne, Bool.false_eq_true, ↓reduceIte]
+          rw [odinStringToLower_ascii (isAscii_extract hascii 0 sep), result_bind_ok]
+          rw [odinStringTrimLeft_slash_ok, result_bind_ok]
+          have htr : trimLeftSlash #[(47 : U8)] = #[] := rfl
+          have hib0 : odinStringIndexByte (#[] : OdinString) (47 : U8) = .ok (-1 : I64) := by
+            rw [odinStringIndexByte_eq #[] (47 : U8) (le_i64Max_of_lt (by decide))]; rfl
+          rw [htr]
+          cases (asciiToLowerStr (base.extract 0 sep) == sS3 || asciiToLowerStr (base.extract 0 sep) == sR2) <;>
+            cases (asciiToLowerStr (base.extract 0 sep) == sHttp || asciiToLowerStr (base.extract 0 sep) == sHttps)
+          · rfl
+          · simp only [Bool.false_eq_true, ↓reduceIte, hib0, result_bind_ok]; rfl
+          · rfl
+          · rfl
+      | some sl =>
+        dsimp only
+        have ⟨hsl_lt, hsl_eq⟩ := firstByteIndexAux_lt hsl
+        rw [hraw_ne, Bool.false_or]
+        by_cases hsl0 : sl = 0
+        · subst hsl0
+          have hemp : rest.extract 0 0 = #[] := by apply Array.ext <;> simp
+          simp only [hemp, beq_self_eq_true, ↓reduceIte]
+          cases (asciiToLowerStr (base.extract 0 sep) == sS3 || asciiToLowerStr (base.extract 0 sep) == sR2) <;>
+            cases (asciiToLowerStr (base.extract 0 sep) == sHttp || asciiToLowerStr (base.extract 0 sep) == sHttps) <;> rfl
+        · have hhost_ne : (rest.extract 0 sl == (#[] : OdinString)) = false := by
+            apply beq_false_of_ne; intro heq
+            have hsz := congrArg Array.size heq
+            simp only [Array.size_extract] at hsz
+            have h0 : (#[] : OdinString).size = 0 := rfl
+            omega
+          simp only [hsl0, hhost_ne, Bool.false_eq_true, ↓reduceIte]
+          rw [odinStringToLower_ascii (isAscii_extract hascii 0 sep), result_bind_ok]
+          rw [odinStringTrimLeft_slash_ok, result_bind_ok]
+          rw [trimLeftSlash_of_slash_at rest sl hsl_lt hsl_eq]
+          generalize asciiToLowerStr (base.extract 0 sep) = scheme at hsch_sz ⊢
+          have haf_sz : (trimLeftSlash (rest.extract (sl + 1) rest.size)).size ≤ rest.size - (sl + 1) :=
+            Nat.le_trans (trimLeftSlash_size_le _) (by simp [Array.size_extract])
+          generalize trimLeftSlash (rest.extract (sl + 1) rest.size) = after at haf_sz ⊢
+          have haf_max : (after.size : Int) ≤ i64MaxInt := by omega
+          cases hs3 : (scheme == sS3 || scheme == sR2) with
+          | true =>
+            simp only [↓reduceIte]
+            rw [sliceLen_ok after haf_max, result_bind_ok]
+            by_cases hk0 : after.size = 0
+            · have hk0t : (after.size == 0) = true := beq_iff_eq.mpr hk0
+              have hki0 : (Int64.ofInt (after.size : Int) == (0 : I64)) = true := by rw [hk0, h0_i64]; rfl
               simp only [hk0t, hki0, ↓reduceIte, result_pure_eq]
-            · have hk0f : (k.size == 0) = false := beq_false_of_ne hk0
-              have hki0 : (Int64.ofInt (k.size : Int) == (0 : I64)) = false := by
+            · have hk0f : (after.size == 0) = false := beq_false_of_ne hk0
+              have hki0 : (Int64.ofInt (after.size : Int) == (0 : I64)) = false := by
                 apply beq_false_of_ne; intro heq
                 have hti := congrArg Int64.toInt heq
-                rw [int64_toInt_ofInt_nat (by omega)] at hti
+                rw [int64_toInt_ofInt_nat haf_max] at hti
                 have h0t : (0 : I64).toInt = 0 := rfl
                 omega
               simp only [hk0f, hki0, Bool.false_eq_true, ↓reduceIte]
-              have hsub_b : sliceSub rest (0 : I64) (Int64.ofNat sl) = .ok (rest.extract 0 sl) :=
-                sliceSub_ok_toInt rest _ _ 0 sl rfl hsl_int (Nat.zero_le _) (by omega)
-              rw [hsub_b, result_bind_ok]
               have hcat_sz : ((scheme.size + sColonSlashSlash.size + (rest.extract 0 sl).size + qpart.size : Nat) : Int) ≤ i64MaxInt := by
                 simp only [Array.size_extract, hsep_sz]; omega
               rw [odinStringConcatenate_four scheme sColonSlashSlash (rest.extract 0 sl) qpart hcat_sz, result_bind_ok]
               rfl
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        cases hht : (scheme == sHttp || scheme == sHttps) with
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
-        | true =>
-          simp only [↓reduceIte]
-          rw [odinStringIndexByte_eq rest (47 : U8) hrest_max, result_bind_ok]
-          cases hsl : firstByteIndex rest (47 : U8) with
-          | none =>
-            have hle1 : ((-1 : I64) ≤ (0 : I64)) := by decide
-            simp [hle1]
-          | some sl =>
-            have hsl_lt : sl < rest.size := (firstByteIndexAux_lt hsl).1
-            have hsl_int : (Int64.ofNat sl).toInt = (sl : Int) := int64_toInt_ofNat (by omega)
-            by_cases hsl0 : sl = 0
-            · subst hsl0; simp
-            · have hnotle1 : ¬ (Int64.ofNat sl ≤ (0 : I64)) := by
-                rw [int64_le_iff, hsl_int]; change ¬ ((sl : Int) ≤ 0); omega
-              simp only [hsl0, hnotle1, ↓reduceIte]
-              have hsl1_int : (Int64.ofNat sl + (1 : I64)).toInt = ((sl + 1 : Nat) : Int) :=
-                int64_add_nat (a := sl) (b := 1) (by omega)
-              rw [sliceLen_ok rest hrest_max, result_bind_ok]
-              have hsub_af : sliceSub rest (Int64.ofNat sl + (1 : I64)) (Int64.ofInt (rest.size : Int)) =
-                  .ok (rest.extract (sl + 1) rest.size) :=
-                sliceSub_ok_toInt rest _ _ (sl + 1) rest.size hsl1_int (int64_toInt_ofInt_nat hrest_max) (by omega) (Nat.le_refl _)
-              rw [hsub_af, result_bind_ok, odinStringTrimLeft_slash_ok, result_bind_ok]
-              have haf_sz : (trimLeftSlash (rest.extract (sl + 1) rest.size)).size ≤ rest.size - (sl + 1) :=
-                Nat.le_trans (trimLeftSlash_size_le _) (by simp [Array.size_extract])
-              generalize trimLeftSlash (rest.extract (sl + 1) rest.size) = after at haf_sz ⊢
-              have haf_max : (after.size : Int) ≤ i64MaxInt := by omega
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            cases hht : (scheme == sHttp || scheme == sHttps) with
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+            | true =>
+              simp only [↓reduceIte]
               rw [odinStringIndexByte_eq after (47 : U8) haf_max, result_bind_ok]
               cases hbsl : firstByteIndex after (47 : U8) with
               | none =>
@@ -713,11 +925,9 @@ private theorem split_uri_key_tail (base qpart : OdinString)
                       have h0t : (0 : I64).toInt = 0 := rfl
                       omega
                     simp only [hk0f, hki0, Bool.false_eq_true, ↓reduceIte]
-                    have hsub_h : sliceSub rest (0 : I64) (Int64.ofNat sl) = .ok (rest.extract 0 sl) :=
-                      sliceSub_ok_toInt rest _ _ 0 sl rfl hsl_int (Nat.zero_le _) (by omega)
                     have hsub_b : sliceSub after (0 : I64) (Int64.ofNat bsl) = .ok (after.extract 0 bsl) :=
                       sliceSub_ok_toInt after _ _ 0 bsl rfl hbsl_int (Nat.zero_le _) (by omega)
-                    rw [hsub_h, result_bind_ok, hsub_b, result_bind_ok]
+                    rw [hsub_b, result_bind_ok]
                     have hsep_le : sep + 3 ≤ base.size := by rw [hsep_sz] at hsep_b; exact hsep_b
                     have hsl_sz : sSlash.size = 1 := rfl
                     have hcat_sz : ((scheme.size + sColonSlashSlash.size + (rest.extract 0 sl).size + sSlash.size + (after.extract 0 bsl).size + qpart.size : Nat) : Int) ≤ i64MaxInt := by
@@ -726,7 +936,8 @@ private theorem split_uri_key_tail (base qpart : OdinString)
                     rfl
 
 private theorem split_uri_key_after_hash (base0 : OdinString)
-    (hascii : isAsciiStr base0) (hmax : (base0.size : Int) ≤ i64MaxInt) :
+    (hascii : isAsciiStr base0) (hmax : (base0.size : Int) ≤ i64MaxInt)
+    (hnoHash : firstByteIndex base0 (35 : U8) = none) :
     (do
       let mut base : OdinString := base0
       let mut qpart : OdinString := #[]
@@ -737,31 +948,26 @@ private theorem split_uri_key_after_hash (base0 : OdinString)
           qpart := __asgn_6
         let __asgn_7 : OdinString := (← sliceSub base (0 : I64) q)
         base := __asgn_7
-      let sep ← odinStringIndex base sColonSlashSlash
-      if (sep ≤ (0 : I64)) then
+      let __tup_8 ← odinNetSplitUrl base
+      let raw_scheme : OdinString := __tup_8.1
+      let host : OdinString := __tup_8.2.1
+      let raw_path : OdinString := __tup_8.2.2.1
+      if ((raw_scheme == (#[] : OdinString)) || (host == (#[] : OdinString))) then
         return (#[], #[], false)
-      let scheme ← odinStringToLower (← sliceSub base (0 : I64) sep)
-      let rest ← sliceSub base (sep + (3 : I64)) (← sliceLen base)
+      let scheme ← odinStringToLower raw_scheme
+      let after ← odinStringTrimLeft raw_path sSlash
       if ((scheme == sS3) || (scheme == sR2)) then do
-        let sl ← odinStringIndexByte rest (47 : U8)
-        if (sl ≤ (0 : I64)) then
+        if ((← sliceLen after) == (0 : I64)) then
           return (#[], #[], false)
-        let k ← odinStringTrimLeft (← sliceSub rest (sl + (1 : I64)) (← sliceLen rest)) sSlash
-        if ((← sliceLen k) == (0 : I64)) then
-          return (#[], #[], false)
-        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, ← sliceSub rest (0 : I64) sl, qpart] : OdinSlice OdinString), k, true)
+        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, host, qpart] : OdinSlice OdinString), after, true)
       else if ((scheme == sHttp) || (scheme == sHttps)) then do
-        let sl ← odinStringIndexByte rest (47 : U8)
-        if (sl ≤ (0 : I64)) then
-          return (#[], #[], false)
-        let after ← odinStringTrimLeft (← sliceSub rest (sl + (1 : I64)) (← sliceLen rest)) sSlash
         let bsl ← odinStringIndexByte after (47 : U8)
         if (bsl ≤ (0 : I64)) then
           return (#[], #[], false)
         let k ← odinStringTrimLeft (← sliceSub after (bsl + (1 : I64)) (← sliceLen after)) sSlash
         if ((← sliceLen k) == (0 : I64)) then
           return (#[], #[], false)
-        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, ← sliceSub rest (0 : I64) sl, sSlash, ← sliceSub after (0 : I64) bsl, qpart] : OdinSlice OdinString), k, true)
+        return (← odinStringConcatenate (#[scheme, sColonSlashSlash, host, sSlash, ← sliceSub after (0 : I64) bsl, qpart] : OdinSlice OdinString), k, true)
       else pure ()
       return (#[], #[], false)) =
     Result.ok (let (base, qpart) :=
@@ -801,12 +1007,14 @@ private theorem split_uri_key_after_hash (base0 : OdinString)
           else (#[], #[], false)
       | none => (#[], #[], false)) := by
   dsimp only
+  have hnoH0 : ∀ j (hj : j < base0.size), base0[j]'hj ≠ (35 : U8) :=
+    fun j hj => firstByteIndexAux_none_forall hnoHash j hj (Nat.zero_le _) (by omega)
   rw [odinStringIndexByte_eq base0 (63 : U8) hmax, result_bind_ok]
   cases hq : firstByteIndex base0 (63 : U8) with
   | none =>
     have hge : ¬ ((-1 : I64) ≥ (0 : I64)) := by decide
     simp only [hge, ↓reduceIte]
-    exact split_uri_key_tail base0 #[] hascii (by simp; omega)
+    exact split_uri_key_tail base0 #[] hascii (by simp; omega) hnoHash hq
   | some q =>
     have hq_lt : q < base0.size := (firstByteIndexAux_lt hq).1
     have hq_int : (Int64.ofNat q).toInt = (q : Int) := int64_toInt_ofNat (by omega)
@@ -814,6 +1022,10 @@ private theorem split_uri_key_after_hash (base0 : OdinString)
       rw [int64_ge_iff, hq_int]; change (0 : Int) ≤ (q : Int); omega
     have hq1_int : (Int64.ofNat q + (1 : I64)).toInt = ((q + 1 : Nat) : Int) :=
       int64_add_nat (a := q) (b := 1) (by omega)
+    have hbase_noH : firstByteIndex (base0.extract 0 q) (35 : U8) = none :=
+      firstByteIndex_extract_none 0 q (fun j hj _ _ => hnoH0 j hj)
+    have hbase_noQ : firstByteIndex (base0.extract 0 q) (63 : U8) = none :=
+      firstByteIndex_extract_none 0 q (fun j hj h1 h2 => firstByteIndexAux_some_none_before hq j hj h1 h2)
     simp only [hge_q, ↓reduceIte]
     rw [sliceLen_ok base0 hmax, result_bind_ok]
     have hq_sub2 : sliceSub base0 (0 : I64) (Int64.ofNat q) = .ok (base0.extract 0 q) :=
@@ -827,13 +1039,13 @@ private theorem split_uri_key_after_hash (base0 : OdinString)
         sliceSub_ok_toInt base0 _ _ q base0.size hq_int (int64_toInt_ofInt_nat hmax) (by omega) (Nat.le_refl _)
       rw [result_bind_ok, hq_sub1, result_bind_ok, hq_sub2, result_bind_ok]
       exact split_uri_key_tail (base0.extract 0 q) (base0.extract q base0.size)
-        (isAscii_extract hascii 0 q) (by simp [Array.size_extract]; omega)
+        (isAscii_extract hascii 0 q) (by simp [Array.size_extract]; omega) hbase_noH hbase_noQ
     · have hnlt_i : ¬ ((Int64.ofNat q + (1 : I64)) < Int64.ofInt (base0.size : Int)) := by
         rw [int64_lt_iff, hq1_int, int64_toInt_ofInt_nat hmax]; omega
       simp only [hq1, hnlt_i, ↓reduceIte]
       rw [hq_sub2, result_bind_ok]
       exact split_uri_key_tail (base0.extract 0 q) #[]
-        (isAscii_extract hascii 0 q) (by simp [Array.size_extract]; omega)
+        (isAscii_extract hascii 0 q) (by simp [Array.size_extract]; omega) hbase_noH hbase_noQ
 
 /-- Universal exact specification and UB-freedom of patched `http_os.odin:split_uri_key` on ASCII URIs. -/
 theorem split_uri_key_exact (uri : OdinString)
@@ -849,7 +1061,7 @@ theorem split_uri_key_exact (uri : OdinString)
   | none =>
     have hge : ¬ ((-1 : I64) ≥ (0 : I64)) := by decide
     simp only [hge, ↓reduceIte]
-    exact split_uri_key_after_hash (odinStringTrimSpace uri) htrim_a htrim_max
+    exact split_uri_key_after_hash (odinStringTrimSpace uri) htrim_a htrim_max hh
   | some h =>
     have hh_lt : h < (odinStringTrimSpace uri).size := (firstByteIndexAux_lt hh).1
     have hh_int : (Int64.ofNat h).toInt = (h : Int) := int64_toInt_ofNat (by omega)
@@ -860,8 +1072,10 @@ theorem split_uri_key_exact (uri : OdinString)
         .ok ((odinStringTrimSpace uri).extract 0 h) :=
       sliceSub_ok_toInt (odinStringTrimSpace uri) _ _ 0 h rfl hh_int (Nat.zero_le _) (by omega)
     rw [hh_sub, result_bind_ok]
+    have hbase0_noH : firstByteIndex ((odinStringTrimSpace uri).extract 0 h) (35 : U8) = none :=
+      firstByteIndex_extract_none 0 h (fun j hj h1 h2 => firstByteIndexAux_some_none_before hh j hj h1 h2)
     exact split_uri_key_after_hash ((odinStringTrimSpace uri).extract 0 h)
-      (isAscii_extract htrim_a 0 h) (by simp [Array.size_extract]; omega)
+      (isAscii_extract htrim_a 0 h) (by simp [Array.size_extract]; omega) hbase0_noH
 
 /-- Structural invariants of patched `split_uri_key`:
     (1) accepted URIs yield non-empty keys (`key.size > 0`) that NEVER start with `'/'`,
@@ -1546,35 +1760,12 @@ theorem sigv4_uri_encode_invariants :
   · rw [sigv4_uri_encode_exact _ _ (le_i64Max_of_lt (by decide))]; rfl
   · rw [sigv4_uri_encode_exact _ _ (le_i64Max_of_lt (by decide))]; rfl
 
--- Exact specification of `sigv4_uri_decode`
+-- Exact specification of fuel-free `sigv4_uri_decode` (via `entity.percent_decode`)
 
-private theorem uriDecodeList_cons_ne37 {c : U8} (hne : c ≠ (37 : U8)) (rest : List U8) :
-    uriDecodeList (c :: rest) = c :: uriDecodeList rest := by
-  cases rest with
-  | nil => rfl
-  | cons a r1 =>
-    cases r1 with
-    | nil => rfl
-    | cons b r2 =>
-      conv => lhs; unfold uriDecodeList
-      simp [beq_false_of_ne hne]
-
-private theorem uriDecodeList_pct_cons (h1 h2 : U8) (rest : List U8) :
-    uriDecodeList ((37 : U8) :: h1 :: h2 :: rest) =
-      let r := odinHexDecodeSequence #[h1, h2]
-      if r.2 then r.1 :: uriDecodeList rest
-      else (37 : U8) :: uriDecodeList (h1 :: h2 :: rest) := by
-  conv => lhs; unfold uriDecodeList
-  rfl
-
-private theorem sliceSub_two_bytes (s : OdinString) (i : Nat) (hi : i + 2 < s.size)
-    (hmax : (s.size : Int) ≤ i64MaxInt) :
-    sliceSub s (Int64.ofNat i + (1 : I64)) (Int64.ofNat i + (3 : I64)) =
-      .ok #[s[i + 1]'(by omega), s[i + 2]'(by omega)] := by
-  have h1 : (Int64.ofNat i + (1 : I64)).toInt = ((i + 1 : Nat) : Int) := int64_add_nat (a := i) (b := 1) (by omega)
-  have h3 : (Int64.ofNat i + (3 : I64)).toInt = ((i + 3 : Nat) : Int) := int64_add_nat (a := i) (b := 3) (by omega)
-  rw [sliceSub_ok_toInt s _ _ (i + 1) (i + 3) h1 h3 (by omega) (by omega)]
-  apply congrArg Result.ok
+private theorem extract_two_of_lt (s : OdinString) (i : Nat) (hi : i + 2 < s.size) :
+    s.extract (i + 1) (min (i + 3) s.size) = #[s[i + 1]'(by omega), s[i + 2]'(by omega)] := by
+  have hmin : min (i + 3) s.size = i + 3 := Nat.min_eq_left (by omega)
+  rw [hmin]
   apply Array.ext
   · simp [Array.size_extract]; omega
   · intro j hj1 hj2
@@ -1585,61 +1776,42 @@ private theorem sliceSub_two_bytes (s : OdinString) (i : Nat) (hi : i + 2 < s.si
     | 1, _ => rfl
     | _ + 2, h => omega
 
-private def uriDecodeCond (s : OdinString) (st : OdinString × I64) : Result Bool := do
-  let (_, i) := st
-  pure (i < (← sliceLen s))
+private theorem hexDecode_short_false (a : OdinString) (h : a.size < 2) :
+    (odinHexDecodeSequence a).2 = false := by
+  unfold odinHexDecodeSequence
+  have hnot2 : ¬(2 ≤ a.size) := by omega
+  have hne2 : ¬(a.size = 2) := by omega
+  simp [hnot2, hne2]
 
-private def uriDecodeBody (s : OdinString) (st : OdinString × I64) :
-    Result (LoopStep (OdinString × I64) OdinString) := do
-  let (b0, i0) := st
-  let mut b : OdinString := b0
-  let mut i : I64 := i0
-  if (← (if ((← sliceGet s i) == (37 : U8)) then (do pure (decide (((i + (2 : I64)) < (← sliceLen s))))) else pure false)) then do
-    let __tup_14 := odinHexDecodeSequence (← sliceSub s (i + (1 : I64)) (i + (3 : I64)))
-    let mut v : U8 := __tup_14.1
-    let mut ok : OdinBool := __tup_14.2
-    if ok then do
-      b := b.push v
-      let __asgn_15 : I64 := (3 : I64)
-      let __upd_16 : I64 := i + __asgn_15
-      i := __upd_16
-      return LoopStep.cont (b, i)
-  b := b.push (← sliceGet s i)
-  let __asgn_17 : I64 := (1 : I64)
-  let __upd_18 : I64 := i + __asgn_17
-  i := __upd_18
-  return LoopStep.cont (b, i)
-
-private theorem uri_decode_loop_eq (s : OdinString) (i : Nat) (acc : OdinString) (fuel : Nat)
-    (hi_le : i ≤ s.size) (hfuel : fuel ≥ s.size - i + 1)
-    (hmax : (s.size : Int) ≤ i64MaxInt - 2) :
-    whileLoop fuel (uriDecodeCond s) (uriDecodeBody s) (acc, Int64.ofNat i) =
-      .ok (.done ((acc.toList ++ uriDecodeList (s.toList.drop i)).toArray, Int64.ofNat s.size)) := by
-  induction fuel generalizing i acc with
-  | zero => omega
-  | succ f ih =>
-    unfold whileLoop
-    have hsmax : (s.size : Int) ≤ i64MaxInt := by omega
-    have hi_int : (Int64.ofNat i).toInt = (i : Int) := int64_toInt_ofNat (by omega)
-    have hsz_int : (Int64.ofInt (s.size : Int)).toInt = (s.size : Int) := int64_toInt_ofInt_nat hsmax
-    by_cases hlt : i < s.size
-    · have hcond : uriDecodeCond s (acc, Int64.ofNat i) = .ok true := by
-        unfold uriDecodeCond
-        rw [sliceLen_ok s hsmax]
-        have hp : Int64.ofNat i < Int64.ofInt (s.size : Int) :=
-          (int64_lt_iff _ _).mpr (by rw [hi_int, hsz_int]; omega)
-        simp [decide_eq_true hp]
-      have hdrop : s.toList.drop i = s[i]'hlt :: s.toList.drop (i + 1) := by
-        have hg : s.toList[i]'(by simpa using hlt) = s[i]'hlt := rfl
-        rw [← hg]; exact List.drop_eq_getElem_cons (by simpa using hlt)
-      have hi1 : Int64.ofNat i + (1 : I64) = Int64.ofNat (i + 1) :=
-        int64_ofNat_add_const i 1 (by omega)
-      have hget : sliceGet s (Int64.ofNat i) = .ok (s[i]'hlt) :=
-        sliceGet_ok_toInt s _ i hi_int hlt
-      by_cases hpct : (s[i]'hlt == (37 : U8)) = true
-      · have h37 : s[i]'hlt = (37 : U8) := beq_iff_eq.mp hpct
-        have hi2_int : (Int64.ofNat i + (2 : I64)).toInt = ((i + 2 : Nat) : Int) :=
-          int64_add_nat (a := i) (b := 2) (by omega)
+private theorem percent_decode_loop_eq (s : OdinString) (i rem : Nat) (acc : OdinString) (escaped : Bool)
+    (hrem : s.size - i ≤ rem)
+    (hacc_noesc : escaped = false → acc.toList = s.toList.take i) :
+    let res := odinEntityPercentDecodeLoop s i acc escaped rem
+    match uriDecodeOptList (s.toList.drop i) with
+    | some tail => res.2.2 = (0 : I64) ∧ res.1 = (acc.toList ++ tail).toArray
+    | none => res.2.2 = (1 : I64) := by
+  induction rem generalizing i acc escaped with
+  | zero =>
+    have hi_ge : s.size ≤ i := by omega
+    have hdrop : s.toList.drop i = [] := List.drop_eq_nil_iff.mpr (by simp; omega)
+    rw [hdrop]
+    unfold odinEntityPercentDecodeLoop uriDecodeOptList
+    cases escaped with
+    | true => simp
+    | false =>
+      have htake : s.toList.take i = s.toList := List.take_of_length_le (by simp; omega)
+      simp [hacc_noesc rfl, htake]
+  | succ k ih =>
+    unfold odinEntityPercentDecodeLoop
+    by_cases hi : i < s.size
+    · simp only [hi, ↓reduceDIte]
+      have hdrop : s.toList.drop i = s[i]'hi :: s.toList.drop (i + 1) := by
+        have hg : s.toList[i]'(by simpa using hi) = s[i]'hi := rfl
+        rw [← hg]; exact List.drop_eq_getElem_cons (by simpa using hi)
+      rw [hdrop]
+      unfold uriDecodeOptList
+      by_cases hpct : (s[i]'hi == (37 : U8)) = true
+      · simp only [hpct, ↓reduceIte]
         by_cases hroom : i + 2 < s.size
         · have hdrop1 : s.toList.drop (i + 1) =
               s[i + 1]'(by omega) :: s[i + 2]'(by omega) :: s.toList.drop (i + 3) := by
@@ -1650,94 +1822,79 @@ private theorem uri_decode_loop_eq (s : OdinString) (i : Nat) (acc : OdinString)
               have hg : s.toList[i + 2]'(by simpa using hroom) = s[i + 2]'(by omega) := rfl
               rw [← hg]; exact List.drop_eq_getElem_cons (by simpa using hroom)
             rw [h1, h2]
-          have hdrop3 : s.toList.drop i =
-              (37 : U8) :: s[i + 1]'(by omega) :: s[i + 2]'(by omega) :: s.toList.drop (i + 3) := by
-            rw [hdrop, h37, hdrop1]
-          have hroom_b : decide (Int64.ofNat i + (2 : I64) < Int64.ofInt (s.size : Int)) = true :=
-            decide_eq_true ((int64_lt_iff _ _).mpr (by rw [hi2_int, hsz_int]; omega))
-          have hsub := sliceSub_two_bytes s i hroom hsmax
-          by_cases hdec : (odinHexDecodeSequence #[s[i + 1]'(by omega), s[i + 2]'(by omega)]).2 = true
-          · have hi3 : Int64.ofNat i + (3 : I64) = Int64.ofNat (i + 3) :=
-              int64_ofNat_add_const i 3 (by omega)
-            have hbody : uriDecodeBody s (acc, Int64.ofNat i) =
-                .ok (.cont (acc.push (odinHexDecodeSequence #[s[i + 1]'(by omega), s[i + 2]'(by omega)]).1, Int64.ofNat (i + 3))) := by
-              unfold uriDecodeBody
-              simp only [bind, pure, hget, hpct, ↓reduceIte, sliceLen_ok s hsmax, hroom_b]
-              rw [hsub]
-              simp only [hdec, ↓reduceIte, hi3]
-            simp only [bind, hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody]
-            rw [ih (i + 3) _ (by omega) (by omega), hdrop3, uriDecodeList_pct_cons]
-            simp only [hdec, ↓reduceIte]
-            congr 1; congr 1; congr 1
-            apply Array.toList_inj.mp; simp [List.append_assoc]
-          · have hbody : uriDecodeBody s (acc, Int64.ofNat i) =
-                .ok (.cont (acc.push (s[i]'hlt), Int64.ofNat (i + 1))) := by
-              unfold uriDecodeBody
-              simp only [bind, pure, hget, hpct, ↓reduceIte, sliceLen_ok s hsmax, hroom_b]
-              rw [hsub]
-              simp only [hdec, Bool.false_eq_true, ↓reduceIte, hi1]
-            simp only [bind, hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody]
-            rw [ih (i + 1) _ (by omega) (by omega), hdrop3, uriDecodeList_pct_cons]
-            simp only [hdec, Bool.false_eq_true, ↓reduceIte]
-            congr 1; congr 1; congr 1
-            apply Array.toList_inj.mp
-            rw [hdrop1, h37]; simp [List.append_assoc]
-        · have hroom_b : decide (Int64.ofNat i + (2 : I64) < Int64.ofInt (s.size : Int)) = false :=
-            decide_eq_false (fun h => by have := (int64_lt_iff _ _).mp h; rw [hi2_int, hsz_int] at this; omega)
-          have hbody : uriDecodeBody s (acc, Int64.ofNat i) =
-              .ok (.cont (acc.push (s[i]'hlt), Int64.ofNat (i + 1))) := by
-            unfold uriDecodeBody
-            simp only [bind, pure, hget, hpct, ↓reduceIte, sliceLen_ok s hsmax, hroom_b,
-              Bool.false_eq_true, hi1]
-          simp only [bind, hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody]
-          rw [ih (i + 1) _ (by omega) (by omega)]
-          congr 1; congr 1; congr 1
-          apply Array.toList_inj.mp
+          rw [hdrop1, extract_two_of_lt s i hroom]
+          dsimp only
+          cases hdec : (odinHexDecodeSequence #[s[i + 1]'(by omega), s[i + 2]'(by omega)]).2 with
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+          | true =>
+            simp only [↓reduceIte]
+            have hnext := ih (i + 3) (acc.push (odinHexDecodeSequence #[s[i + 1]'(by omega), s[i + 2]'(by omega)]).1) true (by omega) (fun h => by cases h)
+            cases htail : uriDecodeOptList (s.toList.drop (i + 3)) with
+            | none =>
+              rw [htail] at hnext; simpa using hnext
+            | some tl =>
+              rw [htail] at hnext
+              refine ⟨hnext.1, ?_⟩
+              rw [hnext.2]
+              apply Array.toList_inj.mp; simp [List.append_assoc]
+        · have hshort : (s.extract (i + 1) (min (i + 3) s.size)).size < 2 := by
+            simp [Array.size_extract]; omega
+          have hdec_f : (odinHexDecodeSequence (s.extract (i + 1) (min (i + 3) s.size))).2 = false :=
+            hexDecode_short_false _ hshort
+          simp only [hdec_f, Bool.false_eq_true, ↓reduceIte]
           have hlen_tail : (s.toList.drop (i + 1)).length < 2 := by simp [List.length_drop]; omega
-          have hdec_short : uriDecodeList (s.toList.drop i) = s[i]'hlt :: uriDecodeList (s.toList.drop (i + 1)) := by
-            rw [hdrop]
-            cases ht : s.toList.drop (i + 1) with
-            | nil => simp [uriDecodeList]
-            | cons a rest =>
-              cases rest with
-              | nil => simp [uriDecodeList]
-              | cons b rest2 => simp [ht] at hlen_tail; omega
-          rw [hdec_short]; simp [List.append_assoc]
-      · have hne37 : s[i]'hlt ≠ (37 : U8) := fun h => hpct (beq_iff_eq.mpr h)
-        have hbody : uriDecodeBody s (acc, Int64.ofNat i) =
-            .ok (.cont (acc.push (s[i]'hlt), Int64.ofNat (i + 1))) := by
-          unfold uriDecodeBody
-          simp only [bind, pure, hget, hpct, Bool.false_eq_true, ↓reduceIte, hi1]
-        simp only [bind, hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody]
-        rw [ih (i + 1) _ (by omega) (by omega), hdrop, uriDecodeList_cons_ne37 hne37]
-        congr 1; congr 1; congr 1
-        apply Array.toList_inj.mp; simp [List.append_assoc]
-    · have hi_eq : i = s.size := by omega
-      subst hi_eq
-      have hcond : uriDecodeCond s (acc, Int64.ofNat s.size) = .ok false := by
-        unfold uriDecodeCond
-        rw [sliceLen_ok s hsmax]
-        have hf : decide (Int64.ofNat s.size < Int64.ofInt (s.size : Int)) = false :=
-          decide_eq_false (fun h => by have := (int64_lt_iff _ _).mp h; rw [hi_int, hsz_int] at this; omega)
-        simp [hf]
-      have hdrop : s.toList.drop s.size = [] := List.drop_eq_nil_iff.mpr (by simp)
-      simp [bind, hcond, hdrop, uriDecodeList]
+          cases ht : s.toList.drop (i + 1) with
+          | nil => simp
+          | cons a rest =>
+            cases rest with
+            | nil => simp
+            | cons b rest2 => simp [ht] at hlen_tail; omega
+      · simp only [hpct, Bool.false_eq_true, ↓reduceIte]
+        have htake_step : escaped = false → (acc.push (s[i]'hi)).toList = s.toList.take (i + 1) := by
+          intro hne
+          rw [Array.toList_push, hacc_noesc hne, List.take_succ_eq_append_getElem (by simpa using hi)]
+          rfl
+        have hnext := ih (i + 1) (acc.push (s[i]'hi)) escaped (by omega) htake_step
+        cases htail : uriDecodeOptList (s.toList.drop (i + 1)) with
+        | none =>
+          rw [htail] at hnext; simpa using hnext
+        | some tl =>
+          rw [htail] at hnext
+          refine ⟨hnext.1, ?_⟩
+          rw [hnext.2]
+          apply Array.toList_inj.mp; simp [List.append_assoc]
+    · have hdrop : s.toList.drop i = [] := List.drop_eq_nil_iff.mpr (by simp; omega)
+      rw [hdrop]
+      simp only [hi, ↓reduceDIte]
+      unfold uriDecodeOptList
+      cases escaped with
+      | true => simp
+      | false =>
+        have htake : s.toList.take i = s.toList := List.take_of_length_le (by simp; omega)
+        simp [hacc_noesc rfl, htake]
 
-/-- Universal exact specification and UB-freedom of `sigv4.odin:uri_decode`
-    (for `len(s) ≤ i64Max - 2` and `fuel ≥ len(s) + 1`). -/
-theorem sigv4_uri_decode_exact (fuel : Nat) (s : OdinString)
-    (hmax : (s.size : Int) ≤ i64MaxInt - 2)
-    (hfuel : fuel ≥ s.size + 1) :
-    sigv4_uri_decode fuel s = .ok (uriDecodeSpec s) := by
-  unfold sigv4_uri_decode uriDecodeSpec
-  have hloop := uri_decode_loop_eq s 0 #[] fuel (Nat.zero_le _) (by omega) hmax
+/-- Universal fuel-free exact specification and UB-freedom of `sigv4.odin:uri_decode`
+    (for `len(s) ≤ i64Max - 2`). -/
+theorem sigv4_uri_decode_exact (s : OdinString)
+    (hmax : (s.size : Int) ≤ i64MaxInt - 2) :
+    sigv4_uri_decode s = .ok (uriDecodeSpec s) := by
+  unfold sigv4_uri_decode odinEntityPercentDecode uriDecodeSpec
+  have hngt : ¬((s.size : Int) > i64MaxInt - 2) := by omega
+  simp only [hngt, ↓reduceIte, result_bind_ok]
+  have hloop := percent_decode_loop_eq s 0 s.size #[] false (by omega) (fun _ => rfl)
   simp only [List.drop_zero, List.nil_append] at hloop
-  change (do
-    match ← whileLoop fuel (uriDecodeCond s) (uriDecodeBody s) (#[], Int64.ofNat 0) with
-    | .ret r => return r
-    | .done d => return d.1) = .ok (uriDecodeList s.toList).toArray
-  rw [hloop]
-  rfl
+  cases hopt : uriDecodeOptList s.toList with
+  | none =>
+    rw [hopt] at hloop
+    dsimp only at hloop
+    rw [hloop]
+    simp
+  | some out =>
+    rw [hopt] at hloop
+    dsimp only at hloop
+    rw [hloop.1, hloop.2]
+    cases (odinEntityPercentDecodeLoop s 0 #[] false s.size).2.1 <;> rfl
 
 private theorem digitVal_hexUpperByte (n : Nat) (hn : n < 16) :
     odinDigitVal (hexUpperByte n) = n := by
@@ -1796,8 +1953,8 @@ private theorem hexDecode_hexUpper_pair (c : U8) :
   rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   omega
 
-private theorem uriDecodeList_uriEncodeList (enc : Bool) (l : List U8) :
-    uriDecodeList (uriEncodeList enc l) = l := by
+private theorem uriDecodeOptList_uriEncodeList (enc : Bool) (l : List U8) :
+    uriDecodeOptList (uriEncodeList enc l) = some l := by
   induction l with
   | nil => rfl
   | cons c rest ih =>
@@ -1808,44 +1965,42 @@ private theorem uriDecodeList_uriEncodeList (enc : Bool) (l : List U8) :
       have hne37 : c ≠ (37 : U8) := by
         intro h37; subst h37
         simp [isUriUnreserved] at hc
-      rw [uriDecodeList_cons_ne37 hne37, ih]
+      unfold uriDecodeOptList
+      simp [beq_false_of_ne hne37, ih]
     · simp only [hc, Bool.false_eq_true, ↓reduceIte, List.cons_append, List.nil_append]
-      rw [uriDecodeList_pct_cons, hexDecode_hexUpper_pair c]
-      simp [ih]
+      unfold uriDecodeOptList
+      simp only [beq_self_eq_true, ↓reduceIte, hexDecode_hexUpper_pair c, ih, Option.map_some]
 
-/-- Universal lossless round-trip theorem: for EVERY arbitrary byte array `s` and BOTH
+/-- Universal fuel-free lossless round-trip theorem: for EVERY arbitrary byte array `s` and BOTH
     `encode_slash` modes, `uri_decode (uri_encode s encode_slash) = s` with zero UB. -/
-theorem sigv4_uri_decode_encode_roundtrip (fuel : Nat) (s : OdinString) (encode_slash : Bool)
-    (hmax : ((3 * s.size : Nat) : Int) ≤ i64MaxInt - 2)
-    (hfuel : fuel ≥ 3 * s.size + 1) :
-    (sigv4_uri_encode s encode_slash >>= sigv4_uri_decode fuel) = .ok s := by
+theorem sigv4_uri_decode_encode_roundtrip (s : OdinString) (encode_slash : Bool)
+    (hmax : ((3 * s.size : Nat) : Int) ≤ i64MaxInt - 2) :
+    (sigv4_uri_encode s encode_slash >>= sigv4_uri_decode) = .ok s := by
   have hsmax : (s.size : Int) ≤ i64MaxInt := by omega
   rw [sigv4_uri_encode_exact s encode_slash hsmax]
-  change sigv4_uri_decode fuel (uriEncodeSpec s encode_slash) = .ok s
+  change sigv4_uri_decode (uriEncodeSpec s encode_slash) = .ok s
   have henc_sz : (uriEncodeSpec s encode_slash).size ≤ 3 * s.size := by
     simpa [uriEncodeSpec] using (uriEncodeList_len_bounds encode_slash s.toList).2
-  rw [sigv4_uri_decode_exact fuel (uriEncodeSpec s encode_slash) (by omega) (by omega)]
+  rw [sigv4_uri_decode_exact (uriEncodeSpec s encode_slash) (by omega)]
   apply congrArg Result.ok
   unfold uriDecodeSpec uriEncodeSpec
   have htl : (uriEncodeList encode_slash s.toList).toArray.toList = uriEncodeList encode_slash s.toList := by simp
-  rw [htl, uriDecodeList_uriEncodeList]
+  rw [htl, uriDecodeOptList_uriEncodeList]
 
-/-- Machine-checked counterexamples for real URL/query-param decoding bugs in `sigv4.odin:uri_decode`
-    (called directly by `http_os.odin:parse_dsn` on every query parameter key & value):
-    1. NUL-byte injection: `"%00"` decodes to raw NUL byte `#[0]` (passed into `curl` C-string argv!).
-    2. CRLF header/URL injection: `"a%0d%0ab"` decodes raw `\r\n` into DSN query params.
-    3. `'+'` preservation: `"a+b"` stays `"a+b"` (path semantics instead of form-query `+` -> space).
-    4. Malformed/truncated percent escapes silently accepted without error:
-       `"%ZZ"`, `"%2"`, `"%"`, and `"%0x"` (stripped `"0x"` prefix edge case in `hex.decode_sequence`). -/
+/-- Machine-checked edge-case & bug vectors for `sigv4.odin:uri_decode` (now delegating to
+    `core:encoding/entity.percent_decode` with all-or-nothing fallback to `s` on malformed `%`):
+    1. NUL-byte injection (`"%00"` -> `#[0]`), 2. CRLF (`"a%0d%0ab"` -> `"a\r\nb"`),
+    3. `'+'` preservation (`"a+b"` -> `"a+b"`),
+    4. Malformed/truncated percent escapes fall back to original string (`"%ZZ"`, `"%2"`, `"%"`, `"%0x"`). -/
 theorem sigv4_uri_decode_bugs :
-    sigv4_uri_decode 10 strPctNul = .ok #[(0 : U8)] ∧
-    sigv4_uri_decode 20 strPctCrlf = .ok strCrlf ∧
-    sigv4_uri_decode 10 strPlus = .ok strPlus ∧
-    sigv4_uri_decode 10 strPctZZ = .ok strPctZZ ∧
-    sigv4_uri_decode 10 strPct2 = .ok strPct2 ∧
-    sigv4_uri_decode 10 strPct = .ok strPct ∧
-    sigv4_uri_decode 10 strPct0x = .ok strPct0x := by
+    sigv4_uri_decode strPctNul = .ok #[(0 : U8)] ∧
+    sigv4_uri_decode strPctCrlf = .ok strCrlf ∧
+    sigv4_uri_decode strPlus = .ok strPlus ∧
+    sigv4_uri_decode strPctZZ = .ok strPctZZ ∧
+    sigv4_uri_decode strPct2 = .ok strPct2 ∧
+    sigv4_uri_decode strPct = .ok strPct ∧
+    sigv4_uri_decode strPct0x = .ok strPct0x := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
-    (rw [sigv4_uri_decode_exact _ _ (le_i64Max2_of_lt (by decide)) (by decide)]; decide +kernel)
+    (rw [sigv4_uri_decode_exact _ (le_i64Max2_of_lt (by decide))]; decide +kernel)
 
 end TinyQueryVerified.Stage23S3DsnProof

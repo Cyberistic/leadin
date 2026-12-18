@@ -69,6 +69,10 @@ def hasAliasPrefixSpec (name alias : OdinString) : Bool :=
     (name[alias.size]'(by omega) == (46 : U8)) && hasPrefixSpec name alias
   else false
 
+/-- Pure ASCII string predicate (`< 128` for every byte), matching `strings.equal_fold` domain. -/
+def isAsciiStr (s : OdinString) : Prop :=
+  ∀ j (hj : j < s.size), s[j]'hj < (128 : U8)
+
 /-- ASCII uppercase-to-lowercase byte fold (total on all bytes `0..255`). -/
 def asciiLowerByte (b : U8) : U8 :=
   if (b >= (65 : U8)) && (b <= (90 : U8)) then b + (32 : U8) else b

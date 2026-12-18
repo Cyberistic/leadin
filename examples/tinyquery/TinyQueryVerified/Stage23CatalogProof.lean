@@ -288,11 +288,17 @@ private theorem esc_sql_str_loop_eq (s : OdinString) (hmax : (s.size : Int) ≤ 
     (cur rem : Nat) (acc : OdinString) (hsum : cur + rem = s.size) :
     rangeLoopNat (cur : Int) rem acc
       (fun (i : I64) (__bst_3 : OdinString) => do
-        let __do_lift ← sliceGet s i
-        if (__do_lift == (0 : U8)) = true then pure (LoopStep.cont __bst_3)
-        else if (__do_lift == (92 : U8)) = true then pure (LoopStep.cont (__bst_3 ++ (#[(92 : U8), (92 : U8)] : OdinString)))
-        else if (__do_lift == (39 : U8)) = true then pure (LoopStep.cont (__bst_3 ++ (#[(39 : U8), (39 : U8)] : OdinString)))
-        else pure (LoopStep.cont (__bst_3.push __do_lift))) =
+        let mut b : OdinString := __bst_3
+        let __sw_4 : U8 := (← sliceGet (s) (i))
+        if ((__sw_4 == (0 : U8))) then do
+          pure ()
+        else if ((__sw_4 == (92 : U8))) then do
+          b := b ++ ((#[(92 : U8), (92 : U8)] : OdinString))
+        else if ((__sw_4 == (39 : U8))) then do
+          b := b ++ ((#[(39 : U8), (39 : U8)] : OdinString))
+        else do
+          b := b.push ((← sliceGet (s) (i)))
+        return LoopStep.cont b) =
     .ok ((LoopOut.done ((acc.toList ++ escSqlBytes (s.toList.drop cur)).toArray)) : LoopOut OdinString OdinString) := by
   induction rem generalizing cur acc with
   | zero =>
@@ -309,8 +315,8 @@ private theorem esc_sql_str_loop_eq (s : OdinString) (hmax : (s.size : Int) ≤ 
     have hstep : ((cur : Int) + 1) = ((cur + 1 : Nat) : Int) := by omega
     by_cases h0 : s[cur]'hlt = (0 : U8)
     · have h0t : (s[cur]'hlt == (0 : U8)) = true := beq_iff_eq.mpr h0
-      simp only [h0t, ↓reduceIte]
-      rw [result_pure_eq, result_bind_ok, hstep]
+      simp only [h0t, ↓reduceIte, result_pure_eq, result_bind_ok]
+      rw [hstep]
       exact ih (cur + 1) acc (by omega)
     · have h0f : (s[cur]'hlt == (0 : U8)) = false := beq_false_of_ne h0
       simp only [h0f, Bool.false_eq_true, ↓reduceIte]
@@ -330,7 +336,7 @@ private theorem esc_sql_str_loop_eq (s : OdinString) (hmax : (s.size : Int) ≤ 
           simp [Array.toList_append, List.append_assoc]
         · have h39f : (s[cur]'hlt == (39 : U8)) = false := beq_false_of_ne h39
           simp only [h39f, Bool.false_eq_true, ↓reduceIte]
-          rw [result_pure_eq, result_bind_ok, hstep]; dsimp only
+          rw [result_bind_ok, result_pure_eq, result_bind_ok, hstep]; dsimp only
           rw [ih (cur + 1) (acc.push (s[cur]'hlt)) (by omega)]
           simp [Array.toList_push, List.append_assoc]
 

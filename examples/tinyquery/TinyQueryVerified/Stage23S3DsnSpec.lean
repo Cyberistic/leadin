@@ -195,19 +195,23 @@ def uriEncodeList (encode_slash : Bool) : List U8 → List U8
 def uriEncodeSpec (s : OdinString) (encode_slash : Bool) : OdinString :=
   (uriEncodeList encode_slash s.toList).toArray
 
-def uriDecodeList : List U8 → List U8
-  | [] => []
-  | c :: h1 :: h2 :: rest =>
+def uriDecodeOptList : List U8 → Option (List U8)
+  | [] => some []
+  | c :: rest =>
     if c == (37 : U8) then
-      let r := odinHexDecodeSequence #[h1, h2]
-      if r.2 then r.1 :: uriDecodeList rest
-      else c :: uriDecodeList (h1 :: h2 :: rest)
-    else c :: uriDecodeList (h1 :: h2 :: rest)
-  | c :: rest => c :: uriDecodeList rest
+      match rest with
+      | h1 :: h2 :: tail =>
+        let r := odinHexDecodeSequence #[h1, h2]
+        if r.2 then (uriDecodeOptList tail).map (r.1 :: ·) else none
+      | _ => none
+    else
+      (uriDecodeOptList rest).map (c :: ·)
 
-/-- Pure specification of `sigv4.odin:uri_decode`. -/
+/-- Pure specification of `sigv4.odin:uri_decode` (all-or-nothing via `entity.percent_decode`). -/
 def uriDecodeSpec (s : OdinString) : OdinString :=
-  (uriDecodeList s.toList).toArray
+  match uriDecodeOptList s.toList with
+  | some out => out.toArray
+  | none => s
 
 /-- Helper DB constructor for `full_s3_key` tests. -/
 def mkDBWithPrefix (pfx : OdinString) : DB :=

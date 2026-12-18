@@ -372,7 +372,73 @@ theorem scan_parts_agrees_with_table_alias :
       rfl
     rw [htr]; rfl
 
-/-! ## 4. `has_alias_prefix` (`join_elim.odin:23`) -/
+private theorem int64_sub_one_nat {n : Nat} (hmax : (n : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (n : Int) - (1 : I64)).toInt = (n : Int) - 1 := by
+  rw [Int64.toInt_sub, int64_toInt_ofInt_nat hmax]
+  have h1 : (1 : I64).toInt = 1 := rfl
+  rw [h1]
+  unfold i64MaxInt at hmax
+  rw [Int.bmod_eq_of_le (by omega) (by omega)]
+
+private theorem isAscii_extract {s : OdinString} (hs : isAsciiStr s) (lo hi : Nat) :
+    isAsciiStr (s.extract lo hi) := by
+  intro j hj
+  rw [Array.getElem_extract]
+  exact hs (lo + j) (by simp only [Array.size_extract] at hj; omega)
+
+private theorem isAscii_const {s : OdinString} (h : s.toList.all (fun b => decide (b < (128 : U8))) = true) :
+    isAsciiStr s := by
+  intro j hj
+  have hmem : s[j]'hj ∈ s.toList := List.mem_iff_getElem.mpr ⟨j, by simpa using hj, rfl⟩
+  exact decide_eq_true_eq.mp (List.all_eq_true.mp h _ hmem)
+
+private theorem odinAsciiEqualFoldAux_eq_asciiEqSliceAtAux (text alias : OdinString) (i j rem : Nat)
+    (hbound : i + alias.size ≤ text.size) (hrem : j + rem = alias.size) :
+    odinAsciiEqualFoldAux (text.extract i (i + alias.size)) alias j rem =
+      asciiEqSliceAtAux text alias i j rem := by
+  induction rem generalizing j with
+  | zero => rfl
+  | succ rem ih =>
+    unfold odinAsciiEqualFoldAux asciiEqSliceAtAux
+    have hsz : (text.extract i (i + alias.size)).size = alias.size := by
+      simp only [Array.size_extract]; omega
+    have h1 : i + j < text.size := by omega
+    have h2 : j < alias.size := by omega
+    have h12 : j < (text.extract i (i + alias.size)).size ∧ j < alias.size := ⟨by omega, h2⟩
+    simp only [h12, h1, h2, and_self, ↓reduceDIte]
+    rw [Array.getElem_extract]
+    have hlo : ∀ b : U8, odinAsciiToLower b = asciiLowerByte b := fun _ => rfl
+    rw [hlo, hlo]
+    cases heq : (asciiLowerByte (text[i + j]'h1) == asciiLowerByte (alias[j]'h2))
+    · have hne : (asciiLowerByte (text[i + j]'h1) != asciiLowerByte (alias[j]'h2)) = true := by simp [bne, heq]
+      simp [hne]
+    · have hne : (asciiLowerByte (text[i + j]'h1) != asciiLowerByte (alias[j]'h2)) = false := by simp [bne, heq]
+      simp only [hne, Bool.false_eq_true, ↓reduceIte]
+      exact ih (j + 1) (by omega)
+
+private theorem odinStringEqualFold_extract (text alias : OdinString) (i : Nat)
+    (ht : isAsciiStr text) (ha : isAsciiStr alias)
+    (hbound : i + alias.size ≤ text.size) :
+    odinStringEqualFold (text.extract i (i + alias.size)) alias = .ok (asciiEqSliceAt text alias i) := by
+  unfold odinStringEqualFold asciiEqSliceAt
+  have hno_any : ∀ (u : OdinString), isAsciiStr u → u.any (fun b => b >= (128 : UInt8)) = false := by
+    intro u hu
+    rw [Array.any_eq_false]
+    intro j hj hge
+    have hlt := hu j hj
+    have h1 : u[j].toNat < 128 := UInt8.lt_iff_toNat_lt.mp hlt
+    have h2 : (128 : UInt8).toNat ≤ u[j].toNat := UInt8.le_iff_toNat_le.mp (decide_eq_true_eq.mp hge)
+    have h128 : (128 : UInt8).toNat = 128 := rfl
+    omega
+  have h1 := hno_any (text.extract i (i + alias.size)) (isAscii_extract ht i (i + alias.size))
+  have h2 := hno_any alias ha
+  have hsz : (text.extract i (i + alias.size)).size = alias.size := by
+    simp only [Array.size_extract]; omega
+  rw [h1, h2]
+  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, hsz, bne_self_eq_false]
+  exact congrArg Result.ok (odinAsciiEqualFoldAux_eq_asciiEqSliceAtAux text alias i 0 alias.size hbound (Nat.zero_add _))
+
+/-! ## 4. `has_alias_prefix` (`join_elim.odin:18`) -/
 
 /-- Exact specification of `join_elim.has_alias_prefix` on all bounded strings (zero UB),
     guarding both empty alias and trailing dot without column name. -/
@@ -387,50 +453,37 @@ theorem has_alias_prefix_exact (name alias : OdinString)
   by_cases hapos : 0 < alias.size
   · have hpos64 : Int64.ofInt (alias.size : Int) > (0 : I64) := hpos_iff.mpr hapos
     simp only [hpos64, ↓reduceIte, sliceLen_ok name hn, result_bind_ok, result_pure_eq]
-    have hgt_iff : (Int64.ofInt (name.size : Int) > Int64.ofInt (alias.size : Int)) ↔ alias.size < name.size := by
-      rw [int64_gt_iff, int64_toInt_ofInt_nat hn, int64_toInt_ofInt_nat ha]; omega
-    by_cases hgt : alias.size < name.size
-    · have hgt64 : decide (Int64.ofInt (name.size : Int) > Int64.ofInt (alias.size : Int)) = true :=
-        decide_eq_true (hgt_iff.mpr hgt)
-      simp only [hgt64, ↓reduceIte, result_bind_ok, result_pure_eq]
-      have hsub_toInt : (Int64.ofInt (name.size : Int) - Int64.ofInt (alias.size : Int)).toInt =
-          ((name.size - alias.size : Nat) : Int) :=
-        int64_sub_nat (by omega) hn
-      have h1i : (1 : I64).toInt = 1 := by decide
-      have hdiff_iff : (Int64.ofInt (name.size : Int) - Int64.ofInt (alias.size : Int) > (1 : I64)) ↔
-          alias.size + 1 < name.size := by
-        rw [int64_gt_iff, hsub_toInt, h1i]; omega
-      by_cases hlt1 : alias.size + 1 < name.size
-      · have hdiff64 : decide (Int64.ofInt (name.size : Int) - Int64.ofInt (alias.size : Int) > (1 : I64)) = true :=
-          decide_eq_true (hdiff_iff.mpr hlt1)
-        have hboth : 0 < alias.size ∧ alias.size + 1 < name.size := ⟨hapos, hlt1⟩
-        simp only [hdiff64, hboth, and_self, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
-        rw [sliceGet_ok_toInt name (Int64.ofInt (alias.size : Int)) alias.size (int64_toInt_ofInt_nat ha) hgt]
-        simp only [result_bind_ok, result_pure_eq]
-        cases (name[alias.size]'hgt == (46 : U8)) with
-        | true =>
-          simp only [↓reduceIte, Bool.true_and, strings_has_prefix_exact name alias hn ha, result_bind_ok, result_pure_eq]
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_bind_ok, result_pure_eq]
-      · have hdiff64 : decide (Int64.ofInt (name.size : Int) - Int64.ofInt (alias.size : Int) > (1 : I64)) = false :=
-          decide_eq_false (fun h => hlt1 (hdiff_iff.mp h))
-        have hnotboth : ¬ (0 < alias.size ∧ alias.size + 1 < name.size) := by omega
-        simp only [hdiff64, hnotboth, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
-    · have hgt64 : decide (Int64.ofInt (name.size : Int) > Int64.ofInt (alias.size : Int)) = false :=
-        decide_eq_false (fun h => hgt (hgt_iff.mp h))
+    have hlt_iff : (Int64.ofInt (alias.size : Int) < Int64.ofInt (name.size : Int) - (1 : I64)) ↔
+        alias.size + 1 < name.size := by
+      rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat ha, int64_sub_one_nat hn]; omega
+    by_cases hlt1 : alias.size + 1 < name.size
+    · have hlt64 : decide (Int64.ofInt (alias.size : Int) < Int64.ofInt (name.size : Int) - (1 : I64)) = true :=
+        decide_eq_true (hlt_iff.mpr hlt1)
+      have hboth : 0 < alias.size ∧ alias.size + 1 < name.size := ⟨hapos, hlt1⟩
+      have hgt : alias.size < name.size := by omega
+      simp only [hlt64, hboth, and_self, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
+      rw [sliceGet_ok_toInt name (Int64.ofInt (alias.size : Int)) alias.size (int64_toInt_ofInt_nat ha) hgt]
+      simp only [result_bind_ok, result_pure_eq]
+      cases (name[alias.size]'hgt == (46 : U8)) with
+      | true =>
+        simp only [↓reduceIte, Bool.true_and, strings_has_prefix_exact name alias hn ha, result_bind_ok, result_pure_eq]
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_bind_ok, result_pure_eq]
+    · have hlt64 : decide (Int64.ofInt (alias.size : Int) < Int64.ofInt (name.size : Int) - (1 : I64)) = false :=
+        decide_eq_false (fun h => hlt1 (hlt_iff.mp h))
       have hnotboth : ¬ (0 < alias.size ∧ alias.size + 1 < name.size) := by omega
-      simp only [hgt64, hnotboth, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
+      simp only [hlt64, hnotboth, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
   · have hpos64 : ¬ (Int64.ofInt (alias.size : Int) > (0 : I64)) := fun h => hapos (hpos_iff.mp h)
     have hnotboth : ¬ (0 < alias.size ∧ alias.size + 1 < name.size) := by omega
     simp only [hpos64, hnotboth, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
 
-/-! ## 5. `has_alias_ref` (`join_elim.odin:29`) -/
+/-! ## 5. `has_alias_ref` (`join_elim.odin:24`, fuel-free!) -/
 
-/-- Empty alias or `text.size ≤ alias.size + 1` always yields `.ok false` regardless of fuel (zero UB). -/
-theorem has_alias_ref_empty_or_short_false (fuel : Nat) (text alias : OdinString)
+/-- Empty alias or `text.size ≤ alias.size + 1` always yields `.ok false` (unconditionally, even on non-ASCII, zero UB). -/
+theorem has_alias_ref_empty_or_short_false (text alias : OdinString)
     (ht : (text.size : Int) ≤ i64MaxInt) (ha : (alias.size : Int) ≤ i64MaxInt)
     (h : alias.size = 0 ∨ text.size ≤ alias.size + 1) :
-    has_alias_ref fuel text alias = .ok false := by
+    has_alias_ref text alias = .ok false := by
   unfold has_alias_ref
   rw [sliceLen_ok alias ha]
   simp only [result_bind_ok]
@@ -446,323 +499,156 @@ theorem has_alias_ref_empty_or_short_false (fuel : Nat) (text alias : OdinString
         have := congrArg Int64.toInt heq
         rw [int64_toInt_ofInt_nat ha] at this
         change (alias.size : Int) = 0 at this; omega
+      have hge64 : Int64.ofInt (alias.size : Int) ≥ Int64.ofInt (text.size : Int) - (1 : I64) := by
+        rw [int64_ge_iff, int64_toInt_ofInt_nat ha, int64_sub_one_nat ht]; omega
       simp only [hbeq, Bool.false_eq_true, ↓reduceIte, sliceLen_ok text ht,
-                 result_bind_ok, result_pure_eq]
-      by_cases hle0 : text.size ≤ alias.size
-      · have hle64 : decide (Int64.ofInt (text.size : Int) ≤ Int64.ofInt (alias.size : Int)) = true := by
-          rw [decide_eq_true_eq, Int64.le_iff_toInt_le, int64_toInt_ofInt_nat ht, int64_toInt_ofInt_nat ha]; omega
-        simp only [hle64, ↓reduceIte, result_pure_eq, result_bind_ok]
-      · have hle64 : decide (Int64.ofInt (text.size : Int) ≤ Int64.ofInt (alias.size : Int)) = false := by
-          rw [decide_eq_false_iff_not, Int64.le_iff_toInt_le, int64_toInt_ofInt_nat ht, int64_toInt_ofInt_nat ha]; omega
-        have hsub_toInt : (Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int)).toInt =
-            ((text.size - alias.size : Nat) : Int) := int64_sub_nat (by omega) ht
-        have h1i : (1 : I64).toInt = 1 := by decide
-        have hdiff_le : decide (Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int) ≤ (1 : I64)) = true := by
-          rw [decide_eq_true_eq, Int64.le_iff_toInt_le, hsub_toInt, h1i]; omega
-        simp only [hle64, Bool.false_eq_true, ↓reduceIte, sliceLen_ok text ht, sliceLen_ok alias ha,
-                   result_bind_ok, result_pure_eq, hdiff_le]
+                 hge64, decide_true, result_bind_ok, result_pure_eq]
 
-/-- Universal fix-correctness theorem for former Stage 20 empty-alias bug (`join_elim.odin:23`):
+/-- Universal fix-correctness theorem for former Stage 20 empty-alias bug (`join_elim.odin:18`):
     `has_alias_prefix` now ALWAYS rejects empty aliases (`∀ name, has_alias_prefix name #[] = .ok false`),
     and rejects trailing-dot `"c."`, matching `has_alias_ref`! -/
-theorem has_alias_prefix_empty_false (fuel : Nat) :
+theorem has_alias_prefix_empty_false :
     (∀ name : OdinString, (name.size : Int) ≤ i64MaxInt → has_alias_prefix name #[] = .ok false) ∧
     has_alias_prefix #[(46 : U8), 105, 100] #[] = .ok false ∧
     has_alias_prefix #[(99 : U8), 46] #[(99 : U8)] = .ok false ∧
-    has_alias_ref fuel #[(46 : U8), 105, 100] #[] = .ok false := by
+    has_alias_ref #[(46 : U8), 105, 100] #[] = .ok false := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · intro name hn
     rw [has_alias_prefix_exact name #[] hn (by decide)]
     unfold hasAliasPrefixSpec; simp
   · rw [has_alias_prefix_exact _ _ (by decide) (by decide)]; rfl
   · rw [has_alias_prefix_exact _ _ (by decide) (by decide)]; rfl
-  · exact has_alias_ref_empty_or_short_false fuel _ #[] (by decide) (by decide) (Or.inl rfl)
+  · exact has_alias_ref_empty_or_short_false _ #[] (by decide) (by decide) (Or.inl rfl)
 
-private def asciiMatchRangeBody (text alias : OdinString) :
-    I64 → (I64 × I64 × OdinBool) → Result (LoopStep (I64 × I64 × OdinBool) OdinBool) :=
-  fun (j : I64) (__bst_13 : (I64 × I64 × OdinBool)) => do
-    let (__bst_13_i, __bst_13_limit, __bst_13_matched) := __bst_13
-    let mut i : I64 := __bst_13_i
-    let mut limit : I64 := __bst_13_limit
-    let mut matched : OdinBool := __bst_13_matched
-    let __init_14 : U8 := (← sliceGet (text) ((i + j)))
-    let mut a : U8 := __init_14
-    let __init_15 : U8 := (← sliceGet (alias) (j))
-    let mut b : U8 := __init_15
-    if ((a >= (65 : U8)) && (a <= (90 : U8))) then do
-      let __asgn_16 : U8 := (32 : U8)
-      let __upd_17 : U8 := (a + __asgn_16)
-      a := __upd_17
-    if ((b >= (65 : U8)) && (b <= (90 : U8))) then do
-      let __asgn_18 : U8 := (32 : U8)
-      let __upd_19 : U8 := (b + __asgn_18)
-      b := __upd_19
-    if (a != b) then do
-      let __asgn_20 : OdinBool := false
-      matched := __asgn_20
-      return LoopStep.brk (i, limit, matched)
-    return LoopStep.cont (i, limit, matched)
-
-private theorem rangeLoopNat_asciiMatch (text alias : OdinString) (i lim j rem : Nat)
-    (ht : (text.size : Int) ≤ i64MaxInt)
-    (hi : i + alias.size + 1 < text.size)
-    (hrem : j + rem = alias.size) :
-    rangeLoopNat (j : Int) rem (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), true)
-      (asciiMatchRangeBody text alias) =
-    .ok (.done (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), asciiEqSliceAtAux text alias i j rem)) := by
-  induction rem generalizing j with
-  | zero =>
-    unfold rangeLoopNat asciiEqSliceAtAux
-    rfl
-  | succ rem ih =>
-    unfold rangeLoopNat asciiEqSliceAtAux
-    have h1 : i + j < text.size := by omega
-    have h2 : j < alias.size := by omega
-    simp only [h1, h2, ↓reduceDIte]
-    have hadd_toInt : (Int64.ofInt (i : Int) + Int64.ofInt (j : Int)).toInt = ((i + j : Nat) : Int) :=
-      int64_add_nat (by omega)
-    have hget1 := sliceGet_ok_toInt text (Int64.ofInt (i : Int) + Int64.ofInt (j : Int)) (i + j) hadd_toInt h1
-    have hget2 := sliceGet_ok_toInt alias (Int64.ofInt (j : Int)) j (int64_toInt_ofInt_nat (by omega)) h2
-    have hbody : asciiMatchRangeBody text alias (Int64.ofInt (j : Int))
-        (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), true) =
-        if asciiLowerByte (text[i + j]'h1) != asciiLowerByte (alias[j]'h2) then
-          .ok (.brk (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), false))
-        else
-          .ok (.cont (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), true)) := by
-      unfold asciiMatchRangeBody asciiLowerByte
-      simp only [hget1, hget2, result_bind_ok]
-      by_cases ha_up : ((text[i + j]'h1 >= (65 : U8)) && (text[i + j]'h1 <= (90 : U8))) = true <;>
-      by_cases hb_up : ((alias[j]'h2 >= (65 : U8)) && (alias[j]'h2 <= (90 : U8))) = true <;>
-      simp only [ha_up, hb_up, ↓reduceIte, Bool.false_eq_true, result_pure_eq, result_bind_ok] <;>
-      split <;> rfl
-    rw [hbody]
-    cases hne : (asciiLowerByte (text[i + j]'h1) != asciiLowerByte (alias[j]'h2)) with
-    | true =>
-      simp only [↓reduceIte, result_bind_ok]
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
-      have hcast : ((j : Int) + 1) = ((j + 1 : Nat) : Int) := by omega
-      rw [hcast]
-      exact ih (j + 1) (by omega)
-
-private def hasAliasRefWhileCond : (I64 × I64) → Result Bool :=
-  fun (__cst_7 : (I64 × I64)) => do
-    let (__cst_7_i, __cst_7_limit) := __cst_7
-    let i : I64 := __cst_7_i
-    let limit : I64 := __cst_7_limit
-    pure ((i < limit))
-
-private def hasAliasRefWhileBody (text alias : OdinString) :
-    (I64 × I64) → Result (LoopStep (I64 × I64) OdinBool) :=
-  fun (__bst_8 : (I64 × I64)) => do
-    let (__bst_8_i, __bst_8_limit) := __bst_8
-    let mut i : I64 := __bst_8_i
-    let mut limit : I64 := __bst_8_limit
-    if ((← sliceGet (text) ((i + (← sliceLen (alias))))) != (46 : U8)) then do
-      let __asgn_9 : I64 := (1 : I64)
-      let __upd_10 : I64 := (i + __asgn_9)
-      i := __upd_10
-      return LoopStep.cont (i, limit)
-    let __init_11 : OdinBool := true
-    let mut matched : OdinBool := __init_11
-    match ← rangeLoop ((0 : I64)) ((← sliceLen (alias))) (i, limit, matched)
-      (asciiMatchRangeBody text alias) with
-    | .ret __lret_21 => return LoopStep.ret __lret_21
-    | .done __ldone_22 => do
-      let (__ldone_22_i, __ldone_22_limit, __ldone_22_matched) := __ldone_22
-      i := __ldone_22_i
-      limit := __ldone_22_limit
-      matched := __ldone_22_matched
-    if (!(matched)) then do
-      let __asgn_23 : I64 := (1 : I64)
-      let __upd_24 : I64 := (i + __asgn_23)
-      i := __upd_24
-      return LoopStep.cont (i, limit)
+private def hasAliasRefStep (text alias : OdinString) :
+    I64 → Unit → Result (LoopStep Unit OdinBool) :=
+  fun (i : I64) (__bst_6 : Unit) => do
+    if (← (if ((← sliceGet (text) ((i + (← sliceLen (alias))))) != (46 : U8)) then pure true else (do pure ((!((← odinStringEqualFold ((← sliceSub (text) (i) ((i + (← sliceLen (alias)))))) (alias)))))))) then do
+      return LoopStep.cont ()
     if (i == (0 : I64)) then do
       return LoopStep.ret (true)
-    let __init_25 : U8 := (← sliceGet (text) ((i - (1 : I64))))
-    let mut prev : U8 := __init_25
-    let __init_26 : OdinBool := (((((((prev >= (97 : U8)) && (prev <= (122 : U8)))) || (((prev >= (65 : U8)) && (prev <= (90 : U8))))) || (((prev >= (48 : U8)) && (prev <= (57 : U8))))) || (prev == (95 : U8))) || (prev == (46 : U8)))
-    let mut is_ident : OdinBool := __init_26
+    let __init_7 : U8 := (← sliceGet (text) ((i - (1 : I64))))
+    let mut prev : U8 := __init_7
+    let __init_8 : OdinBool := (((((((prev >= (97 : U8)) && (prev <= (122 : U8)))) || (((prev >= (65 : U8)) && (prev <= (90 : U8))))) || (((prev >= (48 : U8)) && (prev <= (57 : U8))))) || (prev == (95 : U8))) || (prev == (46 : U8)))
+    let mut is_ident : OdinBool := __init_8
     if (!(is_ident)) then do
       return LoopStep.ret (true)
-    let __asgn_27 : I64 := (1 : I64)
-    let __upd_28 : I64 := (i + __asgn_27)
-    i := __upd_28
-    return LoopStep.cont (i, limit)
+    return LoopStep.cont ()
 
-private theorem whileLoop_hasAliasRef (fuel : Nat) (text alias : OdinString) (i : Nat)
+private theorem hasAliasRefStep_eq (text alias : OdinString) (i : Nat)
     (ht : (text.size : Int) ≤ i64MaxInt) (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hapos : 0 < alias.size) (hi : i ≤ text.size - alias.size - 1)
-    (hgt1 : alias.size + 1 < text.size)
-    (hfuel : (text.size - alias.size - 1) - i + 1 ≤ fuel) :
-    let lim := text.size - alias.size - 1
-    whileLoop fuel hasAliasRefWhileCond (hasAliasRefWhileBody text alias)
-      (Int64.ofInt (i : Int), Int64.ofInt (lim : Int)) =
-    if hasAliasRefFrom text alias i (lim - i) then
-      .ok (.ret true)
-    else
-      .ok (.done (Int64.ofInt (lim : Int), Int64.ofInt (lim : Int))) := by
-  induction fuel generalizing i with
-  | zero => omega
-  | succ fuel' ih =>
-    intro lim
-    rw [whileLoop]
-    have hlim_le : (lim : Int) ≤ i64MaxInt := by omega
-    have hlt_iff : (Int64.ofInt (i : Int) < Int64.ofInt (lim : Int)) ↔ i < lim := by
-      rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat (by omega), int64_toInt_ofInt_nat hlim_le]; omega
-    have hcond_eq : hasAliasRefWhileCond (Int64.ofInt (i : Int), Int64.ofInt (lim : Int)) =
-        .ok (decide (Int64.ofInt (i : Int) < Int64.ofInt (lim : Int))) := rfl
-    rw [hcond_eq, result_bind_ok]
-    by_cases hlt : i < lim
-    · have hcond : decide (Int64.ofInt (i : Int) < Int64.ofInt (lim : Int)) = true :=
-        decide_eq_true (hlt_iff.mpr hlt)
-      simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      have hrem : lim - i = (lim - (i + 1)) + 1 := by omega
-      rw [hrem]
-      unfold hasAliasRefFrom hasAliasRefAt
-      have hlt_text : i + alias.size + 1 < text.size := by omega
-      have hlt_dot : i + alias.size < text.size := by omega
-      simp only [hlt_text, ↓reduceDIte]
-      have hadd_toInt : (Int64.ofInt (i : Int) + Int64.ofInt (alias.size : Int)).toInt = ((i + alias.size : Nat) : Int) :=
-        int64_add_nat (by omega)
-      have h1eq : (1 : Int64) = Int64.ofInt ((1 : Nat) : Int) := rfl
-      have hstep_i : Int64.ofInt (i : Int) + (1 : Int64) = Int64.ofInt ((i + 1 : Nat) : Int) := by
-        rw [h1eq]; exact int64_add_nat_eq (by omega)
-      have hget_dot := sliceGet_ok_toInt text (Int64.ofInt (i : Int) + Int64.ofInt (alias.size : Int))
-        (i + alias.size) hadd_toInt hlt_dot
-      have hbody_step :
-          hasAliasRefWhileBody text alias (Int64.ofInt (i : Int), Int64.ofInt (lim : Int)) =
-          if (text[i + alias.size]'hlt_dot == (46 : U8)) && asciiEqSliceAt text alias i then
-            if h0 : i = 0 then .ok (.ret true)
-            else if !isAliasBoundaryIdent (text[i - 1]'(by omega)) then .ok (.ret true)
-            else .ok (.cont (Int64.ofInt ((i + 1 : Nat) : Int), Int64.ofInt (lim : Int)))
-          else .ok (.cont (Int64.ofInt ((i + 1 : Nat) : Int), Int64.ofInt (lim : Int))) := by
-        unfold hasAliasRefWhileBody
-        rw [sliceLen_ok alias ha]
-        simp only [result_bind_ok, hget_dot]
-        cases hdot : (text[i + alias.size]'hlt_dot == (46 : U8)) with
-        | false =>
-          have hdot_ne : (text[i + alias.size]'hlt_dot != (46 : U8)) = true := by simp [bne, hdot]
-          simp only [hdot_ne, ↓reduceIte, Bool.false_and, Bool.false_eq_true, result_bind_ok, result_pure_eq, hstep_i]
-        | true =>
-          have hdot_ne : (text[i + alias.size]'hlt_dot != (46 : U8)) = false := by simp [bne, hdot]
-          simp only [hdot_ne, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-          have hrl : rangeLoop (0 : I64) (Int64.ofInt (alias.size : Int))
-              (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), true) (asciiMatchRangeBody text alias) =
-              .ok (.done (Int64.ofInt (i : Int), Int64.ofInt (lim : Int), asciiEqSliceAt text alias i)) := by
-            unfold rangeLoop asciiEqSliceAt
-            have h0i : (0 : I64).toInt = 0 := rfl
-            have hlt0 : (0 : Int) < (alias.size : Int) := by omega
-            simp only [h0i, int64_toInt_ofInt_nat ha, hlt0, ↓reduceIte, Int.sub_zero, Int.toNat_natCast]
-            exact rangeLoopNat_asciiMatch text alias i lim 0 alias.size ht hlt_text (by omega)
-          rw [hrl]
-          simp only [result_bind_ok]
-          cases hmatch : asciiEqSliceAt text alias i with
-          | false =>
-            simp only [Bool.not_false, ↓reduceIte, Bool.false_eq_true, result_bind_ok, result_pure_eq, hstep_i]
-          | true =>
-            simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-            by_cases hi0 : i = 0
-            · have hbeq0 : (Int64.ofInt (i : Int) == (0 : I64)) = true := by simp [hi0]
-              rw [hbeq0]
-              simp only [hi0, ↓reduceIte, ↓reduceDIte, result_bind_ok, result_pure_eq]
-            · have hbeq0 : (Int64.ofInt (i : Int) == (0 : I64)) = false := by
-                rw [beq_eq_false_iff_ne]
-                intro heq
-                have := congrArg Int64.toInt heq
-                rw [int64_toInt_ofInt_nat (by omega)] at this
-                change (i : Int) = 0 at this; omega
-              simp only [hbeq0, hi0, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte]
-              have hsub1 : (Int64.ofInt (i : Int) - (1 : Int64)).toInt = ((i - 1 : Nat) : Int) := by
-                rw [h1eq]; exact int64_sub_nat (by omega) (by omega)
-              rw [sliceGet_ok_toInt text (Int64.ofInt (i : Int) - (1 : Int64)) (i - 1) hsub1 (by omega)]
-              simp only [result_bind_ok]
-              change (if (!isAliasBoundaryIdent (text[i - 1]'(by omega))) = true then _ else _) = _
-              cases isAliasBoundaryIdent (text[i - 1]'(by omega)) with
-              | false =>
-                simp only [Bool.not_false, ↓reduceIte, result_pure_eq]
-              | true =>
-                simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure_eq, hstep_i]
-      rw [hbody_step]
-      cases hdm : ((text[i + alias.size]'hlt_dot == (46 : U8)) && asciiEqSliceAt text alias i) with
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
-        exact ih (i + 1) (by omega) (by omega)
-      | true =>
-        simp only [↓reduceIte]
-        by_cases hi0 : i = 0
-        · simp only [hi0, ↓reduceDIte, ↓reduceIte, result_bind_ok]
-        · simp only [hi0, ↓reduceDIte]
-          cases isAliasBoundaryIdent (text[i - 1]'(by omega)) with
-          | false =>
-            simp only [Bool.not_false, ↓reduceIte, result_bind_ok]
-          | true =>
-            simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
-            exact ih (i + 1) (by omega) (by omega)
-    · have hcond : decide (Int64.ofInt (i : Int) < Int64.ofInt (lim : Int)) = false :=
-        decide_eq_false (fun h => hlt (hlt_iff.mp h))
-      have hrem : lim - i = 0 := by omega
-      have hieq : i = lim := by omega
-      rw [hcond, hrem]
-      simp only [Bool.not_false, ↓reduceIte, hasAliasRefFrom, Bool.false_eq_true, hieq]
+    (htA : isAsciiStr text) (haA : isAsciiStr alias)
+    (hlt_text : i + alias.size + 1 < text.size) :
+    hasAliasRefStep text alias (Int64.ofInt (i : Int)) () =
+      if hasAliasRefAt text alias i then .ok (.ret true) else .ok (.cont ()) := by
+  unfold hasAliasRefStep hasAliasRefAt
+  have hlt_dot : i + alias.size < text.size := by omega
+  simp only [hlt_text, ↓reduceDIte]
+  have hadd_toInt : (Int64.ofInt (i : Int) + Int64.ofInt (alias.size : Int)).toInt = ((i + alias.size : Nat) : Int) :=
+    int64_add_nat (by omega)
+  have hget_dot := sliceGet_ok_toInt text (Int64.ofInt (i : Int) + Int64.ofInt (alias.size : Int))
+    (i + alias.size) hadd_toInt hlt_dot
+  have hsub := sliceSub_ok_toInt text (Int64.ofInt (i : Int)) (Int64.ofInt (i : Int) + Int64.ofInt (alias.size : Int))
+    i (i + alias.size) (int64_toInt_ofInt_nat (by omega)) hadd_toInt (by omega) (by omega)
+  rw [sliceLen_ok alias ha, result_bind_ok, hget_dot, result_bind_ok]
+  cases hdot : (text[i + alias.size]'hlt_dot == (46 : U8)) with
+  | false =>
+    have hdot_ne : (text[i + alias.size]'hlt_dot != (46 : U8)) = true := by simp [bne, hdot]
+    simp only [hdot_ne, ↓reduceIte, Bool.false_and, Bool.false_eq_true, result_pure_eq, result_bind_ok]
+  | true =>
+    have hdot_ne : (text[i + alias.size]'hlt_dot != (46 : U8)) = false := by simp [bne, hdot]
+    simp only [hdot_ne, Bool.false_eq_true, ↓reduceIte, Bool.true_and,
+      sliceLen_ok alias ha, hsub, result_bind_ok,
+      odinStringEqualFold_extract text alias i htA haA (by omega), result_pure_eq]
+    cases hmatch : asciiEqSliceAt text alias i with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte, Bool.false_eq_true, result_pure_eq, result_bind_ok]
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      by_cases hi0 : i = 0
+      · subst hi0; rfl
+      · have hbeq0 : (Int64.ofInt (i : Int) == (0 : I64)) = false := by
+          rw [beq_eq_false_iff_ne]
+          intro heq
+          have := congrArg Int64.toInt heq
+          rw [int64_toInt_ofInt_nat (by omega)] at this
+          change (i : Int) = 0 at this; omega
+        simp only [hbeq0, hi0, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte]
+        have h1eq : (1 : Int64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+        have hsub1 : (Int64.ofInt (i : Int) - (1 : Int64)).toInt = ((i - 1 : Nat) : Int) := by
+          rw [h1eq]; exact int64_sub_nat (by omega) (by omega)
+        rw [sliceGet_ok_toInt text (Int64.ofInt (i : Int) - (1 : Int64)) (i - 1) hsub1 (by omega), result_bind_ok]
+        change (if (!isAliasBoundaryIdent (text[i - 1]'(by omega))) = true then Result.ok (LoopStep.ret true) else Result.ok (LoopStep.cont ())) = _
+        cases isAliasBoundaryIdent (text[i - 1]'(by omega)) <;> simp
 
-/-- Exact specification of `join_elim.has_alias_ref` with sufficient fuel (`text.size ≤ fuel`, zero UB). -/
-theorem has_alias_ref_exact (fuel : Nat) (text alias : OdinString)
+private theorem rangeLoopNat_hasAliasRef (text alias : OdinString) (i rem : Nat)
     (ht : (text.size : Int) ≤ i64MaxInt) (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hfuel : text.size ≤ fuel) :
-    has_alias_ref fuel text alias = .ok (hasAliasRefSpec text alias) := by
+    (htA : isAsciiStr text) (haA : isAsciiStr alias)
+    (hsum : i + rem = text.size - alias.size - 1)
+    (hgt1 : alias.size + 1 < text.size) :
+    rangeLoopNat (i : Int) rem () (hasAliasRefStep text alias) =
+    if hasAliasRefFrom text alias i rem then .ok (.ret true) else .ok (.done ()) := by
+  induction rem generalizing i with
+  | zero => rfl
+  | succ rem ih =>
+    unfold rangeLoopNat hasAliasRefFrom
+    rw [hasAliasRefStep_eq text alias i ht ha htA haA (by omega)]
+    cases hasAliasRefAt text alias i with
+    | true => simp [result_bind_ok]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+      have hstep_i : ((i : Int) + 1) = ((i + 1 : Nat) : Int) := by omega
+      rw [hstep_i]
+      exact ih (i + 1) (by omega)
+
+/-- Exact fuel-free specification of `join_elim.has_alias_ref` on all ASCII strings (zero UB). -/
+theorem has_alias_ref_exact (text alias : OdinString)
+    (ht : (text.size : Int) ≤ i64MaxInt) (ha : (alias.size : Int) ≤ i64MaxInt)
+    (htA : isAsciiStr text) (haA : isAsciiStr alias) :
+    has_alias_ref text alias = .ok (hasAliasRefSpec text alias) := by
   by_cases hshort : alias.size = 0 ∨ text.size ≤ alias.size + 1
-  · rw [has_alias_ref_empty_or_short_false fuel text alias ht ha hshort]
+  · rw [has_alias_ref_empty_or_short_false text alias ht ha hshort]
     unfold hasAliasRefSpec
     rcases hshort with h0 | hle
     · simp [h0]
     · simp [hle]
-  · have hapos : 0 < alias.size := by omega
-    have hgt1 : alias.size + 1 < text.size := by omega
-    have hrew : has_alias_ref fuel text alias = (do
-        if (← (if (← (if ((← sliceLen alias) == (0 : I64)) then pure true else (do pure ((← sliceLen text) <= (← sliceLen alias))))) then pure true else (do pure (((← sliceLen text) - (← sliceLen alias)) <= (1 : I64))))) then do
+  · have hgt1 : alias.size + 1 < text.size := by omega
+    have hrew : has_alias_ref text alias = (do
+        if (← (if ((← sliceLen alias) == (0 : I64)) then pure true else (do pure (((← sliceLen alias) >= ((← sliceLen text) - (1 : I64))))))) then do
           return false
-        let limit : I64 := ((← sliceLen text) - (← sliceLen alias)) - (1 : I64)
-        match ← whileLoop fuel hasAliasRefWhileCond (hasAliasRefWhileBody text alias) ((0 : I64), limit) with
+        match ← rangeLoop ((0 : I64)) ((((← sliceLen text) - (← sliceLen alias)) - (1 : I64))) () (hasAliasRefStep text alias) with
         | .ret r => return r
-        | .done _ => return false) := rfl
+        | .done _ => pure ()
+        return false) := rfl
     rw [hrew]
     unfold hasAliasRefSpec
     have h0f : (alias.size == 0) = false := beq_eq_false_iff_ne.mpr (by omega)
     have hlef : decide (text.size ≤ alias.size + 1) = false := decide_eq_false (by omega)
     simp only [h0f, hlef, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
-    rw [sliceLen_ok alias ha]
-    simp only [result_bind_ok]
+    rw [sliceLen_ok alias ha, result_bind_ok]
     have hbeq0 : (Int64.ofInt (alias.size : Int) == (0 : I64)) = false := by
       rw [beq_eq_false_iff_ne]
       intro heq
       have := congrArg Int64.toInt heq
       rw [int64_toInt_ofInt_nat ha] at this
       change (alias.size : Int) = 0 at this; omega
-    simp only [hbeq0, Bool.false_eq_true, ↓reduceIte, sliceLen_ok text ht,
+    have hnge64 : ¬ (Int64.ofInt (alias.size : Int) ≥ Int64.ofInt (text.size : Int) - (1 : I64)) := by
+      rw [int64_ge_iff, int64_toInt_ofInt_nat ha, int64_sub_one_nat ht]; omega
+    simp only [hbeq0, Bool.false_eq_true, ↓reduceIte, sliceLen_ok text ht, hnge64, decide_false,
                result_bind_ok, result_pure_eq]
-    have hle64 : decide (Int64.ofInt (text.size : Int) ≤ Int64.ofInt (alias.size : Int)) = false := by
-      rw [decide_eq_false_iff_not, Int64.le_iff_toInt_le, int64_toInt_ofInt_nat ht, int64_toInt_ofInt_nat ha]; omega
-    have hsub1_toInt : (Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int)).toInt =
-        ((text.size - alias.size : Nat) : Int) := int64_sub_nat (by omega) ht
-    have h1i : (1 : I64).toInt = 1 := by decide
-    have hdiff_le : decide (Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int) ≤ (1 : I64)) = false := by
-      rw [decide_eq_false_iff_not, Int64.le_iff_toInt_le, hsub1_toInt, h1i]; omega
-    simp only [hle64, hdiff_le, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure_eq]
-    have hlim_eq : Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int) - (1 : I64) =
-        Int64.ofInt ((text.size - alias.size - 1 : Nat) : Int) := by
-      apply Int64.toInt_inj.mp
-      have h1eq : (1 : Int64) = Int64.ofInt ((1 : Nat) : Int) := rfl
-      have hsub1_eq : Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int) =
+    have hlim_toInt : (Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int) - (1 : I64)).toInt =
+        ((text.size - alias.size - 1 : Nat) : Int) := by
+      have hsub1 : Int64.ofInt (text.size : Int) - Int64.ofInt (alias.size : Int) =
           Int64.ofInt ((text.size - alias.size : Nat) : Int) :=
-        Int64.toInt_inj.mp (by rw [hsub1_toInt, int64_toInt_ofInt_nat (by omega)])
-      rw [hsub1_eq, h1eq, int64_sub_nat (by omega) (by omega), int64_toInt_ofInt_nat (by omega)]
-    rw [hlim_eq]
-    have hloop := whileLoop_hasAliasRef fuel text alias 0 ht ha hapos (by omega) hgt1 (by omega)
-    simp only [Nat.sub_zero] at hloop
-    have h0eq : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
-    rw [h0eq, hloop]
+        Int64.toInt_inj.mp (by rw [int64_sub_nat (by omega) ht, int64_toInt_ofInt_nat (by omega)])
+      rw [hsub1, int64_sub_one_nat (by omega)]; omega
+    unfold rangeLoop
+    have h0i : (0 : I64).toInt = (0 : Int) := rfl
+    have hlt0 : (0 : Int) < ((text.size - alias.size - 1 : Nat) : Int) := by omega
+    rw [h0i, hlim_toInt]
+    simp only [hlt0, ↓reduceIte, Int.sub_zero, Int.toNat_natCast]
+    have h0nat : (0 : Int) = ((0 : Nat) : Int) := rfl
+    rw [h0nat, rangeLoopNat_hasAliasRef text alias 0 (text.size - alias.size - 1) ht ha htA haA (Nat.zero_add _) hgt1]
     cases hasAliasRefFrom text alias 0 (text.size - alias.size - 1) <;> rfl
 
 private theorem hasAliasRefFrom_true_iff (text alias : OdinString) (i rem : Nat) :
@@ -790,11 +676,11 @@ private theorem hasAliasRefFrom_true_iff (text alias : OdinString) (i rem : Nat)
         · exact ⟨k, by omega, by omega, h3⟩
 
 /-- Relational characterization of `has_alias_ref`: exists an isolated `alias.` occurrence in `text`. -/
-theorem has_alias_ref_iff (fuel : Nat) (text alias : OdinString)
+theorem has_alias_ref_iff (text alias : OdinString)
     (ht : (text.size : Int) ≤ i64MaxInt) (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hfuel : text.size ≤ fuel) :
-    has_alias_ref fuel text alias = .ok true ↔ hasAliasRefProp text alias := by
-  rw [has_alias_ref_exact fuel text alias ht ha hfuel, result_ok_inj]
+    (htA : isAsciiStr text) (haA : isAsciiStr alias) :
+    has_alias_ref text alias = .ok true ↔ hasAliasRefProp text alias := by
+  rw [has_alias_ref_exact text alias ht ha htA haA, result_ok_inj]
   unfold hasAliasRefSpec hasAliasRefProp
   by_cases h0 : alias.size = 0
   · simp only [h0, beq_self_eq_true, Bool.true_or, ↓reduceIte]
@@ -848,14 +734,14 @@ private theorem asciiEqSliceAtAux_of_extract_eq (text alias : OdinString) (j rem
     exact ih (j + 1) (by omega)
 
 /-- Unconditional implication (NO `0 < alias.size` precondition needed anymore!):
-    `has_alias_prefix text alias = .ok true` ALWAYS implies `has_alias_ref fuel text alias = .ok true`. -/
-theorem has_alias_prefix_implies_ref (fuel : Nat) (text alias : OdinString)
+    `has_alias_prefix text alias = .ok true` ALWAYS implies `has_alias_ref text alias = .ok true` on ASCII inputs. -/
+theorem has_alias_prefix_implies_ref (text alias : OdinString)
     (ht : (text.size : Int) ≤ i64MaxInt) (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hfuel : text.size ≤ fuel)
+    (htA : isAsciiStr text) (haA : isAsciiStr alias)
     (hp : has_alias_prefix text alias = .ok true) :
-    has_alias_ref fuel text alias = .ok true := by
+    has_alias_ref text alias = .ok true := by
   rw [has_alias_prefix_exact text alias ht ha, result_ok_inj] at hp
-  rw [has_alias_ref_iff fuel text alias ht ha hfuel]
+  rw [has_alias_ref_iff text alias ht ha htA haA]
   unfold hasAliasPrefixSpec hasPrefixSpec at hp
   by_cases hboth : 0 < alias.size ∧ alias.size + 1 < text.size
   · simp only [hboth, ↓reduceDIte] at hp
@@ -876,18 +762,19 @@ matches at start (`"c.id DESC"`), after non-ident (`"SUM(c.amount)"`), and wildc
 rejects ident-prefixed (`"xc.id"`) and schema-prefixed (`"s.c.id"`). -/
 theorem has_alias_ref_boundary_isolation :
     let c : OdinString := #[(99 : U8)] -- "c"
-    has_alias_ref 16 #[(99 : U8), 46, 105, 100, 32, 68, 69, 83, 67] c = .ok true ∧          -- "c.id DESC"
-    has_alias_ref 16 #[(83 : U8), 85, 77, 40, 99, 46, 97, 41] c = .ok true ∧                -- "SUM(c.a)"
-    has_alias_ref 16 #[(99 : U8), 46, 42] c = .ok true ∧                                    -- "c.*"
-    has_alias_ref 16 #[(120 : U8), 99, 46, 105, 100] c = .ok false ∧                        -- "xc.id"
-    has_alias_ref 16 #[(115 : U8), 46, 99, 46, 105, 100] c = .ok false := by                -- "s.c.id"
+    has_alias_ref #[(99 : U8), 46, 105, 100, 32, 68, 69, 83, 67] c = .ok true ∧          -- "c.id DESC"
+    has_alias_ref #[(83 : U8), 85, 77, 40, 99, 46, 97, 41] c = .ok true ∧                -- "SUM(c.a)"
+    has_alias_ref #[(99 : U8), 46, 42] c = .ok true ∧                                    -- "c.*"
+    has_alias_ref #[(120 : U8), 99, 46, 105, 100] c = .ok false ∧                        -- "xc.id"
+    has_alias_ref #[(115 : U8), 46, 99, 46, 105, 100] c = .ok false := by                -- "s.c.id"
   intro c
+  have hcA : isAsciiStr c := isAscii_const (by decide)
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
 
 /-- Fix-correctness theorem for former Stage 20 `has_alias_ref` case-sensitivity and trailing-dot bugs:
 1. Case-insensitive matching: `"C.id"` now matches alias `"c"` (`has_alias_ref = true`, preventing
@@ -895,32 +782,34 @@ theorem has_alias_ref_boundary_isolation :
 2. Trailing-dot empty column: `"c."` is now rejected (`has_alias_ref = false`). -/
 theorem has_alias_ref_case_and_trailing_dot_fix :
     let c : OdinString := #[(99 : U8)] -- "c"
-    has_alias_ref 16 #[(67 : U8), 46, 105, 100] c = .ok true ∧           -- "C.id" vs "c" (FIXED!)
-    has_alias_ref 16 #[(99 : U8), 46] c = .ok false := by                -- "c." vs "c" (FIXED!)
+    has_alias_ref #[(67 : U8), 46, 105, 100] c = .ok true ∧           -- "C.id" vs "c" (FIXED!)
+    has_alias_ref #[(99 : U8), 46] c = .ok false := by                -- "c." vs "c" (FIXED!)
   intro c
+  have hcA : isAsciiStr c := isAscii_const (by decide)
   refine ⟨?_, ?_⟩
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
-  · rw [has_alias_ref_exact 16 _ c (by decide) (by decide) (by decide)]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
+  · rw [has_alias_ref_exact _ c (by decide) (by decide) (isAscii_const (by decide)) hcA]; rfl
 
-/-! ## 6. `count_cols` (`join_elim.odin:43`) -/
+/-! ## 6. `count_cols` (`join_elim.odin:38`, fuel-free!) -/
 
-private theorem sliceLoopAux_countCols (fuel : Nat) (cols : OdinSlice OdinString) (alias : OdinString)
+private theorem sliceLoopAux_countCols (cols : OdinSlice OdinString) (alias : OdinString)
     (idx acc : Nat)
     (hcols : (cols.size : Int) ≤ i64MaxInt)
     (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hall : ∀ j (hj : j < cols.size), ((cols[j]'hj).size : Int) ≤ i64MaxInt ∧ (cols[j]'hj).size ≤ fuel)
+    (haA : isAsciiStr alias)
+    (hall : ∀ j (hj : j < cols.size), ((cols[j]'hj).size : Int) ≤ i64MaxInt ∧ isAsciiStr (cols[j]'hj))
     (hacc : ((acc + (cols.size - idx) : Nat) : Int) ≤ i64MaxInt) :
     sliceLoopAux (ρ := I64) cols idx (Int64.ofInt (acc : Int))
       (fun (c : OdinString) (_ : I64) (bst : I64) =>
-        has_alias_ref fuel c alias >>= fun b =>
+        has_alias_ref c alias >>= fun b =>
         if b = true then Result.ok (LoopStep.cont (bst + (1 : I64)))
         else Result.ok (LoopStep.cont bst)) =
     .ok (.done (Int64.ofInt (((acc + ((cols.toList.drop idx).filter (fun c => hasAliasRefSpec c alias)).length : Nat) : Int)))) := by
   unfold sliceLoopAux
   split
   · rename_i hlt
-    have ⟨ht, hf⟩ := hall idx hlt
-    rw [has_alias_ref_exact fuel (cols[idx]'hlt) alias ht ha hf]
+    have ⟨ht, htA⟩ := hall idx hlt
+    rw [has_alias_ref_exact (cols[idx]'hlt) alias ht ha htA haA]
     simp only [result_bind_ok]
     have hdrop : cols.toList.drop idx = cols[idx] :: cols.toList.drop (idx + 1) := by
       have hlen : idx < cols.toList.length := by simpa using hlt
@@ -933,14 +822,14 @@ private theorem sliceLoopAux_countCols (fuel : Nat) (cols : OdinSlice OdinString
       have hstep : Int64.ofInt (acc : Int) + (1 : Int64) = Int64.ofInt ((acc + 1 : Nat) : Int) := by
         rw [h1eq]; exact int64_add_nat_eq (by omega)
       rw [hstep]
-      have ih := sliceLoopAux_countCols fuel cols alias (idx + 1) (acc + 1) hcols ha hall (by omega)
+      have ih := sliceLoopAux_countCols cols alias (idx + 1) (acc + 1) hcols ha haA hall (by omega)
       rw [ih]
       have hnat : acc + 1 + (List.filter (fun c => hasAliasRefSpec c alias) (cols.toList.drop (idx + 1))).length =
                   acc + ((List.filter (fun c => hasAliasRefSpec c alias) (cols.toList.drop (idx + 1))).length + 1) := by omega
       rw [hnat]
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
-      exact sliceLoopAux_countCols fuel cols alias (idx + 1) acc hcols ha hall (by omega)
+      exact sliceLoopAux_countCols cols alias (idx + 1) acc hcols ha haA hall (by omega)
   · rename_i hge
     have hdrop : cols.toList.drop idx = [] := by
       rw [List.drop_eq_nil_iff]
@@ -948,21 +837,22 @@ private theorem sliceLoopAux_countCols (fuel : Nat) (cols : OdinSlice OdinString
     simp [hdrop]
 termination_by cols.size - idx
 
-/-- Exact specification of `join_elim.count_cols` on all bounded column slices (zero UB). -/
-theorem count_cols_exact (fuel : Nat) (cols : OdinSlice OdinString) (alias : OdinString)
+/-- Exact fuel-free specification of `join_elim.count_cols` on all bounded ASCII column slices (zero UB). -/
+theorem count_cols_exact (cols : OdinSlice OdinString) (alias : OdinString)
     (hcols : (cols.size : Int) ≤ i64MaxInt)
     (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hall : ∀ j (hj : j < cols.size), ((cols[j]'hj).size : Int) ≤ i64MaxInt ∧ (cols[j]'hj).size ≤ fuel) :
-    count_cols fuel cols alias = .ok (Int64.ofInt (countColsNat cols alias : Int)) := by
+    (haA : isAsciiStr alias)
+    (hall : ∀ j (hj : j < cols.size), ((cols[j]'hj).size : Int) ≤ i64MaxInt ∧ isAsciiStr (cols[j]'hj)) :
+    count_cols cols alias = .ok (Int64.ofInt (countColsNat cols alias : Int)) := by
   unfold count_cols countColsNat sliceLoop
   have hgt : ¬ ((cols.size : Int) > i64MaxInt) := by omega
   simp only [hgt, ↓reduceIte]
   have h0eq : (0 : Int64) = Int64.ofInt ((0 : Nat) : Int) := rfl
-  have hloop := sliceLoopAux_countCols fuel cols alias 0 0 hcols ha hall (by omega)
+  have hloop := sliceLoopAux_countCols cols alias 0 0 hcols ha haA hall (by omega)
   simp only [Nat.zero_add, List.drop_zero] at hloop
   change (sliceLoopAux (ρ := I64) cols 0 (0 : I64)
       (fun (c : OdinString) (_ : I64) (bst : I64) =>
-        has_alias_ref fuel c alias >>= fun b =>
+        has_alias_ref c alias >>= fun b =>
         if b = true then Result.ok (LoopStep.cont (bst + (1 : I64)))
         else Result.ok (LoopStep.cont bst)) >>= fun res =>
     match res with
@@ -972,14 +862,15 @@ theorem count_cols_exact (fuel : Nat) (cols : OdinSlice OdinString) (alias : Odi
   rfl
 
 /-- `count_cols` is bounded in `[0, cols.size]` and returns `0` for an empty alias. -/
-theorem count_cols_bounds_and_empty (fuel : Nat) (cols : OdinSlice OdinString) (alias : OdinString)
+theorem count_cols_bounds_and_empty (cols : OdinSlice OdinString) (alias : OdinString)
     (hcols : (cols.size : Int) ≤ i64MaxInt)
     (ha : (alias.size : Int) ≤ i64MaxInt)
-    (hall : ∀ j (hj : j < cols.size), ((cols[j]'hj).size : Int) ≤ i64MaxInt ∧ (cols[j]'hj).size ≤ fuel) :
-    (∃ n, count_cols fuel cols alias = .ok n ∧ 0 ≤ n.toInt ∧ n.toInt ≤ (cols.size : Int)) ∧
-    count_cols fuel cols #[] = .ok (0 : I64) := by
+    (haA : isAsciiStr alias)
+    (hall : ∀ j (hj : j < cols.size), ((cols[j]'hj).size : Int) ≤ i64MaxInt ∧ isAsciiStr (cols[j]'hj)) :
+    (∃ n, count_cols cols alias = .ok n ∧ 0 ≤ n.toInt ∧ n.toInt ≤ (cols.size : Int)) ∧
+    count_cols cols #[] = .ok (0 : I64) := by
   constructor
-  · refine ⟨Int64.ofInt (countColsNat cols alias : Int), count_cols_exact fuel cols alias hcols ha hall, ?_, ?_⟩
+  · refine ⟨Int64.ofInt (countColsNat cols alias : Int), count_cols_exact cols alias hcols ha haA hall, ?_, ?_⟩
     · have hle : countColsNat cols alias ≤ cols.size := by
         unfold countColsNat
         calc (cols.toList.filter _).length ≤ cols.toList.length := List.length_filter_le _ _
@@ -991,7 +882,8 @@ theorem count_cols_bounds_and_empty (fuel : Nat) (cols : OdinSlice OdinString) (
         _ = cols.size := Array.length_toList
       rw [int64_toInt_ofInt_nat (by omega)]; omega
   · have h0 : ((#[] : OdinString).size : Int) ≤ i64MaxInt := by decide
-    rw [count_cols_exact fuel cols #[] hcols h0 hall]
+    have h0A : isAsciiStr #[] := isAscii_const (by decide)
+    rw [count_cols_exact cols #[] hcols h0 h0A hall]
     have hzero : countColsNat cols #[] = 0 := by
       unfold countColsNat
       have hfilt : cols.toList.filter (fun c => hasAliasRefSpec c #[]) = [] := by
@@ -1003,21 +895,22 @@ theorem count_cols_bounds_and_empty (fuel : Nat) (cols : OdinSlice OdinString) (
     rw [hzero]; rfl
 
 /-- `count_cols` is additive across slice concatenation (`a ++ b`). -/
-theorem count_cols_append_additive (fuel : Nat) (a b : OdinSlice OdinString) (alias : OdinString)
+theorem count_cols_append_additive (a b : OdinSlice OdinString) (alias : OdinString)
     (hab : ((a ++ b).size : Int) ≤ i64MaxInt)
     (ha : (alias.size : Int) ≤ i64MaxInt)
-    (halla : ∀ j (hj : j < a.size), ((a[j]'hj).size : Int) ≤ i64MaxInt ∧ (a[j]'hj).size ≤ fuel)
-    (hallb : ∀ j (hj : j < b.size), ((b[j]'hj).size : Int) ≤ i64MaxInt ∧ (b[j]'hj).size ≤ fuel) :
-    count_cols fuel (a ++ b) alias =
+    (haA : isAsciiStr alias)
+    (halla : ∀ j (hj : j < a.size), ((a[j]'hj).size : Int) ≤ i64MaxInt ∧ isAsciiStr (a[j]'hj))
+    (hallb : ∀ j (hj : j < b.size), ((b[j]'hj).size : Int) ≤ i64MaxInt ∧ isAsciiStr (b[j]'hj)) :
+    count_cols (a ++ b) alias =
       .ok (Int64.ofInt ((countColsNat a alias + countColsNat b alias : Nat) : Int)) := by
-  have hallab : ∀ j (hj : j < (a ++ b).size), (((a ++ b)[j]'hj).size : Int) ≤ i64MaxInt ∧ ((a ++ b)[j]'hj).size ≤ fuel := by
+  have hallab : ∀ j (hj : j < (a ++ b).size), (((a ++ b)[j]'hj).size : Int) ≤ i64MaxInt ∧ isAsciiStr ((a ++ b)[j]'hj) := by
     intro j hj
     by_cases hlt : j < a.size
     · rw [Array.getElem_append_left hlt]; exact halla j hlt
     · rw [Array.getElem_append_right (by omega)]
       simp only [Array.size_append] at hj
       exact hallb (j - a.size) (by omega)
-  rw [count_cols_exact fuel (a ++ b) alias hab ha hallab]
+  rw [count_cols_exact (a ++ b) alias hab ha haA hallab]
   unfold countColsNat
   rw [Array.toList_append, List.filter_append, List.length_append]
 
@@ -1135,9 +1028,9 @@ theorem join_elim_golden_vectors :
       .ok (#[(111 : U8), 114, 100, 101, 114, 115], #[(111 : U8), 114, 100, 101, 114, 115]) ∧ -- "orders" -> ("orders", "orders")
     name_prefix #[(100 : U8), 98, 46, 116, 46, 99] = .ok #[(100 : U8), 98] ∧            -- "db.t.c" -> "db"
     name_prefix #[(105 : U8), 100] = .ok #[] ∧                                          -- "id" -> ""
-    count_cols 16 #[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]] #[(99 : U8)] =
+    count_cols #[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]] #[(99 : U8)] =
       .ok (2 : I64) ∧                                                                   -- ["c.id", "x.id", "S(c.a)"] -> 2
-    count_cols 16 #[#[(67 : U8), 46, 105, 100]] #[(99 : U8)] = .ok (1 : I64) := by      -- ["C.id"] vs "c" -> 1 (FIXED!)
+    count_cols #[#[(67 : U8), 46, 105, 100]] #[(99 : U8)] = .ok (1 : I64) := by         -- ["C.id"] vs "c" -> 1 (FIXED!)
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [scan_parts_exact _ (by decide)]; rfl
   · rw [scan_parts_exact _ (by decide)]; rfl
@@ -1145,23 +1038,23 @@ theorem join_elim_golden_vectors :
   · rw [name_prefix_exact _ (by decide)]; rfl
   · have hcols1 : ∀ j (hj : j < (#[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]] : OdinSlice OdinString).size),
         ((#[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]][j]'hj).size : Int) ≤ i64MaxInt ∧
-        (#[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]][j]'hj).size ≤ 16 := by
+        isAsciiStr (#[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]][j]'hj) := by
       intro j hj
       match j with
-      | 0 => exact ⟨by decide +revert, by decide +revert⟩
-      | 1 => exact ⟨by decide +revert, by decide +revert⟩
-      | 2 => exact ⟨by decide +revert, by decide +revert⟩
+      | 0 => exact ⟨by decide +revert, isAscii_const (by decide +revert)⟩
+      | 1 => exact ⟨by decide +revert, isAscii_const (by decide +revert)⟩
+      | 2 => exact ⟨by decide +revert, isAscii_const (by decide +revert)⟩
       | _ + 3 => have : 3 = (#[#[(99 : U8), 46, 105, 100], #[(120 : U8), 46, 105, 100], #[(83 : U8), 40, 99, 46, 97, 41]] : OdinSlice OdinString).size := rfl; omega
-    rw [count_cols_exact 16 _ _ (by decide) (by decide) hcols1]
+    rw [count_cols_exact _ _ (by decide) (by decide) (isAscii_const (by decide)) hcols1]
     rfl
   · have hcols2 : ∀ j (hj : j < (#[#[(67 : U8), 46, 105, 100]] : OdinSlice OdinString).size),
         ((#[#[(67 : U8), 46, 105, 100]][j]'hj).size : Int) ≤ i64MaxInt ∧
-        (#[#[(67 : U8), 46, 105, 100]][j]'hj).size ≤ 16 := by
+        isAsciiStr (#[#[(67 : U8), 46, 105, 100]][j]'hj) := by
       intro j hj
       match j with
-      | 0 => exact ⟨by decide +revert, by decide +revert⟩
+      | 0 => exact ⟨by decide +revert, isAscii_const (by decide +revert)⟩
       | _ + 1 => have : 1 = (#[#[(67 : U8), 46, 105, 100]] : OdinSlice OdinString).size := rfl; omega
-    rw [count_cols_exact 16 _ _ (by decide) (by decide) hcols2]
+    rw [count_cols_exact _ _ (by decide) (by decide) (isAscii_const (by decide)) hcols2]
     rfl
 
 end TinyQueryVerified.Stage20JoinElimProof

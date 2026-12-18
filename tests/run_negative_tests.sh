@@ -416,4 +416,166 @@ expect_reject "neg_odin_kernel_cyclic_thm" "ODIN-KERNEL REJECTED" \
   "$ROOT/build/odin-kernel" "$CYCLIC_THM"
 rm -f "$CYCLIC_THM"
 
+# --- Stage 18-25 TCB soundness guard regressions ---
+GUARD_OUT="$(mktemp "${TMPDIR:-/tmp}/leadin_neg_guard.XXXXXX.lean")"
+trap 'rm -f "$GUARD_OUT"' EXIT
+
+expect_capture_reject() {
+  local name="$1"
+  local proc="$2"
+  local pattern="$3"
+  shift 3
+  expect_reject "$name" "$pattern" \
+    "$LEADIN" capture tests/negative/neg_guards.odin \
+      "$@" \
+      --procs="$proc" \
+      --module=LeadinNeg.GuardTmp \
+      --out="$GUARD_OUT"
+}
+
+# 1. resolve_ro_struct: out-of-order / mismatched named fields
+expect_capture_reject "neg_ro_struct_out_of_order" "bad_ro_struct_out_of_order" \
+  "rodata struct 'RO_OOR' field mismatch: expected 'a'" --profile=sep-heap
+expect_capture_reject "neg_ro_struct_mismatched_field" "bad_ro_struct_mismatched_field" \
+  "rodata struct 'RO_MISMATCH' field mismatch: expected 'a'" --profile=sep-heap
+
+# 2. Non-top-level defer (inside if / for)
+expect_capture_reject "neg_defer_in_if" "bad_defer_in_if" \
+  "defer is only supported at top-level procedure scope"
+expect_capture_reject "neg_defer_in_for" "bad_defer_in_for" \
+  "defer is only supported at top-level procedure scope"
+
+# 3. Short-circuit && / || with mutating RHS
+expect_capture_reject "neg_short_circuit_and_mut" "bad_short_circuit_and" \
+  "short-circuit '&&' with mutating RHS call is unsupported"
+expect_capture_reject "neg_short_circuit_or_mut" "bad_short_circuit_or" \
+  "short-circuit '||' with mutating RHS call is unsupported"
+
+# 4. endian.unchecked_put_u32le narrow / wide sub-slice
+expect_capture_reject "neg_put_u32le_narrow" "bad_put_u32le_narrow" \
+  "unsupported or out-of-bounds slice high bound in endian.unchecked_put_u32le"
+expect_capture_reject "neg_put_u32le_wide" "bad_put_u32le_wide" \
+  "unsupported or out-of-bounds slice high bound in endian.unchecked_put_u32le"
+
+# 5. mut_slice_off_var re-sliced dst passed to len(dst), dst[i], copy(dst, ...), or callee
+expect_capture_reject "neg_reslice_len" "bad_reslice_len" \
+  "unsupported use of re-sliced mutable slice 'dst' in declaration"
+expect_capture_reject "neg_reslice_index" "bad_reslice_index" \
+  "unsupported assignment target using re-sliced mutable slice 'dst'"
+expect_capture_reject "neg_reslice_copy" "bad_reslice_copy" \
+  "unsupported use of re-sliced mutable slice 'dst' in statement"
+expect_capture_reject "neg_reslice_callee" "bad_reslice_callee" \
+  "unsupported use of re-sliced mutable slice 'dst' in declaration"
+
+# 6. .OPAQUE unread map / [dynamic] / scalar ^T field: read, write, == comparison, non-zero init
+expect_capture_reject "neg_opaque_read_map" "bad_opaque_read_map" \
+  "cannot read opaque field 'OpaqueBox.m'"
+expect_capture_reject "neg_opaque_read_dyn" "bad_opaque_read_dyn" \
+  "cannot read opaque field 'OpaqueBox.dynm'"
+expect_capture_reject "neg_opaque_read_ptr" "bad_opaque_read_ptr" \
+  "cannot read opaque field 'OpaqueBox.ptr'"
+expect_capture_reject "neg_opaque_write_map" "bad_opaque_write_map" \
+  "nil literal without pointer type context"
+expect_capture_reject "neg_opaque_write_ro_dyn" "bad_opaque_write_ro_dyn" \
+  "cannot mutate read-only [dynamic] field 'OpaqueBox.ro_dyn'"
+expect_capture_reject "neg_opaque_write_ptr" "bad_opaque_write_ptr" \
+  "nil literal without pointer type context"
+expect_capture_reject "neg_opaque_eq" "bad_opaque_eq" \
+  "comparison on type containing opaque map/dynamic-array field is unsupported"
+expect_capture_reject "neg_opaque_init_named" "bad_opaque_init_named" \
+  "cannot initialize opaque field 'OpaqueBox.ptr'"
+expect_capture_reject "neg_opaque_init_map" "bad_opaque_init_map" \
+  "cannot initialize opaque field 'OpaqueBox.m'"
+expect_capture_reject "neg_opaque_init_dyn" "bad_opaque_init_dyn" \
+  "cannot initialize opaque field 'OpaqueBox.dynm'"
+
+# 7. hoist_mut_expr unsupported transmute(...) (must fail closed, never lower to numeric cast)
+expect_capture_reject "neg_hoist_mut_transmute_i64" "bad_hoist_mut_transmute_i64" \
+  "unsupported transmute to I64"
+expect_capture_reject "neg_hoist_mut_transmute_f64" "bad_hoist_mut_transmute_f64" \
+  "call to mutating procedure 'mut_u64' is only supported as a statement or declaration RHS"
+
+# 8. for &w, i in p^: outer-local index shadow, body-decl index shadow, base-array alias, &w, return/break
+expect_capture_reject "neg_byref_outer_idx_shadow" "bad_byref_outer_idx_shadow" \
+  "by-ref range index variable shadows existing local"
+expect_capture_reject "neg_byref_body_idx_shadow" "bad_byref_body_idx_shadow" \
+  "by-ref range loop body contains unsupported control flow, base-array aliasing, or address-of element"
+expect_capture_reject "neg_byref_base_alias" "bad_byref_base_alias" \
+  "by-ref range loop body contains unsupported control flow, base-array aliasing, or address-of element"
+expect_capture_reject "neg_byref_addr_elem" "bad_byref_addr_elem" \
+  "by-ref range loop body contains unsupported control flow, base-array aliasing, or address-of element"
+expect_capture_reject "neg_byref_return" "bad_byref_return" \
+  "by-ref range loop body contains unsupported control flow, base-array aliasing, or address-of element"
+expect_capture_reject "neg_byref_break" "bad_byref_break" \
+  "by-ref range loop body contains unsupported control flow, base-array aliasing, or address-of element"
+
+# 9. strings.fields_iterator(&s): strictly 2-LHS decl/assign only
+expect_capture_reject "neg_fields_iter_1lhs_decl" "bad_fields_iter_1lhs_decl" \
+  "requested procedure 'fields_iterator' not found"
+expect_capture_reject "neg_fields_iter_expr" "bad_fields_iter_expr" \
+  "requested procedure 'fields_iterator' not found"
+expect_capture_reject "neg_fields_iter_return" "bad_fields_iter_return" \
+  "requested procedure 'fields_iterator' not found"
+
+# 10. Nested-block non-deferred delete(dyn) (if / switch) + use-after-delete
+expect_capture_reject "neg_delete_dyn_in_if" "bad_delete_dyn_in_if" \
+  "unsupported expression statement call"
+expect_capture_reject "neg_delete_dyn_in_switch" "bad_delete_dyn_in_switch" \
+  "unsupported expression statement call"
+expect_capture_reject "neg_delete_dyn_use_after" "bad_delete_dyn_use_after" \
+  "delete of dynamic array followed by subsequent use is unsupported (fail-closed)"
+
+# 11. ^[dynamic]T aliasing, by-value [dynamic]T param, 3-arg ..slice spread, nullable slice spread
+expect_capture_reject "neg_dyn_two_mut_ptrs" "bad_dyn_two_mut_ptrs" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_dyn_by_value_param" "bad_dyn_by_value_param" \
+  "by-value dynamic array parameter is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_spread_3arg" "bad_dyn_spread_3arg" \
+  "append spread '..slice' only supports 2-argument form (fail-closed)"
+expect_capture_reject "neg_dyn_spread_nullable" "bad_dyn_spread_nullable" \
+  "append spread '..slice' requires a non-nullable slice with matching element type (fail-closed)"
+
+# 12. size_of(...) non-scalar: struct, []u8, expr, multi-arg
+expect_capture_reject "neg_sizeof_struct" "bad_sizeof_struct" \
+  "local constant declarations inside procs are unsupported"
+expect_capture_reject "neg_sizeof_slice" "bad_sizeof_slice" \
+  "local constant declarations inside procs are unsupported"
+expect_capture_reject "neg_sizeof_expr" "bad_sizeof_expr" \
+  "local constant declarations inside procs are unsupported"
+expect_capture_reject "neg_sizeof_multi_arg" "bad_sizeof_multi_arg" \
+  "local constant declarations inside procs are unsupported"
+
+# 13. fmt.tprintf hostile formats
+expect_capture_reject "neg_tprintf_percent" "bad_tprintf_percent" \
+  "fmt.tprintf '%' format verbs are unsupported (fail-closed)"
+expect_capture_reject "neg_tprintf_bad_hex" "bad_tprintf_bad_hex" \
+  "fmt.tprintf only supports plain positional {0}..{k} or {k:016x} placeholders"
+expect_capture_reject "neg_tprintf_non_literal" "bad_tprintf_non_literal" \
+  "fmt.tprintf format must be a compile-time constant string"
+expect_capture_reject "neg_tprintf_repeated_call" "bad_tprintf_repeated_call" \
+  "fmt.tprintf repeated/reordered placeholders only support pure ident/literal/const arguments (fail-closed)"
+
+# 14. cur_loop_post labeled continue (fail-closed) + positive for init; cond; post { continue }
+expect_capture_reject "neg_labeled_continue" "bad_labeled_continue" \
+  "labeled continue/fallthrough is unsupported"
+
+if ! "$LEADIN" capture tests/negative/neg_guards.odin \
+    --procs=good_for_post_continue \
+    --module=LeadinNeg.GuardTmp \
+    --out="$GUARD_OUT" >/dev/null 2>&1; then
+  echo "FAIL [pos_for_post_continue]: expected clean capture, but capture failed!" >&2
+  exit 1
+fi
+if ! awk '
+  /if \(i == \(2 : I64\)\) then do/ { in_if = 1; next }
+  in_if && /i := / { saw_post = 1; next }
+  in_if && /return LoopStep\.cont/ { if (saw_post) { ok = 1 }; exit }
+  END { exit (ok ? 0 : 1) }
+' "$GUARD_OUT"; then
+  echo "FAIL [pos_for_post_continue]: missing loop post-statement before LoopStep.cont in continue branch" >&2
+  cat "$GUARD_OUT" >&2
+  exit 1
+fi
+echo "PASS [pos_for_post_continue]: captured cleanly with post-update before LoopStep.cont"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

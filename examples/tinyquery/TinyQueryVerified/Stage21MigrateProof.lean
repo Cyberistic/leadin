@@ -467,74 +467,71 @@ theorem key_eq_exact (a b : Key)
     (hasz : (a.cols.size : Int) ≤ i64MaxInt) (hbsz : (b.cols.size : Int) ≤ i64MaxInt) :
     key_eq a b = Result.ok (expectedKeyEq a b) := by
   unfold key_eq expectedKeyEq
+  have h_has_all : ∀ (xs ys : Array OdinString),
+      (∀ j (hj : j < xs.size), isAsciiStr (xs[j]'hj)) →
+      (∀ j (hj : j < ys.size), isAsciiStr (ys[j]'hj)) →
+      (xs.size : Int) ≤ i64MaxInt → (ys.size : Int) ≤ i64MaxInt →
+      key_eq__has_all xs ys = Result.ok (xs.toList.all (fun c => ys.toList.any (fun d => asciiEqualFold c d))) := by
+    intro xs ys hxs hys hxsz hysz
+    unfold key_eq__has_all
+    have hloop := sliceLoop_key_cols_subset xs ys hxs hys hxsz hysz
+    change (do
+      match ← sliceLoop xs () (fun (c : OdinString) (_ : I64) (_ : Unit) => do
+        match ← sliceLoop ys false (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
+          if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
+          else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
+        | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
+        | .done __ldone =>
+          if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
+          else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) with
+      | .ret __lret => Result.ok __lret
+      | .done _ => Result.ok true) = _
+    rw [hloop]
+    cases xs.toList.all (fun c => ys.toList.any (fun d => asciiEqualFold c d)) <;> rfl
   by_cases hkr : a.kind = b.kind ∧ a.ref = b.ref
   · have hkr1 : (a.kind != b.kind) = false := by simp [bne, hkr.1]
     have hkr2 : (a.ref != b.ref) = false := by simp [bne, hkr.2]
     have hkr1' : (a.kind == b.kind) = true := beq_iff_eq.mpr hkr.1
     have hkr2' : (a.ref == b.ref) = true := beq_iff_eq.mpr hkr.2
     simp only [hkr1, hkr2, hkr1', hkr2', Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-    rw [odinStringEqualFold_ascii ha.1 hb.1]
-    simp only [result_bind_ok]
-    cases hdel : asciiEqualFold a.on_delete b.on_delete
-    · simp [result_pure, result_bind_ok]
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-      rw [odinStringEqualFold_ascii ha.2.1 hb.2.1]
-      simp only [result_bind_ok, result_pure]
-      cases hupd : asciiEqualFold a.on_update b.on_update
-      · simp
+    rw [sliceLen_of_size_le hasz, sliceLen_of_size_le hbsz]
+    simp only [result_bind_ok, result_pure]
+    by_cases hsz : a.cols.size = b.cols.size
+    · have hsz1 : (Int64.ofInt (a.cols.size : Int) != Int64.ofInt (b.cols.size : Int)) = false := by
+        rw [hsz]; simp [bne]
+      have hsz2 : (a.cols.size == b.cols.size) = true := beq_iff_eq.mpr hsz
+      simp only [hsz1, hsz2, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+      rw [odinStringEqualFold_ascii ha.1 hb.1]
+      simp only [result_bind_ok]
+      cases hdel : asciiEqualFold a.on_delete b.on_delete
+      · simp [result_pure, result_bind_ok]
       · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-        rw [sliceLen_of_size_le hasz, sliceLen_of_size_le hbsz]
-        simp only [result_bind_ok]
-        by_cases hsz : a.cols.size = b.cols.size
-        · have hsz1 : (Int64.ofInt (a.cols.size : Int) != Int64.ofInt (b.cols.size : Int)) = false := by
-            rw [hsz]; simp [bne]
-          have hsz2 : (a.cols.size == b.cols.size) = true := beq_iff_eq.mpr hsz
-          simp only [hsz1, hsz2, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-          have hloop1 := sliceLoop_key_cols_subset a.cols b.cols ha.2.2 hb.2.2 hasz hbsz
-          have hloop2 := sliceLoop_key_cols_subset b.cols a.cols hb.2.2 ha.2.2 hbsz hasz
-          change (do
-            match ← sliceLoop a.cols () (fun (c : OdinString) (_ : I64) (_ : Unit) => do
-              match ← sliceLoop b.cols false (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
-                if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
-                else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
-              | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
-              | .done __ldone =>
-                if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
-                else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) with
-            | .ret __lret => Result.ok __lret
-            | .done _ => do
-              match ← sliceLoop b.cols () (fun (c : OdinString) (_ : I64) (_ : Unit) => do
-                match ← sliceLoop a.cols false (fun (d : OdinString) (_ : I64) (__bst : OdinBool) => do
-                  if (← odinStringEqualFold c d) then Result.ok (LoopStep.brk true)
-                  else (Result.ok (LoopStep.cont __bst) : Result (LoopStep OdinBool OdinBool))) with
-                | .ret __lret => Result.ok (LoopStep.ret __lret : LoopStep Unit OdinBool)
-                | .done __ldone =>
-                  if (!__ldone) then Result.ok (LoopStep.ret false : LoopStep Unit OdinBool)
-                  else Result.ok (LoopStep.cont () : LoopStep Unit OdinBool)) with
-              | .ret __lret => Result.ok __lret
-              | .done _ => Result.ok true) = _
-          rw [hloop1]
+        rw [odinStringEqualFold_ascii ha.2.1 hb.2.1]
+        simp only [result_bind_ok, result_pure]
+        cases hupd : asciiEqualFold a.on_update b.on_update
+        · simp
+        · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+          rw [h_has_all a.cols b.cols ha.2.2 hb.2.2 hasz hbsz, result_bind_ok]
           cases ha_sub : a.cols.toList.all (fun c => b.cols.toList.any (fun d => asciiEqualFold c d))
-          · simp [result_bind_ok]
-          · simp only [↓reduceIte, result_bind_ok, Bool.true_and]
-            rw [hloop2]
-            cases b.cols.toList.all (fun c => a.cols.toList.any (fun d => asciiEqualFold c d)) <;> rfl
-        · have hne : Int64.ofInt (a.cols.size : Int) ≠ Int64.ofInt (b.cols.size : Int) := by
-            intro heq
-            have hti := congrArg Int64.toInt heq
-            have h1 := int64_toInt_ofInt_nat hasz
-            have h2 := int64_toInt_ofInt_nat hbsz
-            omega
-          have hsz1 : (Int64.ofInt (a.cols.size : Int) != Int64.ofInt (b.cols.size : Int)) = true := by
-            simp [bne, beq_false_of_ne hne]
-          have hsz2 : (a.cols.size == b.cols.size) = false := beq_false_of_ne hsz
-          simp [hsz1, hsz2]
+          · simp [result_pure]
+          · simp only [↓reduceIte, Bool.true_and]
+            exact h_has_all b.cols a.cols hb.2.2 ha.2.2 hbsz hasz
+    · have hne : Int64.ofInt (a.cols.size : Int) ≠ Int64.ofInt (b.cols.size : Int) := by
+        intro heq
+        have hti := congrArg Int64.toInt heq
+        have h1 := int64_toInt_ofInt_nat hasz
+        have h2 := int64_toInt_ofInt_nat hbsz
+        omega
+      have hsz1 : (Int64.ofInt (a.cols.size : Int) != Int64.ofInt (b.cols.size : Int)) = true := by
+        simp [bne, beq_false_of_ne hne]
+      have hsz2 : (a.cols.size == b.cols.size) = false := beq_false_of_ne hsz
+      simp [hsz1, hsz2, result_pure]
   · have hor : ((a.kind != b.kind) || (a.ref != b.ref)) = true := by
       by_cases h1 : a.kind = b.kind
       · have h2 : a.ref ≠ b.ref := fun hr => hkr ⟨h1, hr⟩
         simp [bne, beq_false_of_ne h2]
       · simp [bne, beq_false_of_ne h1]
-    simp only [hor, ↓reduceIte, result_pure]
+    simp only [hor, ↓reduceIte, result_pure, result_bind_ok]
     rw [Bool.and_assoc, Bool.and_assoc, Bool.and_assoc, Bool.and_assoc, Bool.and_assoc]
     have hland : (a.kind == b.kind) = false ∨ (a.ref == b.ref) = false := by
       by_cases h1 : a.kind = b.kind

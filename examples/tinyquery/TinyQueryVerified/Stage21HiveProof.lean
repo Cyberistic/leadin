@@ -740,35 +740,36 @@ theorem hive_value_type_exact (v : OdinString) (hmax : (v.size : Int) ≤ i64Max
   unfold hive_value_type expectedHiveValueType isCanonicalDecimalStr
   rw [sliceLen_of_size_le hmax]
   simp only [result_bind_ok]
+  have hgt0_iff : (Int64.ofInt (v.size : Int) > (0 : I64)) ↔ 0 < v.size := by
+    change ((0 : I64) < Int64.ofInt (v.size : Int)) ↔ 0 < v.size
+    rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax]
+    have h0i : (0 : I64).toInt = 0 := by decide
+    omega
   by_cases h0 : v.size = 0
-  · simp [h0, result_pure]
-  · have hne0 : (Int64.ofInt (v.size : Int) == (0 : I64)) = false := by
-      rw [beq_eq_false_iff_ne]
-      intro heq
-      have ht := congrArg Int64.toInt heq
-      rw [int64_toInt_ofInt_nat hmax] at ht
-      have h0i : (0 : I64).toInt = 0 := by decide
-      omega
-    have hv0 : 0 < v.size := by omega
+  · have hngt : ¬ (Int64.ofInt (v.size : Int) > (0 : I64)) := by
+      intro h; have := hgt0_iff.mp h; omega
+    have hge0 : (0 : I64) ≥ Int64.ofInt (v.size : Int) := by rw [h0]; decide
+    simp [h0, hngt, hge0, result_pure, result_bind_ok]
+  · have hv0 : 0 < v.size := by omega
+    have hgt0 : Int64.ofInt (v.size : Int) > (0 : I64) := hgt0_iff.mpr hv0
     have hget0 : sliceGet v (0 : I64) = Result.ok (v[0]'hv0) := by
       have hz : (0 : I64) = Int64.ofInt ((0 : Nat) : Int) := rfl
       rw [hz]; exact sliceGet_of_nat hv0 hmax
-    simp only [h0, ↓reduceDIte, hne0, Bool.false_eq_true, ↓reduceIte, hget0, result_bind_ok]
+    simp only [h0, ↓reduceDIte, hgt0, ↓reduceIte, hget0, result_bind_ok]
+    rw [result_pure, result_bind_ok]
     by_cases hminus : v[0]'hv0 == (45 : U8)
     · simp only [hminus, ↓reduceIte]
       by_cases h1 : v.size = 1
-      · have heq1 : (Int64.ofInt (v.size : Int) == (1 : I64)) = true := by rw [h1]; rfl
+      · have hge1 : (1 : I64) ≥ Int64.ofInt (v.size : Int) := by rw [h1]; decide
         have hnotlt : decide (1 < v.size) = false := by rw [h1]; decide
-        simp [heq1, hnotlt, result_pure]
-      · have hne1 : (Int64.ofInt (v.size : Int) == (1 : I64)) = false := by
-          rw [beq_eq_false_iff_ne]
-          intro heq
-          have ht := congrArg Int64.toInt heq
-          rw [int64_toInt_ofInt_nat hmax] at ht
+        simp [hge1, hnotlt, result_pure]
+      · have hlt1 : 1 < v.size := by omega
+        have hnge1 : ¬ ((1 : I64) ≥ Int64.ofInt (v.size : Int)) := by
+          change ¬ (Int64.ofInt (v.size : Int) ≤ (1 : I64))
+          rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hmax]
           have h1i : (1 : I64).toInt = 1 := by decide
           omega
-        have hlt1 : 1 < v.size := by omega
-        simp only [hne1, Bool.false_eq_true, ↓reduceIte, hlt1, decide_true, Bool.true_and]
+        simp only [hnge1, ↓reduceIte, hlt1, decide_true, Bool.true_and]
         unfold rangeLoop
         have h1ti : (1 : I64).toInt = (1 : Int) := by decide
         have hszti : (Int64.ofInt (v.size : Int)).toInt = (v.size : Int) := int64_toInt_ofInt_nat hmax
@@ -782,7 +783,7 @@ theorem hive_value_type_exact (v : OdinString) (hmax : (v.size : Int) ≤ i64Max
           | .ret r => pure r
           | .done _ => do
             let __tup ← odinStrconvParseInt v (10 : I64)
-            if __tup.2 then pure Hive_Type.INT else pure Hive_Type.TEXT) = _
+            pure (if __tup.2 then Hive_Type.INT else Hive_Type.TEXT)) = _
         rw [hloop]
         cases hall : (v.extract 1 v.size).all isAsciiDigit
         · simp [result_bind_ok, result_pure]
@@ -790,7 +791,12 @@ theorem hive_value_type_exact (v : OdinString) (hmax : (v.size : Int) ≤ i64Max
           obtain ⟨⟨val, ok⟩, hp⟩ := odinStrconvParseInt_base10_ok v
           rw [hp]
           cases ok <;> rfl
-    · simp only [hminus, Bool.false_eq_true, ↓reduceIte, hv0, decide_true, Bool.true_and]
+    · have hnge0 : ¬ ((0 : I64) ≥ Int64.ofInt (v.size : Int)) := by
+        change ¬ (Int64.ofInt (v.size : Int) ≤ (0 : I64))
+        rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hmax]
+        have h0i : (0 : I64).toInt = 0 := by decide
+        omega
+      simp only [hminus, Bool.false_eq_true, ↓reduceIte, hnge0, hv0, decide_true, Bool.true_and]
       unfold rangeLoop
       have h0ti : (0 : I64).toInt = (0 : Int) := by decide
       have hszti : (Int64.ofInt (v.size : Int)).toInt = (v.size : Int) := int64_toInt_ofInt_nat hmax
@@ -804,7 +810,7 @@ theorem hive_value_type_exact (v : OdinString) (hmax : (v.size : Int) ≤ i64Max
         | .ret r => pure r
         | .done _ => do
           let __tup ← odinStrconvParseInt v (10 : I64)
-          if __tup.2 then pure Hive_Type.INT else pure Hive_Type.TEXT) = _
+          pure (if __tup.2 then Hive_Type.INT else Hive_Type.TEXT)) = _
       rw [hloop]
       cases hall : (v.extract 0 v.size).all isAsciiDigit
       · simp [result_bind_ok, result_pure]

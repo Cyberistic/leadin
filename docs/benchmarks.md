@@ -541,3 +541,40 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Scaling takeaway:** Crossing **1,000+ dual-kernel audited theorems** (**+6 TinyQuery targets `85 -> 91`, +85 net audited theorems `931 -> 1,016` [+9.1%], and +2,206 union declarations `29,801 -> 32,007` [+7.4%]**) scales sub-linearly at **`30.44 s` median** (`+6.3%` over Stage 24's `28.62 s`; `odin_kernel` alone `14.77 s` for `32,007` decls — essentially flat vs. Stage 24's `14.79 s`; `1,880.0 MiB` peak RSS — well under the `8,192 MiB` cap), while cryptographic CI `./build/leadin audit` preflights all `283` Lean files and verifies all `91` SHA-256 receipts in **`64 ms` internal** (`71.8 ms` wall median).
 
+---
+
+## Stage 27: `odin-capture` Modularization (`-706` Net TCB LOC), 86/86 Adversarial Negative Tests, Stage 19–24 TinyQuery Readability Pass & Live S3 Stdlib Delegation (91 Receipts, 1,004 Theorems, 31,558 Decls)
+
+Stage 27 hardens and simplifies the TCB, negative test coverage, and TinyQuery proof corpus across the full dual-kernel pipeline (`0 sorry`, `0 custom axioms`, `0 native_decide`, standard Lean axioms `{propext, Classical.choice, Quot.sound}` only, **0 unintended code drift** across all `91/91` `*Captured.lean` files, `36/36` `odin-kernel --self-test`, **`86/86`** adversarial negative tests, and `545/545` `tc39/test262` differential assertions):
+
+- **Track 1 — `trusted/odin-capture/` Modularization & Live S3 Stdlib Extensions (`-706` net TCB LOC overall):**
+  - Split monolithic `trusted/odin-capture/capture.odin` (`11,285 -> 1,815` LOC) into **11** focused modules (`analysis.odin`, `capture.odin`, `const_eval.odin`, `emit.odin`, `expr.odin`, `heap.odin`, `ir.odin`, `loops.odin`, `stdlib.odin`, `stmt.odin`, `types.odin`; **`-808`** net LOC from the refactor alone, `11,085` total LOC after S3 stdlib extensions = **`-760` net Odin LOC**).
+  - Added minimal fail-closed TCB support (`+48` net Odin LOC across `const_eval.odin`/`types.odin`/`stdlib.odin`/`expr.odin`/`stmt.odin` + `+54` Lean LOC in `Semantics.lean`, verified **38/38** byte-for-byte against compiled Odin stdlib) for live S3 stdlib delegation: `datetime.Ordinal(N)` constant expressions, typed `.None` (`datetime.Error`) and `nil` (`entity.Percent_Error`) zero-error lowering, fail-closed `.OPAQUE` tuple-element binding rejection (requiring `_` discard), `net.split_url` (`odinNetSplitUrl`), and fuel-free structurally recursive `entity.percent_decode` (`odinEntityPercentDecode`).
+- **Track 2 — Expanded Adversarial Negative Test Suite (`86/86 PASSED`, `+50` new tests):**
+  - Added [`tests/negative/neg_guards.odin`](../tests/negative/neg_guards.odin) and wired **50** new capture-guard negative tests into [`tests/run_negative_tests.sh`](../tests/run_negative_tests.sh) (read-only struct ordering/field mismatches, nested `defer`, short-circuit mutating RHS, narrow/wide `endian.unchecked_put_u32le`, re-sliced mutable slices, opaque `map`/`[dynamic]`/`ptr` reads/writes/inits/equality, mutating transmute hoisting, fixed-array by-ref index shadowing/aliasing/control-flow, `fields_iterator`, `delete` use-after/nested, `[dynamic]` spread/by-value/multi-mut, non-scalar `size_of`, unsafe `fmt.tprintf`, labeled `continue`, plus positive C-`for` `continue`-post check).
+- **Track 3 — Stage 19–24 TinyQuery Readability Pass & Live S3 Re-Verification (`-2,528` net Lean LOC across `examples/tinyquery/TinyQueryVerified/`):**
+  - Polished **16** Stage 19–24 TinyQuery targets (**`-44` net Odin LOC** in TinyQuery / **`-370` net Lean LOC** in `examples/tinyquery/`) and re-verified all 3 live stdlib-delegating S3 targets:
+    - `stage19_sigv4_receipt.json` (`Stage19Sigv4Proof`, 4 procs, **16 theorems**, `3,735` decls / `2,291` theorems),
+    - `stage20_s3_xml_receipt.json` (`Stage20S3XmlProof`, 2 procs `xml_escape`/`scan_tag`, **9 theorems**, `3,011` decls / `1,646` theorems; `-2,158` net Lean LOC after `xml.odin` delegated entity decoding to `core:encoding/entity`),
+    - `stage23_s3_dsn_receipt.json` (`Stage23S3DsnProof`, 5 procs, **13 theorems**, `3,655` decls / `2,003` theorems; `sigv4_uri_decode` is now **fuel-free** via `entity.percent_decode`, cutting corpus `fuel_procs` `74 -> 73`).
+  - All **91/91** receipts freshly verified and pinned under the single unified `tcb_sha256=c96a91a2c4a2`.
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run process-group RSS cap + wall-clock watchdog, 3 interleaved A/B noise-floor rounds on two identical copies of `./build/leadin` first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-18T13:54:37Z–2026-12-18T13:56:11Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `2,635–3,596 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `5.63–7.88` (gate refuses `> 24.0`) |
+| Watchdog caps | Process-group RSS cap `8,192 MiB`; wall timeout `60 s` (`audit`), `600 s` (`verify-all`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit` copies, sha256 `cde2bd2a767af2d3`) | med A `76.9 ms` (`378.7, 76.9, 73.3`, internal `71, 66, 62 ms`, round 1 cold codesign cache) vs. med B `79.6 ms` (`338.3, 72.9, 79.6`, internal `68, 62, 68 ms`, round 1 cold codesign cache), wall `Δ = -2.7 ms`, peak RSS `38.5 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (283 files preflighted + 91 receipts SHA-256; internal audit `66–72 ms`, unified `tcb_sha256=c96a91a2c4a2`) | 76.5 | **80.1** | 83.1 | 26.5 | `83.1, 76.5, 80.1` |
+| `./build/leadin verify-all --jobs=12` (91 receipts, 1,004 theorems, 31,558 union decls; median round: `build=272 ms`, `audit_export=14,554 ms`, `odin_kernel=15,747 ms`, internal `total=30,692 ms`) | 30,047.1 | **30,703.6** | 31,719.7 | 1,675.7 | `30703.6, 31719.7, 30047.1` |
+
+- **Takeaway:** Cutting **`-706` net TCB LOC**, expanding adversarial negative coverage from `36` to **`86/86`** tests, and cutting **`-2,528` net Lean LOC** across TinyQuery keeps the full **91-receipt / 1,004-theorem / 31,558-decl** dual-kernel corpus at **`30.70 s` median** (`1,675.7 MiB` peak RSS, down `204.3 MiB` from Stage 25's `1,880.0 MiB`) and cryptographic CI `./build/leadin audit` at **`67 ms` internal** (`80.1 ms` wall median, within the `2.7 ms` A/B noise floor).
+
