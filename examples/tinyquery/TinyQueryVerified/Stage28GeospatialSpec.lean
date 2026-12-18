@@ -50,4 +50,8 @@ def ringBBoxSpec (ring : OdinSlice Geo_Point) (h : 0 < ring.size) : Geo_BBox :=
   let bb0 : Geo_BBox := { min_x := p0.lon, max_x := p0.lon, min_y := p0.lat, max_y := p0.lat }
   ringBBoxAux ring 1 bb0 (ring.size - 1)
 
+/-- Total reference specification of `geospatial.odin:ring_bbox` (returns zero `Geo_BBox` on empty ring). -/
+def ringBBoxTotalSpec (ring : OdinSlice Geo_Point) : Geo_BBox :=
+  if h : 0 < ring.size then ringBBoxSpec ring h else {}
+
 end TinyQueryVerified.Stage28GeospatialSpec

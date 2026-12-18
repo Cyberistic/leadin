@@ -85,20 +85,21 @@ private theorem cstringToString_append_nul (pfx junk : OdinString) (hno : noNulB
     have h1' : i < (pfx ++ #[(0 : U8)]).size := by simp; omega
     rw [Array.getElem_append_left h1', Array.getElem_append_left h2]
 
-private theorem concat_unsupported_ok (f : OdinString) (hf : (f.size : Int) + 28 ≤ i64MaxInt) :
-    odinStringConcatenate (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString) =
-      .ok (errUnsupportedPrefix ++ f ++ errUnsupportedSuffix) := by
+private theorem concat_with_prefix_ok (pfx f : OdinString) (hp : pfx.size ≤ 44)
+    (hf : (f.size : Int) + 45 ≤ i64MaxInt) :
+    odinStringConcatenate (#[pfx, f, errUnsupportedSuffix] : OdinSlice OdinString) =
+      .ok (pfx ++ f ++ errUnsupportedSuffix) := by
   unfold odinStringConcatenate odinStringJoin
   have hmax : i64MaxInt = 9223372036854775807 := by decide
-  have ha3 : (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString).size = 3 := rfl
-  have h1 : ¬(((#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString).size : Int) > i64MaxInt) := by
+  have ha3 : (#[pfx, f, errUnsupportedSuffix] : OdinSlice OdinString).size = 3 := rfl
+  have h1 : ¬(((#[pfx, f, errUnsupportedSuffix] : OdinSlice OdinString).size : Int) > i64MaxInt) := by
     rw [ha3, hmax]; omega
   have h2 : ¬(((#[] : OdinString).size : Int) > i64MaxInt) := by simp [hmax]
-  have h3 : (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString).size ≠ 0 := by
+  have h3 : (#[pfx, f, errUnsupportedSuffix] : OdinSlice OdinString).size ≠ 0 := by
     rw [ha3]; omega
   simp only [h1, h2, h3, Bool.or_self, ↓reduceDIte]
-  have hloop : odinStringJoinLoop (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString)
-      #[] 1 errUnsupportedPrefix = errUnsupportedPrefix ++ f ++ errUnsupportedSuffix := by
+  have hloop : odinStringJoinLoop (#[pfx, f, errUnsupportedSuffix] : OdinSlice OdinString)
+      #[] 1 pfx = pfx ++ f ++ errUnsupportedSuffix := by
     unfold odinStringJoinLoop
     simp only [ha3, show (1 : Nat) < 3 by decide, ↓reduceDIte]
     unfold odinStringJoinLoop
@@ -106,218 +107,253 @@ private theorem concat_unsupported_ok (f : OdinString) (hf : (f.size : Int) + 28
     unfold odinStringJoinLoop
     simp only [ha3, show ¬((3 : Nat) < 3) by decide, ↓reduceDIte]
     simp [Array.append_empty]
-  have h0 : (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString)[0]'(by rw [ha3]; decide) =
-      errUnsupportedPrefix := rfl
+  have h0 : (#[pfx, f, errUnsupportedSuffix] : OdinSlice OdinString)[0]'(by rw [ha3]; decide) = pfx := rfl
   rw [h0, hloop]
-  have hsz : ((errUnsupportedPrefix ++ f ++ errUnsupportedSuffix).size : Int) ≤ i64MaxInt := by
-    have hp : errUnsupportedPrefix.size = 27 := by decide
+  have hsz : ((pfx ++ f ++ errUnsupportedSuffix).size : Int) ≤ i64MaxInt := by
     have hs : errUnsupportedSuffix.size = 1 := by decide
-    simp only [Array.size_append, hp, hs]; omega
-  have hng : ¬(((errUnsupportedPrefix ++ f ++ errUnsupportedSuffix).size : Int) > i64MaxInt) := by omega
+    simp only [Array.size_append, hs]; omega
+  have hng : ¬(((pfx ++ f ++ errUnsupportedSuffix).size : Int) > i64MaxInt) := by omega
   simp only [hng, decide_false, Bool.false_eq_true, ↓reduceIte]
 
-private theorem hasPrefix_ts_iff (f : OdinString) :
-    odinStringHasPrefix f wFmtTsPrefix = true ↔
-      (∃ h : 2 ≤ f.size, f[0]'(Nat.lt_of_lt_of_le (by decide) h) = (116 : U8) ∧
-                         f[1]'(Nat.lt_of_lt_of_le (by decide) h) = (115 : U8)) := by
-  unfold odinStringHasPrefix wFmtTsPrefix
-  have hsz : (#[(116 : U8), 115] : OdinString).size = 2 := rfl
+private theorem sliceLen_ok {α : Type} (s : Array α) (hs : (s.size : Int) ≤ i64MaxInt) :
+    sliceLen s = .ok (Int64.ofInt (s.size : Int)) := by
+  unfold sliceLen
+  have hng : ¬((s.size : Int) > i64MaxInt) := by omega
+  simp only [hng, ↓reduceIte]
+
+private theorem int64_toInt_ofInt_nat {n : Nat} (hmax : (n : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (n : Int)).toInt = (n : Int) := by
+  rw [Int64.toInt_ofInt]
+  have hsz : Int64.size = 2 ^ 64 := rfl
   rw [hsz]
+  unfold i64MaxInt at hmax
+  rw [Int.bmod_eq_of_le (by omega) (by omega)]
+
+private theorem sliceGet_const_ok (s : OdinString) (k : Nat) (hlt : k < s.size)
+    (hk : (k : Int) ≤ i64MaxInt) :
+    sliceGet s (Int64.ofInt (k : Int)) = .ok (s[k]'hlt) := by
+  unfold sliceGet
+  rw [int64_toInt_ofInt_nat hk]
+  have hnn : ¬((k : Int) < 0) := by omega
+  simp only [hnn, ↓reduceDIte, Int.toNat_natCast, hlt]
+
+/-- Exact specification of `arrow_c.odin:is_timestamp_format` (`tss:*`, `tsm:*`, `tsu:*`, `tsn:*`). -/
+theorem is_timestamp_format_exact (f : OdinString) (hf : (f.size : Int) ≤ i64MaxInt) :
+    is_timestamp_format f = .ok (isTimestampFormatSpec f) ∧
+    (isTimestampFormatSpec f = true ↔
+      ∃ h : 4 ≤ f.size,
+        f[0]'(Nat.lt_of_lt_of_le (Nat.zero_lt_succ 3) h) = (116 : U8) ∧
+        f[1]'(Nat.lt_of_lt_of_le (Nat.succ_lt_succ (Nat.zero_lt_succ 2)) h) = (115 : U8) ∧
+        f[3]'(Nat.lt_of_lt_of_le (Nat.lt_succ_self 3) h) = (58 : U8) ∧
+        (f[2]'(Nat.lt_of_lt_of_le (Nat.succ_lt_succ (Nat.succ_lt_succ (Nat.zero_lt_succ 1))) h) = (115 : U8) ∨
+         f[2]'(Nat.lt_of_lt_of_le (Nat.succ_lt_succ (Nat.succ_lt_succ (Nat.zero_lt_succ 1))) h) = (109 : U8) ∨
+         f[2]'(Nat.lt_of_lt_of_le (Nat.succ_lt_succ (Nat.succ_lt_succ (Nat.zero_lt_succ 1))) h) = (117 : U8) ∨
+         f[2]'(Nat.lt_of_lt_of_le (Nat.succ_lt_succ (Nat.succ_lt_succ (Nat.zero_lt_succ 1))) h) = (110 : U8))) := by
   constructor
-  · intro h
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-    rcases h with ⟨hge, hext⟩
-    refine ⟨hge, ?_, ?_⟩
-    · have h0 : (f.extract 0 2)[0]'(by simp [Array.size_extract]; omega) =
-          (#[(116 : U8), 115] : OdinString)[0]'(by decide) := by
-        simp only [hext]
-      rw [Array.getElem_extract] at h0; exact h0
-    · have h1 : (f.extract 0 2)[1]'(by simp [Array.size_extract]; omega) =
-          (#[(116 : U8), 115] : OdinString)[1]'(by decide) := by
-        simp only [hext]
-      rw [Array.getElem_extract] at h1; exact h1
-  · intro ⟨hge, h0, h1⟩
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
-    refine ⟨hge, ?_⟩
-    apply Array.ext
-    · simp; omega
-    · intro i hi1 hi2
-      rw [Array.getElem_extract]
-      simp only [Nat.zero_add]
-      have hi2' : i < 2 := hi2
-      match i with
-      | 0 => exact h0
-      | 1 => exact h1
+  · unfold is_timestamp_format isTimestampFormatSpec
+    rw [sliceLen_ok f hf, result_bind_ok]
+    have hge_iff : (Int64.ofInt (f.size : Int) ≥ (4 : I64)) ↔ 4 ≤ f.size := by
+      change (4 : I64) ≤ Int64.ofInt (f.size : Int) ↔ 4 ≤ f.size
+      rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hf]
+      have h4 : (4 : I64).toInt = 4 := rfl
+      omega
+    by_cases h4 : 4 ≤ f.size
+    · have hge : Int64.ofInt (f.size : Int) ≥ (4 : I64) := hge_iff.mpr h4
+      simp only [hge, h4, ↓reduceIte, ↓reduceDIte]
+      have hg0 : sliceGet f (0 : I64) = .ok (f[0]'(by omega)) :=
+        sliceGet_const_ok f 0 (by omega) (by decide)
+      have hg1 : sliceGet f (1 : I64) = .ok (f[1]'(by omega)) :=
+        sliceGet_const_ok f 1 (by omega) (by decide)
+      have hg2 : sliceGet f (2 : I64) = .ok (f[2]'(by omega)) :=
+        sliceGet_const_ok f 2 (by omega) (by decide)
+      have hg3 : sliceGet f (3 : I64) = .ok (f[3]'(by omega)) :=
+        sliceGet_const_ok f 3 (by omega) (by decide)
+      rw [hg0, result_bind_ok]
+      cases h0 : (f[0]'(by omega) == (116 : U8)) <;> simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, Bool.false_and, Bool.true_and]
+      rw [hg1, result_bind_ok]
+      cases h1 : (f[1]'(by omega) == (115 : U8)) <;> simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok, Bool.false_and, Bool.true_and]
+      rw [hg3, result_bind_ok]
+      cases h3 : (f[3]'(by omega) == (58 : U8)) <;> simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok, Bool.false_and, Bool.true_and]
+      rw [hg2, result_bind_ok]
+      cases h2s : (f[2]'(by omega) == (115 : U8)) <;>
+        simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok, Bool.true_or, Bool.false_or]
+      cases h2m : (f[2]'(by omega) == (109 : U8)) <;>
+        simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok, Bool.true_or, Bool.false_or]
+      cases h2u : (f[2]'(by omega) == (117 : U8)) <;>
+        simp only [Bool.false_eq_true, ↓reduceIte, Bool.true_or, Bool.false_or]
+    · have hnge : ¬(Int64.ofInt (f.size : Int) ≥ (4 : I64)) := fun h => h4 (hge_iff.mp h)
+      simp only [hnge, h4, ↓reduceIte, ↓reduceDIte, result_pure_eq, result_bind_ok]
+      rfl
+  · unfold isTimestampFormatSpec
+    constructor
+    · intro h
+      by_cases h4 : 4 ≤ f.size
+      · simp only [h4, ↓reduceDIte, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+        rcases h with ⟨⟨⟨h0, h1⟩, h3⟩, h2⟩
+        refine ⟨h4, h0, h1, h3, ?_⟩
+        rcases h2 with ((h2 | h2) | h2) | h2 <;> simp [h2]
+      · simp only [h4, ↓reduceDIte] at h; cases h
+    · intro ⟨h4, h0, h1, h3, h2⟩
+      simp only [h4, ↓reduceDIte, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
+      refine ⟨⟨⟨h0, h1⟩, h3⟩, ?_⟩
+      rcases h2 with h2 | h2 | h2 | h2 <;> simp [h2]
 
-/-! ## Section 1: `format_kind` exact specification, depth termination, and fuel boundary -/
+/-! ## Section 1: `format_kind` exact fuel-free total specification -/
 
-/-- Exact fuel-indexed specification and termination boundary of `arrow_c.odin:format_kind`:
-    1. Whenever `dictChainDepth s < fuel` and the reached leaf format has length `+ 28 ≤ i64MaxInt`,
-       `format_kind fuel s = .ok (formatKindTotalSpec s)`.
-    2. Whenever `fuel ≤ dictChainDepth s`, `format_kind fuel s = .ub "recursion fuel exhausted"`. -/
-theorem format_kind_exact_and_termination :
-    (∀ (s : Option Arrow_Schema) (fuel : Nat),
-      dictChainDepth s < fuel →
-      (formatKindLeafLen s : Int) + 28 ≤ i64MaxInt →
-      format_kind fuel s = .ok (formatKindTotalSpec s)) ∧
-    (∀ (s : Option Arrow_Schema) (fuel : Nat),
-      fuel ≤ dictChainDepth s →
-      format_kind fuel s = .ub "recursion fuel exhausted") := by
-  have hokAux : ∀ (fuel : Nat) (a : Arrow_Schema),
-      dictChainDepthAux a < fuel →
-      (formatKindLeafLenAux a : Int) + 28 ≤ i64MaxInt →
-      format_kind fuel (some a) = .ok (formatKindTotalSpecAux a) := by
-    intro fuel
-    induction fuel with
-    | zero => intro a hfuel; omega
-    | succ fuel ih =>
-      intro a hfuel hlen
-      cases a with
-      | mk_none fmt name meta_ flags nch ch rel priv =>
-        cases fmt with
-        | none =>
-          unfold format_kind formatKindTotalSpecAux
-          simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-            result_bind_ok, Arrow_Schema.format, Option.isNone_none, result_pure_eq]
-        | some bs =>
-          unfold format_kind formatKindTotalSpecAux classifyFormatStr
-          simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-            result_bind_ok, Arrow_Schema.format, result_pure_eq, Arrow_Schema.dictionary,
-            Option.isSome_none]
-          unfold formatKindLeafLenAux at hlen
-          have hf_le : (odinCStringToString (some bs)).size ≤ bs.size := cstringToString_size_le bs
-          have hf_bound : ((odinCStringToString (some bs)).size : Int) + 28 ≤ i64MaxInt := by omega
-          have hleaf : ∀ (f : OdinString), (f.size : Int) + 28 ≤ i64MaxInt →
-              (if (f == wFmtInt64 || f == wFmtInt32 || f == wFmtInt16 || f == wFmtInt8 ||
-                  f == wFmtUint64 || f == wFmtUint32 || f == wFmtUint16 || f == wFmtUint8 ||
-                  f == wFmtDate32 || f == wFmtDate64) = true then Result.ok (eval_Kind.INT, #[])
-              else if (f == wFmtFloat64 || f == wFmtFloat32) = true then Result.ok (eval_Kind.FLOAT, #[])
-              else if (f == wFmtBool) = true then Result.ok (eval_Kind.BOOL, #[])
-              else if (f == wFmtUtf8 || f == wFmtLargeUtf8 || f == wFmtBinary ||
-                  f == wFmtLargeBinary || f == wFmtUtf8View || f == wFmtBinView) = true then Result.ok (eval_Kind.STRING, #[])
-              else if (f == wFmtNull) = true then Result.ok (eval_Kind.NULL, #[])
-              else if odinStringHasPrefix f wFmtTsPrefix = true then Result.ok (eval_Kind.INT, #[])
-              else do
-                let err ← odinStringConcatenate (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString)
-                Result.ok (eval_Kind.NULL, err)) =
-              Result.ok (classifyFormatStr f) := by
-            intro f hf_b
-            unfold classifyFormatStr
-            by_cases hInt : (f == wFmtInt64 || f == wFmtInt32 || f == wFmtInt16 || f == wFmtInt8 ||
-                f == wFmtUint64 || f == wFmtUint32 || f == wFmtUint16 || f == wFmtUint8 ||
-                f == wFmtDate32 || f == wFmtDate64) = true
-            · simp only [hInt, ↓reduceIte]
-            · simp only [hInt, Bool.false_eq_true, ↓reduceIte]
-              by_cases hFlt : (f == wFmtFloat64 || f == wFmtFloat32) = true
-              · simp only [hFlt, ↓reduceIte]
-              · simp only [hFlt, Bool.false_eq_true, ↓reduceIte]
-                by_cases hBool : (f == wFmtBool) = true
-                · simp only [hBool, ↓reduceIte]
-                · simp only [hBool, Bool.false_eq_true, ↓reduceIte]
-                  by_cases hStr : (f == wFmtUtf8 || f == wFmtLargeUtf8 || f == wFmtBinary ||
-                      f == wFmtLargeBinary || f == wFmtUtf8View || f == wFmtBinView) = true
-                  · simp only [hStr, ↓reduceIte]
-                  · simp only [hStr, Bool.false_eq_true, ↓reduceIte]
-                    by_cases hNull : (f == wFmtNull) = true
-                    · simp only [hNull, ↓reduceIte]
-                    · simp only [hNull, Bool.false_eq_true, ↓reduceIte]
-                      by_cases hTs : odinStringHasPrefix f wFmtTsPrefix = true
-                      · simp only [hTs, ↓reduceIte]
-                      · simp only [hTs, Bool.false_eq_true, ↓reduceIte]
-                        rw [concat_unsupported_ok f hf_b, result_bind_ok]
-          exact hleaf (odinCStringToString (some bs)) hf_bound
-      | mk_some fmt name meta_ flags nch ch d rel priv =>
-        cases fmt with
-        | none =>
-          unfold format_kind formatKindTotalSpecAux
-          simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-            result_bind_ok, Arrow_Schema.format, Option.isNone_none, result_pure_eq]
-        | some bs =>
-          unfold format_kind
-          simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-            result_bind_ok, Arrow_Schema.format, result_pure_eq, Arrow_Schema.dictionary,
-            Option.isSome_some]
-          unfold dictChainDepthAux at hfuel
-          unfold formatKindLeafLenAux at hlen
-          unfold formatKindTotalSpecAux
-          have hrec := ih d (by omega) hlen
-          rw [hrec]
-  have hubAux : ∀ (fuel : Nat) (a : Arrow_Schema),
-      fuel ≤ dictChainDepthAux a →
-      format_kind fuel (some a) = .ub "recursion fuel exhausted" := by
-    intro fuel
-    induction fuel with
-    | zero => intro a _; rfl
-    | succ fuel ih =>
-      intro a hfuel
-      cases a with
-      | mk_none fmt name meta_ flags nch ch rel priv =>
-        unfold dictChainDepthAux at hfuel; omega
-      | mk_some fmt name meta_ flags nch ch d rel priv =>
-        cases fmt with
-        | none => unfold dictChainDepthAux at hfuel; omega
-        | some bs =>
-          unfold format_kind
-          simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-            result_bind_ok, Arrow_Schema.format, result_pure_eq, Arrow_Schema.dictionary,
-            Option.isSome_some]
-          unfold dictChainDepthAux at hfuel
-          have hrec := ih d (by omega)
-          rw [hrec]
-  constructor
-  · intro s fuel hfuel hlen
-    cases s with
-    | none =>
-      cases fuel with
-      | zero => have : dictChainDepth none = 0 := rfl; omega
-      | succ fuel =>
-        unfold format_kind formatKindTotalSpec
-        simp only [Option.isNone_none, ↓reduceIte, result_pure_eq, result_bind_ok]
-    | some a =>
-      exact hokAux fuel a hfuel hlen
-  · intro s fuel hfuel
-    cases s with
-    | none =>
-      cases fuel with
-      | zero => rfl
-      | succ fuel => have : dictChainDepth none = 0 := rfl; omega
-    | some a =>
-      exact hubAux fuel a hfuel
+private theorem format_kind_leaf_classify (f : OdinString) (hf : (f.size : Int) + 45 ≤ i64MaxInt) :
+    (do
+      let __sw_5 : OdinString := f
+      if ((__sw_5 == wFmtInt64) || (__sw_5 == wFmtInt32) || (__sw_5 == wFmtInt16) || (__sw_5 == wFmtInt8) ||
+          (__sw_5 == wFmtUint64) || (__sw_5 == wFmtUint32) || (__sw_5 == wFmtUint16) || (__sw_5 == wFmtUint8) ||
+          (__sw_5 == wFmtDate32) || (__sw_5 == wFmtDate64)) then do
+        return (eval_Kind.INT, (#[] : OdinString))
+      else if ((__sw_5 == wFmtFloat64) || (__sw_5 == wFmtFloat32)) then do
+        return (eval_Kind.FLOAT, (#[] : OdinString))
+      else if ((__sw_5 == wFmtBool)) then do
+        return (eval_Kind.BOOL, (#[] : OdinString))
+      else if ((__sw_5 == wFmtUtf8) || (__sw_5 == wFmtLargeUtf8) || (__sw_5 == wFmtBinary) ||
+          (__sw_5 == wFmtLargeBinary) || (__sw_5 == wFmtUtf8View) || (__sw_5 == wFmtBinView)) then do
+        return (eval_Kind.STRING, (#[] : OdinString))
+      else if ((__sw_5 == wFmtNull)) then do
+        return (eval_Kind.NULL, (#[] : OdinString))
+      else pure ()
+      if (← is_timestamp_format f) then do
+        return (eval_Kind.INT, (#[] : OdinString))
+      return (eval_Kind.NULL, (← odinStringConcatenate (#[errUnsupportedPrefix, f, errUnsupportedSuffix] : OdinSlice OdinString)))) =
+    .ok (classifyFormatStr f) := by
+  unfold classifyFormatStr
+  by_cases hInt : (f == wFmtInt64 || f == wFmtInt32 || f == wFmtInt16 || f == wFmtInt8 ||
+      f == wFmtUint64 || f == wFmtUint32 || f == wFmtUint16 || f == wFmtUint8 ||
+      f == wFmtDate32 || f == wFmtDate64) = true
+  · simp only [hInt, ↓reduceIte, result_pure_eq]
+  · simp only [hInt, Bool.false_eq_true, ↓reduceIte]
+    by_cases hFlt : (f == wFmtFloat64 || f == wFmtFloat32) = true
+    · simp only [hFlt, ↓reduceIte, result_pure_eq]
+    · simp only [hFlt, Bool.false_eq_true, ↓reduceIte]
+      by_cases hBool : (f == wFmtBool) = true
+      · simp only [hBool, ↓reduceIte, result_pure_eq]
+      · simp only [hBool, Bool.false_eq_true, ↓reduceIte]
+        by_cases hStr : (f == wFmtUtf8 || f == wFmtLargeUtf8 || f == wFmtBinary ||
+            f == wFmtLargeBinary || f == wFmtUtf8View || f == wFmtBinView) = true
+        · simp only [hStr, ↓reduceIte, result_pure_eq]
+        · simp only [hStr, Bool.false_eq_true, ↓reduceIte]
+          by_cases hNull : (f == wFmtNull) = true
+          · simp only [hNull, ↓reduceIte, result_pure_eq]
+          · simp only [hNull, Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok]
+            rw [(is_timestamp_format_exact f (by omega)).1, result_bind_ok]
+            by_cases hTs : isTimestampFormatSpec f = true
+            · simp only [hTs, ↓reduceIte]
+            · simp only [hTs, Bool.false_eq_true, ↓reduceIte]
+              rw [concat_with_prefix_ok errUnsupportedPrefix f (by decide) hf]
+              rfl
 
-/-- Complete Arrow C Data Interface format classification for all 20 exact codes, `"ts*"` timestamps,
-    and unsupported formats (plus exact biconditional characterizing error-free acceptance). -/
+/-- Exact fuel-free total specification of `arrow_c.odin:format_kind`:
+    for EVERY `s : Option Arrow_Schema` with bounded format length (`+ 45 ≤ i64MaxInt`),
+    `format_kind s` terminates unconditionally without fuel and equals `.ok (formatKindTotalSpec s)`. -/
+theorem format_kind_exact_and_total (s : Option Arrow_Schema)
+    (hlen : (formatKindActiveLen s : Int) + 45 ≤ i64MaxInt) :
+    format_kind s = .ok (formatKindTotalSpec s) := by
+  cases s with
+  | none =>
+    unfold format_kind formatKindTotalSpec
+    simp only [Option.isNone_none, ↓reduceIte, result_pure_eq, result_bind_ok]
+  | some a =>
+    cases a with
+    | mk_none fmt name meta_ flags nch ch rel priv =>
+      cases fmt with
+      | none =>
+        unfold format_kind formatKindTotalSpec formatKindTotalSpecAux
+        simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
+          result_bind_ok, Arrow_Schema.format, Option.isNone_none, result_pure_eq]
+      | some bs =>
+        unfold format_kind formatKindTotalSpec formatKindTotalSpecAux
+        simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
+          result_bind_ok, Arrow_Schema.format, result_pure_eq, Arrow_Schema.dictionary,
+          Option.isSome_none]
+        simp only [formatKindActiveLen, formatKindActiveLenAux] at hlen
+        have hf_le := cstringToString_size_le bs
+        exact format_kind_leaf_classify (odinCStringToString (some bs)) (by omega)
+    | mk_some fmt name meta_ flags nch ch d rel priv =>
+      cases fmt with
+      | none =>
+        unfold format_kind formatKindTotalSpec formatKindTotalSpecAux
+        simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
+          result_bind_ok, Arrow_Schema.format, Option.isNone_none, result_pure_eq]
+      | some bs =>
+        unfold format_kind formatKindTotalSpec formatKindTotalSpecAux
+        simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
+          result_bind_ok, Arrow_Schema.format, result_pure_eq, Arrow_Schema.dictionary,
+          Option.isSome_some]
+        unfold isDictIndexFormatSpec
+        by_cases hIdx : (odinCStringToString (some bs) == wFmtInt8 || odinCStringToString (some bs) == wFmtUint8 ||
+            odinCStringToString (some bs) == wFmtInt16 || odinCStringToString (some bs) == wFmtUint16 ||
+            odinCStringToString (some bs) == wFmtInt32 || odinCStringToString (some bs) == wFmtUint32 ||
+            odinCStringToString (some bs) == wFmtInt64 || odinCStringToString (some bs) == wFmtUint64) = true
+        · simp only [hIdx, ↓reduceIte]
+          cases d with
+          | mk_none dfmt dname dmeta dflags dnch dch drel dpriv =>
+            cases dfmt with
+            | none =>
+              simp only [Option.isNone_none, ↓reduceIte]
+            | some dbs =>
+              simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, Option.isSome_none]
+              simp only [formatKindActiveLen, formatKindActiveLenAux] at hlen
+              have hdf_le := cstringToString_size_le dbs
+              exact format_kind_leaf_classify (odinCStringToString (some dbs)) (by omega)
+          | mk_some dfmt dname dmeta dflags dnch dch dd drel dpriv =>
+            cases dfmt with
+            | none =>
+              simp only [Option.isNone_none, ↓reduceIte]
+            | some dbs =>
+              simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, Option.isSome_some]
+        · simp only [hIdx, Bool.false_eq_true, ↓reduceIte]
+          simp only [formatKindActiveLen, formatKindActiveLenAux] at hlen
+          have hbs_le : (odinCStringToString (some bs)).size ≤ bs.size := cstringToString_size_le bs
+          have hbs_bound : ((odinCStringToString (some bs)).size : Int) + 45 ≤ i64MaxInt := by
+            cases d with
+            | mk_none dfmt _ _ _ _ _ _ _ =>
+              cases dfmt <;> simp only at hlen <;> omega
+            | mk_some _ _ _ _ _ _ _ _ _ =>
+              simp only at hlen; omega
+          rw [concat_with_prefix_ok errUnsupportedDictIdxPrefix (odinCStringToString (some bs)) (by decide) hbs_bound]
+          rfl
+
+/-- Complete Arrow C Data Interface format classification for all 20 exact codes, all 4 strict
+    timestamp formats (`tss:`, `tsm:`, `tsu:`, `tsn:`), and unsupported formats (plus exact
+    biconditional characterizing error-free leaf acceptance). -/
 theorem format_kind_complete_classification :
-    (format_kind 1 (some (mkLeafSchema (some wFmtInt8))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtInt16))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtInt32))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtInt64))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUint8))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUint16))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUint32))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUint64))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtDate32))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtDate64))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtFloat32))) = .ok (.FLOAT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtFloat64))) = .ok (.FLOAT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtBool))) = .ok (.BOOL, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUtf8))) = .ok (.STRING, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtLargeUtf8))) = .ok (.STRING, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtBinary))) = .ok (.STRING, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtLargeBinary))) = .ok (.STRING, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUtf8View))) = .ok (.STRING, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtBinView))) = .ok (.STRING, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtNull))) = .ok (.NULL, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtTsValid))) = .ok (.INT, #[])) ∧
-    (∀ (f : OdinString) (fuel : Nat),
-      1 ≤ fuel → noNulBytes f → (f.size : Int) + 28 ≤ i64MaxInt →
-      ((∃ k : eval_Kind, format_kind fuel (some (mkLeafSchema (some f))) = .ok (k, #[])) ↔
+    (format_kind (some (mkLeafSchema (some wFmtInt8))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtInt16))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtInt32))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtInt64))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtUint8))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtUint16))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtUint32))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtUint64))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtDate32))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtDate64))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtFloat32))) = .ok (.FLOAT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtFloat64))) = .ok (.FLOAT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtBool))) = .ok (.BOOL, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtUtf8))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtLargeUtf8))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtBinary))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtLargeBinary))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtUtf8View))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtBinView))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtNull))) = .ok (.NULL, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsSec))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsMilli))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsValid))) = .ok (.INT, #[]) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsNano))) = .ok (.INT, #[])) ∧
+    (∀ f : OdinString,
+      noNulBytes f → (f.size : Int) + 45 ≤ i64MaxInt →
+      ((∃ k : eval_Kind, format_kind (some (mkLeafSchema (some f))) = .ok (k, #[])) ↔
         isAcceptedFormatStr f)) := by
   refine ⟨by repeat first | constructor | decide +kernel, ?_⟩
-  intro f fuel hfuel hno hlen
-  have hdepth : dictChainDepth (some (mkLeafSchema (some f))) = 0 := rfl
-  have hl : formatKindLeafLen (some (mkLeafSchema (some f))) = f.size := rfl
-  have hex := format_kind_exact_and_termination.1 (some (mkLeafSchema (some f))) fuel
-    (by rw [hdepth]; omega) (by rw [hl]; exact hlen)
+  intro f hno hlen
+  have hl : formatKindActiveLen (some (mkLeafSchema (some f))) = f.size := rfl
+  have hex := format_kind_exact_and_total (some (mkLeafSchema (some f))) (by rw [hl]; exact hlen)
   rw [hex]
   have htot : formatKindTotalSpec (some (mkLeafSchema (some f))) =
       classifyFormatStr (odinCStringToString (some f)) := rfl
@@ -333,7 +369,7 @@ theorem format_kind_complete_classification :
       else if (f == wFmtUtf8 || f == wFmtLargeUtf8 || f == wFmtBinary ||
         f == wFmtLargeBinary || f == wFmtUtf8View || f == wFmtBinView) = true then (eval_Kind.STRING, #[])
       else if (f == wFmtNull) = true then (eval_Kind.NULL, #[])
-      else if odinStringHasPrefix f wFmtTsPrefix = true then (eval_Kind.INT, #[])
+      else if isTimestampFormatSpec f = true then (eval_Kind.INT, #[])
       else (eval_Kind.NULL, errUnsupportedPrefix ++ f ++ errUnsupportedSuffix)) = (k, #[]) :=
       Result.ok.inj hk
     by_cases hInt : (f == wFmtInt64 || f == wFmtInt32 || f == wFmtInt16 || f == wFmtInt8 ||
@@ -357,10 +393,10 @@ theorem format_kind_complete_classification :
             by_cases hNull : (f == wFmtNull) = true
             · simp only [beq_iff_eq] at hNull; simp [hNull]
             · simp only [hNull] at hpair
-              by_cases hTs : odinStringHasPrefix f wFmtTsPrefix = true
-              · have ⟨hge, h0, h1⟩ := (hasPrefix_ts_iff f).mp hTs
+              by_cases hTs : isTimestampFormatSpec f = true
+              · have hts_ex := (is_timestamp_format_exact f (by omega)).2.mp hTs
                 repeat right
-                exact ⟨hge, h0, h1⟩
+                exact hts_ex
               · simp only [hTs] at hpair
                 have herr : errUnsupportedPrefix ++ f ++ errUnsupportedSuffix = #[] :=
                   (Prod.mk.inj hpair).2
@@ -369,7 +405,7 @@ theorem format_kind_complete_classification :
                 simp only [Array.size_append, hp, List.size_toArray, List.length_nil] at hsz
                 omega
   · intro hacc
-    rcases hacc with h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|⟨hge, h0, h1⟩
+    rcases hacc with h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|⟨hge, h0, h1, h3, h2⟩
     · exact ⟨.INT, by subst h; decide⟩
     · exact ⟨.INT, by subst h; decide⟩
     · exact ⟨.INT, by subst h; decide⟩
@@ -390,8 +426,8 @@ theorem format_kind_complete_classification :
     · exact ⟨.STRING, by subst h; decide⟩
     · exact ⟨.STRING, by subst h; decide⟩
     · exact ⟨.NULL, by subst h; decide⟩
-    · have hTs : odinStringHasPrefix f wFmtTsPrefix = true :=
-        (hasPrefix_ts_iff f).mpr ⟨hge, h0, h1⟩
+    · have hTs : isTimestampFormatSpec f = true :=
+        (is_timestamp_format_exact f (by omega)).2.mpr ⟨hge, h0, h1, h3, h2⟩
       by_cases hInt : (f == wFmtInt64 || f == wFmtInt32 || f == wFmtInt16 || f == wFmtInt8 ||
           f == wFmtUint64 || f == wFmtUint32 || f == wFmtUint16 || f == wFmtUint8 ||
           f == wFmtDate32 || f == wFmtDate64) = true
@@ -409,33 +445,24 @@ theorem format_kind_complete_classification :
 
 /-- Nil schema, nil format (even with non-nil dictionary), and C-string NUL-termination semantics. -/
 theorem format_kind_nil_and_nul_termination :
-    (∀ fuel : Nat, 1 ≤ fuel → format_kind fuel none = .ok (.NULL, errMissingFormat)) ∧
-    (∀ (dict : Option Arrow_Schema) (fuel : Nat), 1 ≤ fuel →
-      format_kind fuel (some (mkDictSchema none dict)) = .ok (.NULL, errMissingFormat)) ∧
-    (∀ (pfx junk : OdinString) (fuel : Nat),
-      1 ≤ fuel → noNulBytes pfx → ((pfx ++ #[(0 : U8)] ++ junk).size : Int) + 28 ≤ i64MaxInt →
-      format_kind fuel (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) =
+    format_kind none = .ok (.NULL, errMissingFormat) ∧
+    (∀ dict : Option Arrow_Schema,
+      format_kind (some (mkDictSchema none dict)) = .ok (.NULL, errMissingFormat)) ∧
+    (∀ pfx junk : OdinString,
+      noNulBytes pfx → ((pfx ++ #[(0 : U8)] ++ junk).size : Int) + 45 ≤ i64MaxInt →
+      format_kind (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) =
         .ok (classifyFormatStr pfx)) ∧
-    format_kind 1 (some (mkLeafSchema (some wFmtInt64NulJunk))) = .ok (.INT, #[]) := by
-  refine ⟨?_, ?_, ?_, by decide +kernel⟩
-  · intro fuel hfuel
-    exact format_kind_exact_and_termination.1 none fuel
-      (show 0 < fuel by omega) (show (0 : Int) + 28 ≤ i64MaxInt by decide)
-  · intro dict fuel hfuel
+    format_kind (some (mkLeafSchema (some wFmtInt64NulJunk))) = .ok (.INT, #[]) := by
+  refine ⟨by decide +kernel, ?_, ?_, by decide +kernel⟩
+  · intro dict
     cases dict with
-    | none =>
-      exact format_kind_exact_and_termination.1 (some (mkDictSchema none none)) fuel
-        (show 0 < fuel by omega) (show (0 : Int) + 28 ≤ i64MaxInt by decide)
-    | some d =>
-      exact format_kind_exact_and_termination.1 (some (mkDictSchema none (some d))) fuel
-        (show 0 < fuel by omega) (show (0 : Int) + 28 ≤ i64MaxInt by decide)
-  · intro pfx junk fuel hfuel hno hlen
-    have hdepth : dictChainDepth (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) = 0 := rfl
-    have hl : formatKindLeafLen (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) =
+    | none => exact format_kind_exact_and_total (some (mkDictSchema none none)) (show (0 : Int) + 45 ≤ i64MaxInt by decide)
+    | some d => exact format_kind_exact_and_total (some (mkDictSchema none (some d))) (show (0 : Int) + 45 ≤ i64MaxInt by decide)
+  · intro pfx junk hno hlen
+    have hl : formatKindActiveLen (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) =
         (pfx ++ #[(0 : U8)] ++ junk).size := rfl
-    have hex := format_kind_exact_and_termination.1
-      (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) fuel
-      (by rw [hdepth]; omega) (by rw [hl]; exact hlen)
+    have hex := format_kind_exact_and_total
+      (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) (by rw [hl]; exact hlen)
     rw [hex]
     have htot : formatKindTotalSpec (some (mkLeafSchema (some (pfx ++ #[(0 : U8)] ++ junk)))) =
         classifyFormatStr (odinCStringToString (some (pfx ++ #[(0 : U8)] ++ junk))) := rfl
@@ -448,78 +475,81 @@ theorem format_kind_nil_and_nul_termination :
 theorem kind_arrow_format_exact_and_roundtrip :
     (∀ k : eval_Kind, kind_arrow_format k = .ok (kindArrowFormatSpec k)) ∧
     (∀ k1 k2 : eval_Kind, kind_arrow_format k1 = kind_arrow_format k2 → k1 = k2) ∧
-    (∀ (k : eval_Kind) (fuel : Nat), 1 ≤ fuel →
-      (kind_arrow_format k >>= fun fmt => format_kind fuel (some (mkLeafSchema fmt))) = .ok (k, #[])) := by
+    (∀ k : eval_Kind,
+      (kind_arrow_format k >>= fun fmt => format_kind (some (mkLeafSchema fmt))) = .ok (k, #[])) := by
   have hex : ∀ k : eval_Kind, kind_arrow_format k = .ok (kindArrowFormatSpec k) := by
     intro k; cases k <;> decide
   refine ⟨hex, ?_, ?_⟩
   · intro k1 k2 heq
     rw [hex k1, hex k2] at heq
     cases k1 <;> cases k2 <;> first | rfl | (exfalso; revert heq; decide)
-  · intro k fuel hfuel
-    rw [hex k, result_bind_ok]
-    cases k with
-    | INT =>
-      dsimp only [kindArrowFormatSpec]
-      rw [format_kind_exact_and_termination.1 (some (mkLeafSchema (some wFmtInt64))) fuel
-        (show 0 < fuel by omega) (by decide)]
-      decide
-    | FLOAT =>
-      dsimp only [kindArrowFormatSpec]
-      rw [format_kind_exact_and_termination.1 (some (mkLeafSchema (some wFmtFloat64))) fuel
-        (show 0 < fuel by omega) (by decide)]
-      decide
-    | BOOL =>
-      dsimp only [kindArrowFormatSpec]
-      rw [format_kind_exact_and_termination.1 (some (mkLeafSchema (some wFmtBool))) fuel
-        (show 0 < fuel by omega) (by decide)]
-      decide
-    | STRING =>
-      dsimp only [kindArrowFormatSpec]
-      rw [format_kind_exact_and_termination.1 (some (mkLeafSchema (some wFmtUtf8))) fuel
-        (show 0 < fuel by omega) (by decide)]
-      decide
-    | NULL =>
-      dsimp only [kindArrowFormatSpec]
-      rw [format_kind_exact_and_termination.1 (some (mkLeafSchema (some wFmtNull))) fuel
-        (show 0 < fuel by omega) (by decide)]
-      decide
+  · intro k
+    cases k <;> decide +kernel
 
-/-! ## Section 3: Real live bugs & Arrow C Data Interface gaps in `arrow_c.odin:format_kind` -/
+/-! ## Section 3: Post-fix strict timestamp, dictionary index, and single-level dictionary safety -/
 
-/-- REAL LIVE BUGS & EDGE CASES in unmodified `arrow_c.odin:143-161` (`format_kind`):
-    1. **Overly permissive `"ts"` prefix (`arrow_c.odin:159`)**: malformed timestamps `"ts"`,
-       `"tsX"`, `"ts_bogus"`, and `"ts:"` are all silently accepted as `.INT` with empty error.
-    2. **Unchecked outer index format on dictionary schemas (`arrow_c.odin:145`)**: when
-       `s.dictionary != nil`, `s.format` is never validated — invalid `"bogus"` and empty `""`
-       index formats are silently accepted!
-    3. **Missing standard Arrow C Data Interface formats**: `"d:10,2"` (decimal128), `"e"`
-       (float16), `"tts"` (time32), `"tDs"` (duration), `"tiM"` (interval), `"w:16"`
-       (fixed-size binary), and `""` (empty) are rejected with `"arrow: unsupported format '...'"`.
-    4. **Case sensitivity**: `"G"`, `"B"`, `"N"`, `"TSs:"` are rejected as unsupported.
-    5. **Unbounded dictionary recursion**: a 2-level dictionary chain exhausts `fuel = 2`
-       (`.ub "recursion fuel exhausted"`), modeling the absence of any depth bound in `arrow_c.odin:145`. -/
-theorem format_kind_real_bugs :
-    (format_kind 1 (some (mkLeafSchema (some wFmtTsBare))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtTsBadUnit))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtTsBogus))) = .ok (.INT, #[]) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtTsNoUnit))) = .ok (.INT, #[])) ∧
-    (format_kind 2 (some (mkDictSchema (some wFmtBogus) (some (mkLeafSchema (some wFmtInt64))))) = .ok (.INT, #[]) ∧
-     format_kind 2 (some (mkDictSchema (some wFmtEmpty) (some (mkLeafSchema (some wFmtUtf8))))) = .ok (.STRING, #[])) ∧
-    (format_kind 1 (some (mkLeafSchema (some wFmtDecimal))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtDecimal ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtFloat16))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtFloat16 ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtTime32s))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTime32s ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtDurationS))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtDurationS ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtIntervalM))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtIntervalM ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtFixedBin16))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtFixedBin16 ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtEmpty))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtEmpty ++ errUnsupportedSuffix)) ∧
-    (format_kind 1 (some (mkLeafSchema (some wFmtUpperG))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperG ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUpperB))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperB ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUpperN))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperN ++ errUnsupportedSuffix) ∧
-     format_kind 1 (some (mkLeafSchema (some wFmtUpperTs))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperTs ++ errUnsupportedSuffix)) ∧
-    (format_kind 2 (some (mkDictSchema (some wFmtInt8) (some (mkDictSchema (some wFmtInt8) (some (mkLeafSchema (some wFmtInt64))))))) =
-      .ub "recursion fuel exhausted") := by
-  repeat first | constructor | decide +kernel
+/-- Post-fix strict validation & dictionary safety of `arrow_c.odin:format_kind`:
+    1. **Strict timestamp validation**: malformed `"ts"`, `"tsX"`, `"tsX:"`, `"tssX"`, `"ts_bogus"`,
+       and `"ts:"` are ALL rejected with `"arrow: unsupported format '...'"`.
+    2. **Universal dictionary index validation**: for ANY dictionary schema with NUL-free index format `idxFmt`
+       failing `isDictIndexFormatSpec`, `format_kind` rejects it with `"arrow: unsupported dictionary index format '...'"`
+       (including `"bogus"`, `""`, `"u"`, `"g"`, `"tdD"`), while valid integer index formats (`"c"`, `"i"`, `"l"`, etc.)
+       resolve to their dictionary value kind.
+    3. **Universal nested-dictionary rejection (zero recursion / zero fuel)**: for ANY 2+-level dictionary schema
+       with valid integer index format and non-nil inner format, `format_kind` returns `.ok (.NULL, errNestedDict)`.
+    4. **Unsupported & wrong-case Arrow formats** (`"d:10,2"`, `"e"`, `"tts"`, `"tDs"`, `"tiM"`, `"w:16"`, `""`,
+       `"G"`, `"B"`, `"N"`, `"TSs:"`) remain strictly rejected. -/
+theorem format_kind_strict_validation_and_dict_safety :
+    (format_kind (some (mkLeafSchema (some wFmtTsBare))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTsBare ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsBadUnit))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTsBadUnit ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsBadUnitColon))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTsBadUnitColon ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsNoColon))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTsNoColon ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsBogus))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTsBogus ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtTsNoUnit))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTsNoUnit ++ errUnsupportedSuffix)) ∧
+    (∀ (idxFmt : OdinString) (d : Arrow_Schema),
+      noNulBytes idxFmt →
+      isDictIndexFormatSpec idxFmt = false →
+      (formatKindActiveLen (some (mkDictSchema (some idxFmt) (some d))) : Int) + 45 ≤ i64MaxInt →
+      format_kind (some (mkDictSchema (some idxFmt) (some d))) =
+        .ok (.NULL, errUnsupportedDictIdxPrefix ++ idxFmt ++ errUnsupportedSuffix)) ∧
+    (∀ (idxFmt valFmt : OdinString) (dd : Arrow_Schema),
+      noNulBytes idxFmt →
+      isDictIndexFormatSpec idxFmt = true →
+      (idxFmt.size : Int) + 45 ≤ i64MaxInt →
+      format_kind (some (mkDictSchema (some idxFmt) (some (mkDictSchema (some valFmt) (some dd))))) =
+        .ok (.NULL, errNestedDict)) ∧
+    (format_kind (some (mkDictSchema (some wFmtInt8) (some (mkLeafSchema (some wFmtUtf8))))) = .ok (.STRING, #[]) ∧
+     format_kind (some (mkDictSchema (some wFmtBogus) (some (mkLeafSchema (some wFmtInt64))))) =
+       .ok (.NULL, errUnsupportedDictIdxPrefix ++ wFmtBogus ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkDictSchema (some wFmtEmpty) (some (mkLeafSchema (some wFmtUtf8))))) =
+       .ok (.NULL, errUnsupportedDictIdxPrefix ++ wFmtEmpty ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkDictSchema (some wFmtInt8) (some (mkDictSchema (some wFmtInt8) (some (mkLeafSchema (some wFmtInt64))))))) =
+       .ok (.NULL, errNestedDict)) ∧
+    (format_kind (some (mkLeafSchema (some wFmtDecimal))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtDecimal ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtFloat16))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtFloat16 ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtTime32s))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtTime32s ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtDurationS))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtDurationS ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtIntervalM))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtIntervalM ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtFixedBin16))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtFixedBin16 ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtEmpty))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtEmpty ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtUpperG))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperG ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtUpperB))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperB ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtUpperN))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperN ++ errUnsupportedSuffix) ∧
+     format_kind (some (mkLeafSchema (some wFmtUpperTs))) = .ok (.NULL, errUnsupportedPrefix ++ wFmtUpperTs ++ errUnsupportedSuffix)) := by
+  refine ⟨by repeat first | constructor | decide +kernel, ?_, ?_, by repeat first | constructor | decide +kernel, by repeat first | constructor | decide +kernel⟩
+  · intro idxFmt d hno hbad hlen
+    rw [format_kind_exact_and_total _ hlen]
+    unfold formatKindTotalSpec formatKindTotalSpecAux
+    dsimp only
+    rw [cstringToString_no_nul idxFmt hno, hbad]
+    rfl
+  · intro idxFmt valFmt dd hno hok hlen
+    have hl : formatKindActiveLen (some (mkDictSchema (some idxFmt) (some (mkDictSchema (some valFmt) (some dd))))) = idxFmt.size := rfl
+    rw [format_kind_exact_and_total _ (by rw [hl]; exact hlen)]
+    unfold formatKindTotalSpec formatKindTotalSpecAux
+    dsimp only
+    rw [cstringToString_no_nul idxFmt hno, hok]
+    rfl
 
 /-! ## Section 4: `set_bit` (`#no_bounds_check` certification, bit invariants, commutativity, UB witnesses) -/
 

@@ -231,6 +231,19 @@ private theorem int64_ofInt_eq_zero_iff (n : Nat) (hn : (n : Int) ≤ i64MaxInt)
     rw [hbf]
     rfl
 
+private theorem int64_ofInt_eq_nat_iff (n k : Nat) (hn : (n : Int) ≤ i64MaxInt) (hk : (k : Int) ≤ i64MaxInt) :
+    (Int64.ofInt (n : Int) == Int64.ofInt (k : Int)) = (n == k) := by
+  have htn := int64_toInt_ofInt_nat n hn
+  have htk := int64_toInt_ofInt_nat k hk
+  by_cases heq : n = k
+  · subst heq; simp
+  · have hne : Int64.ofInt (n : Int) ≠ Int64.ofInt (k : Int) := by
+      intro h
+      have h1 := congrArg Int64.toInt h
+      rw [htn, htk] at h1
+      omega
+    rw [beq_false_of_ne hne, beq_false_of_ne heq]
+
 /-- `iceberg_decode_bound` is UB-free and matches `decodeBoundSpec` across all
 Iceberg v2 primitive type strings and byte slices. -/
 theorem iceberg_decode_bound_exact (typ : OdinString) (b : OdinSlice U8)
@@ -249,37 +262,57 @@ theorem iceberg_decode_bound_exact (typ : OdinString) (b : OdinSlice U8)
       cases hsz : b.size with
       | zero => exact absurd hsz h0
       | succ _ => rfl
+    have heq1 : (Int64.ofInt (b.size : Int) == (1 : I64)) = (b.size == 1) :=
+      int64_ofInt_eq_nat_iff b.size 1 hb (by decide)
+    have heq4 : (Int64.ofInt (b.size : Int) == (4 : I64)) = (b.size == 4) :=
+      int64_ofInt_eq_nat_iff b.size 4 hb (by decide)
+    have heq8 : (Int64.ofInt (b.size : Int) == (8 : I64)) = (b.size == 8) :=
+      int64_ofInt_eq_nat_iff b.size 8 hb (by decide)
     simp only [h0b, Bool.false_eq_true, ↓reduceIte, h0, ↓reduceDIte]
     unfold typBoolean typInt typDate typLong typTime typTimestamp typTimestamptz
       typFloat typDouble typString strOfBytes
     by_cases hbool : (typ == #[(98 : U8), 111, 111, 108, 101, 97, 110]) = true
-    · simp only [hbool, ↓reduceIte]
-      have hget : sliceGet b (0 : I64) = .ok (b[0]'hpos) := by
-        unfold sliceGet
-        simp [hpos]
-      rw [hget]
+    · simp only [hbool, ↓reduceIte, heq1]
+      cases hb1 : (b.size == 1)
+      · simp
+      · simp only [↓reduceIte]
+        have hget : sliceGet b (0 : I64) = .ok (b[0]'hpos) := by
+          unfold sliceGet; simp [hpos]
+        rw [hget]
     · simp only [hbool]
       by_cases hint : ((typ == #[(105 : U8), 110, 116]) || (typ == #[(100 : U8), 97, 116, 101])) = true
-      · simp only [hint, ↓reduceIte]
-        cases endianGetI32LE b with
-        | mk v ok => cases ok <;> simp
+      · simp only [hint, ↓reduceIte, heq4]
+        cases hb4 : (b.size == 4)
+        · simp
+        · simp only [↓reduceIte]
+          cases endianGetI32LE b with
+          | mk v ok => cases ok <;> simp
       · simp only [hint]
         by_cases hlong : ((typ == #[(108 : U8), 111, 110, 103]) || (typ == #[(116 : U8), 105, 109, 101]) ||
             (typ == #[(116 : U8), 105, 109, 101, 115, 116, 97, 109, 112]) ||
             (typ == #[(116 : U8), 105, 109, 101, 115, 116, 97, 109, 112, 116, 122])) = true
-        · simp only [hlong, ↓reduceIte]
-          cases endianGetI64LE b with
-          | mk v ok => cases ok <;> simp
+        · simp only [hlong, ↓reduceIte, heq8]
+          cases hb8 : (b.size == 8)
+          · simp
+          · simp only [↓reduceIte]
+            cases endianGetI64LE b with
+            | mk v ok => cases ok <;> simp
         · simp only [hlong]
           by_cases hflt : (typ == #[(102 : U8), 108, 111, 97, 116]) = true
-          · simp only [hflt, ↓reduceIte]
-            cases endianGetF32LE b with
-            | mk v ok => cases ok <;> simp
+          · simp only [hflt, ↓reduceIte, heq4]
+            cases hb4 : (b.size == 4)
+            · simp
+            · simp only [↓reduceIte]
+              cases endianGetF32LE b with
+              | mk v ok => cases ok <;> simp
           · simp only [hflt]
             by_cases hdbl : (typ == #[(100 : U8), 111, 117, 98, 108, 101]) = true
-            · simp only [hdbl, ↓reduceIte]
-              cases endianGetF64LE b with
-              | mk v ok => cases ok <;> simp
+            · simp only [hdbl, ↓reduceIte, heq8]
+              cases hb8 : (b.size == 8)
+              · simp
+              · simp only [↓reduceIte]
+                cases endianGetF64LE b with
+                | mk v ok => cases ok <;> simp
             · simp only [hdbl]
               by_cases hstr : (typ == #[(115 : U8), 116, 114, 105, 110, 103]) = true <;> simp [hstr]
 
@@ -330,9 +363,9 @@ theorem iceberg_encode_decode_roundtrip (vi32 : I32) (vi64 : I64) (vf64 : OdinFl
       have hne4 : (typString == typFloat) = false := by decide
       have hne5 : (typString == typDouble) = false := by decide
       simp [hsz, hne1, hne2, hne3, hne4, hne5]
-  have hsz4 : (encodeI32Spec vi32).size ≠ 0 := by simp [encodeI32Spec, encodeU32LESpec]
-  have hsz8 : (encodeI64Spec vi64).size ≠ 0 := by simp [encodeI64Spec, encodeU64LESpec]
-  have hszf8 : (encodeF64Spec vf64).size ≠ 0 := by simp [encodeF64Spec, encodeU64LESpec]
+  have hsz4 : (encodeI32Spec vi32).size = 4 := by simp [encodeI32Spec, encodeU32LESpec]
+  have hsz8 : (encodeI64Spec vi64).size = 8 := by simp [encodeI64Spec, encodeU64LESpec]
+  have hszf8 : (encodeF64Spec vf64).size = 8 := by simp [encodeF64Spec, encodeU64LESpec]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hi32]; simp only [bind]; rw [iceberg_decode_bound_exact typInt _ h4le]
     unfold decodeBoundSpec
@@ -374,86 +407,102 @@ theorem iceberg_encode_decode_roundtrip (vi32 : I32) (vi64 : I64) (vf64 : OdinFl
     simp
   · rw [iceberg_decode_bound_exact typString s hs, hStr]
 
-/-- Machine-checked proof of real Iceberg v2 Appendix D bugs in unmodified
-`iceberg.odin:iceberg_decode_bound`:
-1. Multi-byte `"boolean"` slices (`#[b0, b1]`) are accepted (`ok = true`), ignoring `b1`.
-2. Trailing bytes on `"int"` (5 bytes) and `"long"` (9 bytes) are silently truncated
-   instead of rejected (because `endian.get_i32`/`get_i64` only check `len(b) < 4`/`8`).
-3. Truncated inputs (`< 4` bytes for `"int"`, `< 8` bytes for `"long"`) are rejected. -/
-theorem iceberg_decode_bound_len_bugs_and_truncation (b0 b1 extra : U8) (vi32 : I32) (vi64 : I64) :
-    (iceberg_decode_bound typBoolean #[b0, b1] =
-      .ok (.of_I64 (if b0 != (0 : U8) then (1 : I64) else (0 : I64)), true)) ∧
-    (iceberg_decode_bound typInt ((encodeI32Spec vi32).push extra) =
-      .ok (.of_I64 (i32ToI64 vi32), true)) ∧
-    (iceberg_decode_bound typLong ((encodeI64Spec vi64).push extra) =
-      .ok (.of_I64 vi64, true)) ∧
-    (iceberg_decode_bound typInt #[b0, b1, extra] = .ok (.of_uop_Null {}, false)) ∧
-    (iceberg_decode_bound typLong (encodeI32Spec vi32) = .ok (.of_uop_Null {}, false)) := by
-  have h2le : ((#[b0, b1] : OdinSlice U8).size : Int) ≤ i64MaxInt := by simp [i64MaxInt]
-  have h3le : ((#[b0, b1, extra] : OdinSlice U8).size : Int) ≤ i64MaxInt := by simp [i64MaxInt]
-  have h4le : ((encodeI32Spec vi32).size : Int) ≤ i64MaxInt := by simp [encodeI32Spec, encodeU32LESpec, i64MaxInt]
-  have h5le : (((encodeI32Spec vi32).push extra).size : Int) ≤ i64MaxInt := by
-    simp [encodeI32Spec, encodeU32LESpec, i64MaxInt]
-  have h9le : (((encodeI64Spec vi64).push extra).size : Int) ≤ i64MaxInt := by
-    simp [encodeI64Spec, encodeU64LESpec, i64MaxInt]
-  have hget32p : endianGetI32LE ((encodeI32Spec vi32).push extra) = (vi32, true) := by
-    unfold endianGetI32LE endianGetU32LE encodeI32Spec encodeU32LESpec
-    have h4eq : ((#[(vi32.toUInt32 &&& 0xFF).toUInt8,
-      ((vi32.toUInt32 >>> 8) &&& 0xFF).toUInt8,
-      ((vi32.toUInt32 >>> 16) &&& 0xFF).toUInt8,
-      ((vi32.toUInt32 >>> 24) &&& 0xFF).toUInt8] : Array U8).push extra) =
-      #[(vi32.toUInt32 &&& 0xFF).toUInt8,
-        ((vi32.toUInt32 >>> 8) &&& 0xFF).toUInt8,
-        ((vi32.toUInt32 >>> 16) &&& 0xFF).toUInt8,
-        ((vi32.toUInt32 >>> 24) &&& 0xFF).toUInt8, extra] := rfl
-    rw [h4eq]
-    simp only [List.size_toArray, List.length_cons, List.length_nil, Nat.reduceAdd,
-      Nat.reduceLeDiff, ↓reduceDIte, List.getElem_toArray, List.getElem_cons_zero,
-      List.getElem_cons_succ, u32_le_roundtrip_nat, int32_toUInt32_toInt32]
-  have hget64p : endianGetI64LE ((encodeI64Spec vi64).push extra) = (vi64, true) := by
-    unfold endianGetI64LE endianGetU64LE encodeI64Spec encodeU64LESpec
-    have h8eq : ((#[(vi64.toUInt64 &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 8) &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 16) &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 24) &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 32) &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 40) &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 48) &&& 0xFF).toUInt8,
-      ((vi64.toUInt64 >>> 56) &&& 0xFF).toUInt8] : Array U8).push extra) =
-      #[(vi64.toUInt64 &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 8) &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 16) &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 24) &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 32) &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 40) &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 48) &&& 0xFF).toUInt8,
-        ((vi64.toUInt64 >>> 56) &&& 0xFF).toUInt8, extra] := rfl
-    rw [h8eq]
-    simp only [List.size_toArray, List.length_cons, List.length_nil, Nat.reduceAdd,
-      Nat.reduceLeDiff, ↓reduceDIte, List.getElem_toArray, List.getElem_cons_zero,
-      List.getElem_cons_succ, u64_le_roundtrip_nat, int64_toUInt64_toInt64]
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · rw [iceberg_decode_bound_exact typBoolean #[b0, b1] h2le]
+/-- Universal Iceberg v2 Appendix D exact-length safety for fixed-size types:
+for any byte slice `b` whose length does not match the exact wire width
+(1 for `boolean`, 4 for `int`/`date`/`float`, 8 for `long`/`time`/`timestamp`/`timestamptz`/`double`),
+`iceberg_decode_bound` cleanly rejects both truncated inputs and trailing-garbage payloads. -/
+theorem iceberg_decode_bound_exact_length_safety (b : OdinSlice U8)
+    (hb : (b.size : Int) ≤ i64MaxInt) :
+    (b.size ≠ 1 → iceberg_decode_bound typBoolean b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 4 → iceberg_decode_bound typInt b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 4 → iceberg_decode_bound typDate b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 4 → iceberg_decode_bound typFloat b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 8 → iceberg_decode_bound typLong b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 8 → iceberg_decode_bound typTime b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 8 → iceberg_decode_bound typTimestamp b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 8 → iceberg_decode_bound typTimestamptz b = .ok (.of_uop_Null {}, false)) ∧
+    (b.size ≠ 8 → iceberg_decode_bound typDouble b = .ok (.of_uop_Null {}, false)) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro hne
+    rw [iceberg_decode_bound_exact typBoolean b hb]
     unfold decodeBoundSpec
-    simp
-  · rw [iceberg_decode_bound_exact typInt _ h5le]
+    by_cases h0 : b.size = 0
+    · have hns : (typBoolean == typString) = false := by decide
+      simp [h0, hns]
+    · simp [h0, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typInt b hb]
     unfold decodeBoundSpec
-    have hnb : (typInt == typBoolean) = false := by decide
-    simp [hnb, hget32p]
-  · rw [iceberg_decode_bound_exact typLong _ h9le]
+    by_cases h0 : b.size = 0
+    · have hns : (typInt == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typInt == typBoolean) = false := by decide
+      simp [h0, hnb, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typDate b hb]
     unfold decodeBoundSpec
-    have hnb : (typLong == typBoolean) = false := by decide
-    have hni : (typLong == typInt || typLong == typDate) = false := by decide
-    simp [hnb, hni, hget64p]
-  · rw [iceberg_decode_bound_exact typInt #[b0, b1, extra] h3le]
-    unfold decodeBoundSpec endianGetI32LE endianGetU32LE
-    have hnb : (typInt == typBoolean) = false := by decide
-    simp [hnb]
-  · rw [iceberg_decode_bound_exact typLong (encodeI32Spec vi32) h4le]
-    unfold decodeBoundSpec endianGetI64LE endianGetU64LE encodeI32Spec encodeU32LESpec
-    have hnb : (typLong == typBoolean) = false := by decide
-    have hni : (typLong == typInt || typLong == typDate) = false := by decide
-    simp [hnb, hni]
+    by_cases h0 : b.size = 0
+    · have hns : (typDate == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typDate == typBoolean) = false := by decide
+      simp [h0, hnb, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typFloat b hb]
+    unfold decodeBoundSpec
+    by_cases h0 : b.size = 0
+    · have hns : (typFloat == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typFloat == typBoolean) = false := by decide
+      have hni : (typFloat == typInt || typFloat == typDate) = false := by decide
+      have hnl : (typFloat == typLong || typFloat == typTime || typFloat == typTimestamp || typFloat == typTimestamptz) = false := by decide
+      simp [h0, hnb, hni, hnl, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typLong b hb]
+    unfold decodeBoundSpec
+    by_cases h0 : b.size = 0
+    · have hns : (typLong == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typLong == typBoolean) = false := by decide
+      have hni : (typLong == typInt || typLong == typDate) = false := by decide
+      simp [h0, hnb, hni, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typTime b hb]
+    unfold decodeBoundSpec
+    by_cases h0 : b.size = 0
+    · have hns : (typTime == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typTime == typBoolean) = false := by decide
+      have hni : (typTime == typInt || typTime == typDate) = false := by decide
+      simp [h0, hnb, hni, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typTimestamp b hb]
+    unfold decodeBoundSpec
+    by_cases h0 : b.size = 0
+    · have hns : (typTimestamp == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typTimestamp == typBoolean) = false := by decide
+      have hni : (typTimestamp == typInt || typTimestamp == typDate) = false := by decide
+      simp [h0, hnb, hni, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typTimestamptz b hb]
+    unfold decodeBoundSpec
+    by_cases h0 : b.size = 0
+    · have hns : (typTimestamptz == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typTimestamptz == typBoolean) = false := by decide
+      have hni : (typTimestamptz == typInt || typTimestamptz == typDate) = false := by decide
+      simp [h0, hnb, hni, beq_false_of_ne hne]
+  · intro hne
+    rw [iceberg_decode_bound_exact typDouble b hb]
+    unfold decodeBoundSpec
+    by_cases h0 : b.size = 0
+    · have hns : (typDouble == typString) = false := by decide
+      simp [h0, hns]
+    · have hnb : (typDouble == typBoolean) = false := by decide
+      have hni : (typDouble == typInt || typDouble == typDate) = false := by decide
+      have hnl : (typDouble == typLong || typDouble == typTime || typDouble == typTimestamp || typDouble == typTimestamptz) = false := by decide
+      have hnf : (typDouble == typFloat) = false := by decide
+      simp [h0, hnb, hni, hnl, hnf, beq_false_of_ne hne]
 
 private theorem equalFold_ascii_ok (u v : OdinString) (hu : isAsciiStr u) (hv : isAsciiStr v) :
     odinStringEqualFold u v = .ok (equalFoldBool u v) := by

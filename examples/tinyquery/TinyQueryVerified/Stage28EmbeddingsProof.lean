@@ -515,178 +515,173 @@ theorem pgvector_pack_f32_exact (v : OdinSlice OdinFloat32)
   simp only [hne, ↓reduceIte, Array.size_append, sliceReinterpretF32ToBytes_size]
   unfold pgvMagic; simp
 
-private theorem unpack_tail_exact (payload : OdinString) (hsz : (payload.size : Int) ≤ i64MaxInt) :
-    (do
-      if (← (if ((← sliceLen payload) == (0 : I64)) then pure true
-             else do pure ((← i64Rem (← sliceLen payload) (4 : I64)) != (0 : I64)))) then do
-        return ((#[] : OdinSlice OdinFloat32), false)
-      let out ← odinMakeSlice (← i64Div (← sliceLen payload) (4 : I64)) (0 : OdinFloat32)
-      let out' ← sliceCopyIntoF32Reinterpret out payload
-      return (out', true)) =
-    .ok (if payload.size = 0 || payload.size % 4 != 0 then (#[], false)
-         else (sliceBytesToF32 payload, true)) := by
-  rw [sliceLen_ok payload hsz]
-  simp only [bind, pure]
-  rw [int64_ofInt_eq_zero_iff payload.size hsz]
-  by_cases h0 : payload.size = 0
-  · simp [h0]
-  · have h0b : (payload.size == 0) = false := by
-      cases h : payload.size with
-      | zero => exact absurd h h0
-      | succ _ => rfl
-    simp only [h0b, Bool.false_eq_true, ↓reduceIte, h0, decide_false, Bool.false_or]
-    have h4i : (4 : I64) = Int64.ofInt ((4 : Nat) : Int) := by decide
-    rw [h4i, i64Rem_nat_ok payload.size 4 (by omega) hsz (by unfold i64MaxInt; omega)]
-    simp only [bind, pure]
-    have hmod_le : ((payload.size % 4 : Nat) : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
-    have hmod_eq : (Int64.ofInt ((payload.size % 4 : Nat) : Int) != (0 : I64)) = (payload.size % 4 != 0) := by
-      simp only [bne]
-      rw [int64_ofInt_eq_zero_iff (payload.size % 4) hmod_le]
-    rw [hmod_eq]
-    by_cases hmod : payload.size % 4 = 0
-    · simp only [hmod, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-      rw [i64Div_nat_ok payload.size 4 (by omega) hsz (by unfold i64MaxInt; omega)]
-      simp only [bind, pure]
-      unfold odinMakeSlice
-      have hdiv_to := int64_toInt_ofInt_nat (payload.size / 4) (by omega)
-      have hneg : ¬ (Int64.ofInt ((payload.size / 4 : Nat) : Int) < (0 : I64)) := by
-        rw [Int64.lt_iff_toInt_lt, hdiv_to]
-        have hz : (0 : I64).toInt = 0 := by decide
-        omega
-      have hdiv_nat : (Int64.ofInt ((payload.size / 4 : Nat) : Int)).toInt.toNat = payload.size / 4 := by omega
-      simp only [hneg, ↓reduceIte, hdiv_nat]
-      rw [sliceCopyIntoF32Reinterpret_exact payload hmod hsz]
-    · have hmod_t : (payload.size % 4 != 0) = true := by
-        simp [bne, hmod]
-      simp [hmod_t]
+private theorem u32_le_bytes_roundtrip (b0 b1 b2 b3 : U8) :
+    let u : U32 := UInt32.ofNat (b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216)
+    ((u &&& 0xFF).toUInt8 = b0) ∧
+    (((u >>> 8) &&& 0xFF).toUInt8 = b1) ∧
+    (((u >>> 16) &&& 0xFF).toUInt8 = b2) ∧
+    (((u >>> 24) &&& 0xFF).toUInt8 = b3) := by
+  intro u
+  have h0 : b0.toNat < 256 := b0.toNat_lt
+  have h1 : b1.toNat < 256 := b1.toNat_lt
+  have h2 : b2.toNat < 256 := b2.toNat_lt
+  have h3 : b3.toNat < 256 := b3.toNat_lt
+  have hu : u.toNat = b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216 := by
+    dsimp only [u]
+    exact UInt32.toNat_ofNat_of_lt (by change _ < 2 ^ 32; omega)
+  have hb0 : (u &&& (0xFF : U32)).toUInt8.toNat = u.toNat % 256 := by
+    simpa using u32_byte_toNat u 0 (by decide)
+  have hb1 : ((u >>> 8) &&& (0xFF : U32)).toUInt8.toNat = (u.toNat / 256) % 256 := by
+    simpa using u32_byte_toNat u 8 (by decide)
+  have hb2 : ((u >>> 16) &&& (0xFF : U32)).toUInt8.toNat = (u.toNat / 65536) % 256 := by
+    simpa using u32_byte_toNat u 16 (by decide)
+  have hb3 : ((u >>> 24) &&& (0xFF : U32)).toUInt8.toNat = (u.toNat / 16777216) % 256 := by
+    simpa using u32_byte_toNat u 24 (by decide)
+  refine ⟨UInt8.toNat_inj.mp ?_, UInt8.toNat_inj.mp ?_, UInt8.toNat_inj.mp ?_, UInt8.toNat_inj.mp ?_⟩
+  · rw [hb0, hu]; omega
+  · rw [hb1, hu]; omega
+  · rw [hb2, hu]; omega
+  · rw [hb3, hu]; omega
 
-private theorem odinStringTrimSpace_size_le (s : OdinString) :
-    (odinStringTrimSpace s).size ≤ s.size := by
-  unfold odinStringTrimSpace
-  simp only [Array.size_extract]
-  omega
+private theorem sliceReinterpretF32ToBytes_bytesToF32 (payload : OdinSlice U8)
+    (hmod : payload.size % 4 = 0) :
+    sliceReinterpretF32ToBytes (sliceBytesToF32 payload) = payload := by
+  apply Array.ext
+  · rw [sliceReinterpretF32ToBytes_size, sliceBytesToF32_size]; omega
+  · intro i hi1 hi2
+    have hq : i / 4 < (sliceBytesToF32 payload).size := by
+      rw [sliceBytesToF32_size]; omega
+    have hr := sliceReinterpretF32ToBytesAux_getElem (sliceBytesToF32 payload)
+      (sliceBytesToF32 payload).size 0 #[] (i / 4) hq (by omega)
+    have hg := sliceBytesToF32Aux_getElem payload (payload.size / 4) 0 #[] (i / 4)
+      (by rw [sliceBytesToF32_size] at hq; exact hq) (by omega)
+    rcases hr with ⟨r0, r1, r2, r3⟩
+    simp only [Nat.zero_add, Array.size_empty] at hg r0 r1 r2 r3
+    have hrt := u32_le_bytes_roundtrip
+      (payload[4 * (i / 4)]'(by omega))
+      (payload[4 * (i / 4) + 1]'(by omega))
+      (payload[4 * (i / 4) + 2]'(by omega))
+      (payload[4 * (i / 4) + 3]'(by omega))
+    have hget : (sliceBytesToF32 payload)[i / 4]'hq =
+        UInt32.ofNat ((payload[4 * (i / 4)]'(by omega)).toNat +
+          (payload[4 * (i / 4) + 1]'(by omega)).toNat * 256 +
+          (payload[4 * (i / 4) + 2]'(by omega)).toNat * 65536 +
+          (payload[4 * (i / 4) + 3]'(by omega)).toNat * 16777216) := by
+      simpa [sliceBytesToF32] using hg
+    have hmod_cases : i % 4 = 0 ∨ i % 4 = 1 ∨ i % 4 = 2 ∨ i % 4 = 3 := by omega
+    rcases hmod_cases with hm | hm | hm | hm
+    · have hi_eq : i = 4 * (i / 4) := by omega
+      have hidx : (sliceReinterpretF32ToBytes (sliceBytesToF32 payload))[i]'hi1 =
+          (sliceReinterpretF32ToBytesAux (sliceBytesToF32 payload) 0 #[] (sliceBytesToF32 payload).size)[4 * (i / 4)]'(by
+            rw [sliceReinterpretF32ToBytesAux_size _ _ 0 #[] (by omega)]; simp; omega) := by
+        unfold sliceReinterpretF32ToBytes; congr 1
+      have hp_eq : payload[i]'hi2 = payload[4 * (i / 4)]'(by omega) := by congr 1
+      rw [hidx, hp_eq, r0, hget]; exact hrt.1
+    · have hi_eq : i = 4 * (i / 4) + 1 := by omega
+      have hidx : (sliceReinterpretF32ToBytes (sliceBytesToF32 payload))[i]'hi1 =
+          (sliceReinterpretF32ToBytesAux (sliceBytesToF32 payload) 0 #[] (sliceBytesToF32 payload).size)[4 * (i / 4) + 1]'(by
+            rw [sliceReinterpretF32ToBytesAux_size _ _ 0 #[] (by omega)]; simp; omega) := by
+        unfold sliceReinterpretF32ToBytes; congr 1
+      have hp_eq : payload[i]'hi2 = payload[4 * (i / 4) + 1]'(by omega) := by congr 1
+      rw [hidx, hp_eq, r1, hget]; exact hrt.2.1
+    · have hi_eq : i = 4 * (i / 4) + 2 := by omega
+      have hidx : (sliceReinterpretF32ToBytes (sliceBytesToF32 payload))[i]'hi1 =
+          (sliceReinterpretF32ToBytesAux (sliceBytesToF32 payload) 0 #[] (sliceBytesToF32 payload).size)[4 * (i / 4) + 2]'(by
+            rw [sliceReinterpretF32ToBytesAux_size _ _ 0 #[] (by omega)]; simp; omega) := by
+        unfold sliceReinterpretF32ToBytes; congr 1
+      have hp_eq : payload[i]'hi2 = payload[4 * (i / 4) + 2]'(by omega) := by congr 1
+      rw [hidx, hp_eq, r2, hget]; exact hrt.2.2.1
+    · have hi_eq : i = 4 * (i / 4) + 3 := by omega
+      have hidx : (sliceReinterpretF32ToBytes (sliceBytesToF32 payload))[i]'hi1 =
+          (sliceReinterpretF32ToBytesAux (sliceBytesToF32 payload) 0 #[] (sliceBytesToF32 payload).size)[4 * (i / 4) + 3]'(by
+            rw [sliceReinterpretF32ToBytesAux_size _ _ 0 #[] (by omega)]; simp; omega) := by
+        unfold sliceReinterpretF32ToBytes; congr 1
+      have hp_eq : payload[i]'hi2 = payload[4 * (i / 4) + 3]'(by omega) := by congr 1
+      rw [hidx, hp_eq, r3, hget]; exact hrt.2.2.2
 
 /-- `embeddings.odin:pgvector_unpack_f32` is UB-free for all `i64`-length strings
-and matches `pgvectorUnpackSpec`. -/
+and matches the strict `"PGV4"` specification `pgvectorUnpackSpec`. -/
 theorem pgvector_unpack_f32_exact (raw : OdinString) (hsz : (raw.size : Int) ≤ i64MaxInt) :
     pgvector_unpack_f32 raw = .ok (pgvectorUnpackSpec raw) := by
   unfold pgvector_unpack_f32 pgvectorUnpackSpec
   rw [sliceLen_ok raw hsz]
   simp only [bind, pure]
-  rw [int64_ofInt_eq_zero_iff raw.size hsz]
-  by_cases h0 : raw.size = 0
-  · simp [h0]
-  · have h0b : (raw.size == 0) = false := by
-      cases h : raw.size with
-      | zero => exact absurd h h0
-      | succ _ => rfl
-    simp only [h0b, Bool.false_eq_true, ↓reduceIte, h0]
-    have hmagLen : sliceLen #[(80 : U8), 71, 86, 52] = .ok (4 : I64) := by
-      unfold sliceLen; simp [i64MaxInt]
-    rw [hmagLen]
+  have hmagLen : sliceLen #[(80 : U8), 71, 86, 52] = .ok (4 : I64) := by
+    unfold sliceLen; simp [i64MaxInt]
+  rw [hmagLen]
+  simp only [bind, pure]
+  have h8i : ((4 : I64) + (4 : I64)) = (8 : I64) := by decide
+  rw [h8i]
+  have hlt8 : (Int64.ofInt (raw.size : Int) < (8 : I64)) ↔ raw.size < 8 := by
+    have h8t : (8 : I64).toInt = 8 := by decide
+    simp only [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat raw.size hsz, h8t]
+    omega
+  by_cases h8 : raw.size < 8
+  · have h8b : Int64.ofInt (raw.size : Int) < (8 : I64) := hlt8.mpr h8
+    simp [h8, h8b]
+  · have h8n : ¬ (Int64.ofInt (raw.size : Int) < (8 : I64)) := fun h => h8 (hlt8.mp h)
+    simp only [h8n, h8, decide_false, Bool.false_or, ↓reduceIte]
+    have hsub4 : sliceSub raw (0 : I64) (4 : I64) = .ok (raw.extract 0 4) := by
+      unfold sliceSub
+      have h0t : (0 : I64).toInt = 0 := by decide
+      have h4t : (4 : I64).toInt = 4 := by decide
+      rw [h0t, h4t]
+      have c1 : ¬ ((0 : Int) < 0) := by omega
+      have c2 : ¬ ((4 : Int) < 0) := by omega
+      have c3 : ¬ ((4 : Int) > (raw.size : Int)) := by omega
+      have c4 : ¬ ((4 : Int).toNat > raw.size) := by omega
+      simp only [c1, c2, c3, c4, Bool.or_self, ↓reduceIte]
+      rfl
+    rw [hsub4]
     simp only [bind, pure]
-    have h8i : ((4 : I64) + (4 : I64)) = (8 : I64) := by decide
-    rw [h8i]
-    have hge8 : (Int64.ofInt (raw.size : Int) >= (8 : I64)) ↔ 8 ≤ raw.size := by
-      have h8t : (8 : I64).toInt = 8 := by decide
-      simp only [ge_iff_le, Int64.le_iff_toInt_le, int64_toInt_ofInt_nat raw.size hsz, h8t]
-      omega
-    by_cases h8 : 8 ≤ raw.size
-    · have h8b : Int64.ofInt (raw.size : Int) ≥ (8 : I64) := hge8.mpr h8
-      simp only [h8b, h8, decide_true, Bool.true_and, ↓reduceIte]
-      have hsub4 : sliceSub raw (0 : I64) (4 : I64) = .ok (raw.extract 0 4) := by
+    have hmagNe : (raw.extract 0 4 != #[(80 : U8), 71, 86, 52]) = (raw.extract 0 4 != pgvMagic) := rfl
+    rw [hmagNe]
+    by_cases hmag : (raw.extract 0 4 != pgvMagic) = true
+    · simp [hmag]
+    · simp only [hmag, ↓reduceIte]
+      have hsubTail : sliceSub raw (4 : I64) (Int64.ofInt (raw.size : Int)) = .ok (raw.extract 4 raw.size) := by
         unfold sliceSub
-        have h0t : (0 : I64).toInt = 0 := by decide
         have h4t : (4 : I64).toInt = 4 := by decide
-        rw [h0t, h4t]
-        have c1 : ¬ ((0 : Int) < 0) := by omega
-        have c2 : ¬ ((4 : Int) < 0) := by omega
-        have c3 : ¬ ((4 : Int) > (raw.size : Int)) := by omega
-        have c4 : ¬ ((4 : Int).toNat > raw.size) := by omega
-        simp only [c1, c2, c3, c4, Bool.or_self, ↓reduceIte]
+        rw [h4t, int64_toInt_ofInt_nat raw.size hsz]
+        have c1 : ¬ ((4 : Int) < 0) := by omega
+        have c2 : ¬ ((raw.size : Int) < 4) := by omega
+        have c3 : ¬ ((raw.size : Int) > (raw.size : Int)) := by omega
+        have c4 : ¬ (raw.size > raw.size) := by omega
+        simp only [c1, c2, c3, Bool.or_self, ↓reduceIte, Int.toNat_natCast, c4]
         rfl
-      rw [hsub4]
+      rw [hsubTail]
       simp only [bind, pure]
-      have hmagEq : (raw.extract 0 4 == #[(80 : U8), 71, 86, 52]) = (raw.extract 0 4 == pgvMagic) := rfl
-      rw [hmagEq]
-      by_cases hmag : (raw.extract 0 4 == pgvMagic) = true
-      · simp only [hmag, ↓reduceIte]
-        have hsubTail : sliceSub raw (4 : I64) (Int64.ofInt (raw.size : Int)) = .ok (raw.extract 4 raw.size) := by
-          unfold sliceSub
-          have h4t : (4 : I64).toInt = 4 := by decide
-          rw [h4t, int64_toInt_ofInt_nat raw.size hsz]
-          have c1 : ¬ ((4 : Int) < 0) := by omega
-          have c2 : ¬ ((raw.size : Int) < 4) := by omega
-          have c3 : ¬ ((raw.size : Int) > (raw.size : Int)) := by omega
-          have c4 : ¬ (raw.size > raw.size) := by omega
-          simp only [c1, c2, c3, Bool.or_self, ↓reduceIte, Int.toNat_natCast, c4]
-          rfl
-        rw [hsubTail]
+      have hpaySz : ((raw.extract 4 raw.size).size : Int) ≤ i64MaxInt := by
+        simp [Array.size_extract]; omega
+      rw [sliceLen_ok (raw.extract 4 raw.size) hpaySz]
+      simp only [bind, pure]
+      have h4i : (4 : I64) = Int64.ofInt ((4 : Nat) : Int) := by decide
+      rw [h4i, i64Rem_nat_ok (raw.extract 4 raw.size).size 4 (by omega) hpaySz (by unfold i64MaxInt; omega)]
+      simp only [bind, pure]
+      have hmod_le : (((raw.extract 4 raw.size).size % 4 : Nat) : Int) ≤ i64MaxInt := by
+        unfold i64MaxInt; omega
+      have hmod_eq : (Int64.ofInt (((raw.extract 4 raw.size).size % 4 : Nat) : Int) != (0 : I64)) =
+          ((raw.extract 4 raw.size).size % 4 != 0) := by
+        simp only [bne]
+        rw [int64_ofInt_eq_zero_iff ((raw.extract 4 raw.size).size % 4) hmod_le]
+      rw [hmod_eq]
+      by_cases hmod : (raw.extract 4 raw.size).size % 4 = 0
+      · simp only [hmod, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+        rw [i64Div_nat_ok (raw.extract 4 raw.size).size 4 (by omega) hpaySz (by unfold i64MaxInt; omega)]
         simp only [bind, pure]
-        have ht := unpack_tail_exact (raw.extract 4 raw.size) (by simp [Array.size_extract]; omega)
-        simp only [bind, pure] at ht
-        exact ht
-      · have hmagf : (raw.extract 0 4 == pgvMagic) = false := by
-          cases hc : (raw.extract 0 4 == pgvMagic)
-          · rfl
-          · exact absurd hc hmag
-        simp only [hmagf, Bool.false_eq_true, ↓reduceIte]
-        have htrLe : ((odinStringTrimSpace raw).size : Int) ≤ i64MaxInt := by
-          have := odinStringTrimSpace_size_le raw
-          omega
-        rw [sliceLen_ok (odinStringTrimSpace raw) htrLe]
-        simp only [bind, pure]
-        have htrGt : (Int64.ofInt ((odinStringTrimSpace raw).size : Int) > (0 : I64)) ↔ 0 < (odinStringTrimSpace raw).size := by
+        unfold odinMakeSlice
+        have hdiv_to := int64_toInt_ofInt_nat ((raw.extract 4 raw.size).size / 4) (by omega)
+        have hneg : ¬ (Int64.ofInt (((raw.extract 4 raw.size).size / 4 : Nat) : Int) < (0 : I64)) := by
+          rw [Int64.lt_iff_toInt_lt, hdiv_to]
           have hz : (0 : I64).toInt = 0 := by decide
-          simp only [gt_iff_lt, Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat _ htrLe, hz]
           omega
-        by_cases htr : 0 < (odinStringTrimSpace raw).size
-        · have htri : Int64.ofInt ((odinStringTrimSpace raw).size : Int) > (0 : I64) := htrGt.mpr htr
-          simp only [htr, htri, ↓reduceDIte, ↓reduceIte]
-          have hg0 : sliceGet (odinStringTrimSpace raw) (0 : I64) = .ok ((odinStringTrimSpace raw)[0]'htr) := by
-            unfold sliceGet; simp [htr]
-          rw [hg0]
-          simp only [bind, pure]
-          by_cases hbr : ((odinStringTrimSpace raw)[0]'htr == (91 : U8)) = true
-          · simp [hbr]
-          · simp only [hbr, ↓reduceIte]
-            have hraw := unpack_tail_exact raw hsz
-            simp only [bind, pure, h0, decide_false, Bool.false_or] at hraw
-            exact hraw
-        · have htrn : ¬ (Int64.ofInt ((odinStringTrimSpace raw).size : Int) > (0 : I64)) := fun h => htr (htrGt.mp h)
-          simp only [htr, htrn, ↓reduceDIte, ↓reduceIte, pure, bind]
-          have hraw := unpack_tail_exact raw hsz
-          simp only [bind, pure, h0, decide_false, Bool.false_or] at hraw
-          exact hraw
-    · have h8n : ¬ (Int64.ofInt (raw.size : Int) ≥ (8 : I64)) := fun h => h8 (hge8.mp h)
-      simp only [h8n, h8, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, bind, pure]
-      have htrLe : ((odinStringTrimSpace raw).size : Int) ≤ i64MaxInt := by
-        have := odinStringTrimSpace_size_le raw
-        omega
-      rw [sliceLen_ok (odinStringTrimSpace raw) htrLe]
-      simp only [bind, pure]
-      have htrGt : (Int64.ofInt ((odinStringTrimSpace raw).size : Int) > (0 : I64)) ↔ 0 < (odinStringTrimSpace raw).size := by
-        have hz : (0 : I64).toInt = 0 := by decide
-        simp only [gt_iff_lt, Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat _ htrLe, hz]
-        omega
-      by_cases htr : 0 < (odinStringTrimSpace raw).size
-      · have htri : Int64.ofInt ((odinStringTrimSpace raw).size : Int) > (0 : I64) := htrGt.mpr htr
-        simp only [htr, htri, ↓reduceDIte, ↓reduceIte]
-        have hg0 : sliceGet (odinStringTrimSpace raw) (0 : I64) = .ok ((odinStringTrimSpace raw)[0]'htr) := by
-          unfold sliceGet; simp [htr]
-        rw [hg0]
-        simp only [bind, pure]
-        by_cases hbr : ((odinStringTrimSpace raw)[0]'htr == (91 : U8)) = true
-        · simp [hbr]
-        · simp only [hbr, ↓reduceIte]
-          have hraw := unpack_tail_exact raw hsz
-          simp only [bind, pure, h0, decide_false, Bool.false_or] at hraw
-          exact hraw
-      · have htrn : ¬ (Int64.ofInt ((odinStringTrimSpace raw).size : Int) > (0 : I64)) := fun h => htr (htrGt.mp h)
-        simp only [htr, htrn, ↓reduceDIte, ↓reduceIte, pure, bind]
-        have hraw := unpack_tail_exact raw hsz
-        simp only [bind, pure, h0, decide_false, Bool.false_or] at hraw
-        exact hraw
+        have hdiv_nat : (Int64.ofInt (((raw.extract 4 raw.size).size / 4 : Nat) : Int)).toInt.toNat =
+            (raw.extract 4 raw.size).size / 4 := by omega
+        simp only [hneg, ↓reduceIte, hdiv_nat]
+        rw [sliceCopyIntoF32Reinterpret_exact (raw.extract 4 raw.size) hmod hpaySz]
+      · have hmod_t : ((raw.extract 4 raw.size).size % 4 != 0) = true := by
+          simp only [bne_iff_ne]; exact hmod
+        simp only [hmod_t, ↓reduceIte]; rfl
 
 /-- End-to-end binary pgvector round-trip: packing any non-empty `[]f32` vector
 with `pgvector_pack_f32` and feeding it into `pgvector_unpack_f32` recovers the
@@ -708,8 +703,7 @@ theorem pgvector_pack_unpack_roundtrip (v : OdinSlice OdinFloat32)
     simp only [hne, ↓reduceIte]
     have hszP : (pgvMagic ++ sliceReinterpretF32ToBytes v).size = 4 + 4 * v.size := by
       rw [Array.size_append, sliceReinterpretF32ToBytes_size]; unfold pgvMagic; simp
-    have hne0 : (pgvMagic ++ sliceReinterpretF32ToBytes v).size ≠ 0 := by omega
-    have hge8 : 8 ≤ (pgvMagic ++ sliceReinterpretF32ToBytes v).size := by omega
+    have hnlt8 : ¬ ((pgvMagic ++ sliceReinterpretF32ToBytes v).size < 8) := by omega
     have hpre : (pgvMagic ++ sliceReinterpretF32ToBytes v).extract 0 4 = pgvMagic := by
       apply Array.ext
       · simp only [Array.size_extract, hszP]; unfold pgvMagic; simp
@@ -727,11 +721,10 @@ theorem pgvector_pack_unpack_roundtrip (v : OdinSlice OdinFloat32)
         have hmag4 : pgvMagic.size = 4 := by decide
         rw [Array.getElem_append_right (by omega)]
         simp [hmag4]
-    simp only [hne0, ↓reduceIte, hge8, decide_true, hpre, beq_self_eq_true, Bool.and_self, htail]
+    simp only [hnlt8, decide_false, hpre, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte, htail]
     have hts : (sliceReinterpretF32ToBytes v).size = 4 * v.size := sliceReinterpretF32ToBytes_size v
-    have ht0 : (sliceReinterpretF32ToBytes v).size ≠ 0 := by omega
     have htmod : (sliceReinterpretF32ToBytes v).size % 4 = 0 := by omega
-    simp only [ht0, decide_false, htmod, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+    simp only [htmod, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
     rw [sliceBytesToF32_reinterpret]
   · have h0 : ((4 + 4 * (#[] : OdinSlice OdinFloat32).size : Nat) : Int) ≤ i64MaxInt := by
       simp [i64MaxInt]
@@ -740,68 +733,44 @@ theorem pgvector_pack_unpack_roundtrip (v : OdinSlice OdinFloat32)
     rw [pgvector_unpack_f32_exact #[] (by simp [i64MaxInt])]
     rfl
 
-/-- Machine-checked proof of real bugs & truncation handling in unmodified
-`embeddings.odin:pgvector_unpack_f32`:
-1. **BUG**: passing the bare 4-byte magic `"PGV4"` fails the `len >= 8` check,
-   falls through to raw f32 mode, and decodes `"PGV4"` itself as a 1-element
-   `[]f32` vector (`#[0x34564750]`) with `ok = true`!
-2. **BUG**: arbitrary 4-byte ASCII text not starting with `'['` (e.g. `"null"`)
-   is silently decoded as a 1-element `[]f32` vector with `ok = true`!
-3. Text pgvector strings starting with `'['` (even with leading whitespace,
-   `" [1,2]"`) and non-multiple-of-4 truncated binary payloads (`"PGV4" ++ #[1,2,3]`)
-   are properly rejected (`ok = false`). -/
-theorem pgvector_unpack_f32_bugs_and_truncation (b0 b1 b2 : U8) :
-    (pgvector_unpack_f32 pgvMagic = .ok (#[(0x34564750 : OdinFloat32)], true)) ∧
-    (pgvector_unpack_f32 wNullStr = .ok (#[(0x6c6c756e : OdinFloat32)], true)) ∧
+/-- Post-fix strict validation & exact inverse characterization of `embeddings.odin:pgvector_unpack_f32`:
+1. Bare `"PGV4"` header (4 bytes) is rejected (`ok = false`) — no fallthrough to raw `[]f32`.
+2. Non-`"PGV4"` ASCII inputs (`"null"`, `" [1,2]"`) are rejected (`ok = false`).
+3. Any short input (`len < 8`), any non-`"PGV4"` prefix, and any `"PGV4"` payload with trailing
+   non-multiple-of-4 bytes (`"PGV4" ++ #[b0, b1, b2]`, `"PGV4" ++ #[b0, b1, b2, 0, b0]`, or any
+   `payload` with `payload.size % 4 ≠ 0`) is rejected (`ok = false`).
+4. Exact image: `pgvector_unpack_f32 raw = .ok (v, true)` implies `v.size > 0` and
+   `raw = pgvectorPackSpec v` (bijection with non-empty `pgvector_pack_f32` outputs). -/
+theorem pgvector_unpack_f32_strict_validation (b0 b1 b2 : U8) :
+    (pgvector_unpack_f32 pgvMagic = .ok (#[], false)) ∧
+    (pgvector_unpack_f32 wNullStr = .ok (#[], false)) ∧
     (pgvector_unpack_f32 wBracketStr = .ok (#[], false)) ∧
+    (∀ raw : OdinString, raw.size < 8 → pgvector_unpack_f32 raw = .ok (#[], false)) ∧
+    (∀ raw : OdinString, (raw.size : Int) ≤ i64MaxInt → raw.extract 0 4 ≠ pgvMagic →
+      pgvector_unpack_f32 raw = .ok (#[], false)) ∧
     (pgvector_unpack_f32 (pgvMagic ++ #[b0, b1, b2]) = .ok (#[], false)) ∧
-    (pgvector_unpack_f32 (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]) = .ok (#[], false)) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · rw [pgvector_unpack_f32_exact pgvMagic (by unfold pgvMagic i64MaxInt; decide)]
-    apply congrArg Result.ok
-    have htr : odinStringTrimSpace pgvMagic = pgvMagic := by
-      unfold odinStringTrimSpace pgvMagic
-      simp [odinTrimLeftSpaceAux, odinTrimRightSpaceAux, odinIsAsciiSpace, odinIsSpace2, odinIsSpace3]
+    (pgvector_unpack_f32 (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]) = .ok (#[], false)) ∧
+    (∀ raw : OdinString, ∀ v : OdinSlice OdinFloat32, (raw.size : Int) ≤ i64MaxInt →
+      pgvector_unpack_f32 raw = .ok (v, true) → v.size > 0 ∧ raw = pgvectorPackSpec v) := by
+  have hshort : ∀ raw : OdinString, raw.size < 8 → pgvector_unpack_f32 raw = .ok (#[], false) := by
+    intro raw hlt
+    rw [pgvector_unpack_f32_exact raw (by unfold i64MaxInt; omega)]
     unfold pgvectorUnpackSpec
-    rw [htr]
-    simp [pgvMagic, sliceBytesToF32, sliceBytesToF32Aux]
-  · rw [pgvector_unpack_f32_exact wNullStr (by unfold wNullStr strOfBytes i64MaxInt; decide)]
-    apply congrArg Result.ok
-    have htr : odinStringTrimSpace wNullStr = wNullStr := by
-      unfold odinStringTrimSpace wNullStr strOfBytes
-      simp [odinTrimLeftSpaceAux, odinTrimRightSpaceAux, odinIsAsciiSpace, odinIsSpace2, odinIsSpace3]
+    simp [hlt]
+  refine ⟨hshort pgvMagic (by decide), hshort wNullStr (by decide), hshort wBracketStr (by decide), hshort, ?_, ?_, ?_, ?_⟩
+  · intro raw hsz hne
+    rw [pgvector_unpack_f32_exact raw hsz]
     unfold pgvectorUnpackSpec
-    rw [htr]
-    simp [wNullStr, strOfBytes, sliceBytesToF32, sliceBytesToF32Aux]
-  · rw [pgvector_unpack_f32_exact wBracketStr (by unfold wBracketStr strOfBytes i64MaxInt; decide)]
-    apply congrArg Result.ok
-    have htr : odinStringTrimSpace wBracketStr = #[(91 : U8), 49, 44, 50, 93] := by
-      unfold odinStringTrimSpace wBracketStr strOfBytes
-      simp [odinTrimLeftSpaceAux, odinTrimRightSpaceAux, odinIsAsciiSpace, odinIsSpace2, odinIsSpace3]
-    unfold pgvectorUnpackSpec
-    rw [htr]
-    simp [wBracketStr, strOfBytes]
-  · have hsz : ((pgvMagic ++ #[b0, b1, b2]).size : Int) ≤ i64MaxInt := by
-      simp [pgvMagic, i64MaxInt]
-    rw [pgvector_unpack_f32_exact _ hsz]
-    apply congrArg Result.ok
-    unfold pgvectorUnpackSpec
-    have h7 : (pgvMagic ++ #[b0, b1, b2]).size = 7 := by simp [pgvMagic]
-    have hne0 : (pgvMagic ++ #[b0, b1, b2]).size ≠ 0 := by omega
-    have hlt8 : ¬ (8 ≤ (pgvMagic ++ #[b0, b1, b2]).size) := by omega
-    have hmod : ((pgvMagic ++ #[b0, b1, b2]).size % 4 != 0) = true := by rw [h7]; decide
-    simp only [hne0, ↓reduceIte, hlt8, decide_false, Bool.false_and, Bool.false_eq_true, hmod]
-    split
-    · split <;> rfl
-    · rfl
+    have hneb : (raw.extract 0 4 != pgvMagic) = true := bne_iff_ne.mpr hne
+    simp [hneb]
+  · exact hshort (pgvMagic ++ #[b0, b1, b2]) (by simp [pgvMagic])
   · have hsz : ((pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).size : Int) ≤ i64MaxInt := by
       simp [pgvMagic, i64MaxInt]
     rw [pgvector_unpack_f32_exact _ hsz]
     apply congrArg Result.ok
     unfold pgvectorUnpackSpec
     have h9 : (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).size = 9 := by simp [pgvMagic]
-    have hne0 : (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).size ≠ 0 := by omega
-    have hge8 : 8 ≤ (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).size := by omega
+    have hnlt8 : ¬ ((pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).size < 8) := by omega
     have hpre : (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).extract 0 4 = pgvMagic := by
       apply Array.ext
       · simp only [Array.size_extract, h9]; unfold pgvMagic; simp
@@ -811,8 +780,56 @@ theorem pgvector_unpack_f32_bugs_and_truncation (b0 b1 b2 : U8) :
         rw [Array.getElem_append_left hlt4]; simp
     have htSz : ((pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).extract 4 (pgvMagic ++ #[b0, b1, b2, (0 : U8), b0]).size).size = 5 := by
       simp only [Array.size_extract, h9]; omega
-    simp only [hne0, ↓reduceIte, hge8, decide_true, hpre, beq_self_eq_true, Bool.and_self, htSz]
+    simp only [hnlt8, decide_false, hpre, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte, htSz]
     rfl
+  · intro raw v hsz huk
+    rw [pgvector_unpack_f32_exact raw hsz] at huk
+    have hspec := Result.ok.inj huk
+    unfold pgvectorUnpackSpec at hspec
+    by_cases hbad : (raw.size < 8 || raw.extract 0 4 != pgvMagic) = true
+    · simp only [hbad, ↓reduceIte] at hspec
+      exact absurd (Prod.mk.inj hspec).2 (by decide)
+    · simp only [hbad, Bool.false_eq_true, ↓reduceIte] at hspec
+      have hge8 : 8 ≤ raw.size := by
+        apply Classical.byContradiction; intro hlt
+        have : raw.size < 8 := by omega
+        simp [this] at hbad
+      have hpre : raw.extract 0 4 = pgvMagic := by
+        apply Classical.byContradiction; intro hne
+        have : (raw.extract 0 4 != pgvMagic) = true := bne_iff_ne.mpr hne
+        simp [this] at hbad
+      by_cases hmod : ((raw.extract 4 raw.size).size % 4 != 0) = true
+      · simp only [hmod, ↓reduceIte] at hspec
+        exact absurd (Prod.mk.inj hspec).2 (by decide)
+      · simp only [hmod, Bool.false_eq_true, ↓reduceIte] at hspec
+        have hmod0 : (raw.extract 4 raw.size).size % 4 = 0 := by
+          apply Classical.byContradiction; intro hne
+          have : ((raw.extract 4 raw.size).size % 4 != 0) = true := bne_iff_ne.mpr hne
+          exact hmod this
+        have hv_eq : sliceBytesToF32 (raw.extract 4 raw.size) = v := (Prod.mk.inj hspec).1
+        have hv_pos : v.size > 0 := by
+          rw [← hv_eq, sliceBytesToF32_size, Array.size_extract]; omega
+        refine ⟨hv_pos, ?_⟩
+        unfold pgvectorPackSpec
+        have hv_ne0 : v.size ≠ 0 := by omega
+        simp only [hv_ne0, ↓reduceIte]
+        rw [← hv_eq, sliceReinterpretF32ToBytes_bytesToF32 (raw.extract 4 raw.size) hmod0]
+        apply Array.ext
+        · rw [Array.size_append, Array.size_extract]; unfold pgvMagic; simp; omega
+        · intro i hi1 hi2
+          have hmag4 : pgvMagic.size = 4 := by decide
+          by_cases hi4 : i < 4
+          · rw [Array.getElem_append_left (by omega)]
+            have h0i : i < (raw.extract 0 4).size := by rw [Array.size_extract]; omega
+            have hget := Array.getElem_extract (xs := raw) (start := 0) (stop := 4) (i := i) h0i
+            simp only [Nat.zero_add] at hget
+            rw [← hget]
+            simp [hpre]
+          · rw [Array.getElem_append_right (by omega)]
+            have hsub : i - pgvMagic.size < (raw.extract 4 raw.size).size := by
+              rw [Array.size_extract]; omega
+            rw [Array.getElem_extract]
+            congr 1; omega
 
 -- ---- quantize_bits_f64 (#no_bounds_check bounds safety & bit-level spec) ----
 

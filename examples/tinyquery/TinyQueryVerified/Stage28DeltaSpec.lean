@@ -103,7 +103,8 @@ def z85DecodeChunksAux : List U8 → Option (List U8)
   | _ => none
 
 def z85DecodeSpec (s : OdinString) : OdinSlice U8 × OdinBool :=
-  if s.size == 0 || s.size % 5 != 0 then (#[], false)
+  if s.size % 5 != 0 then (#[], false)
+  else if s.size == 0 then (#[], true)
   else
     match z85DecodeChunksAux s.toList with
     | none => (#[], false)

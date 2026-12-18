@@ -60,9 +60,24 @@ private theorem sliceSub_ok_toInt {α : Type} (s : Array α) (lo hi : Int64)
   have h3 : ¬ (hiN > s.size) := by omega
   simp only [h1, h2, Int.toNat_natCast, h3, ↓reduceIte]
 
+private theorem sliceGet_ok_toInt {α : Type} (s : Array α) (idx : Int64) (k : Nat)
+    (hk : idx.toInt = (k : Int)) (hlt : k < s.size) :
+    sliceGet s idx = .ok (s[k]'hlt) := by
+  unfold sliceGet
+  rw [hk]
+  have h1 : ¬ ((k : Int) < 0) := by omega
+  simp only [h1, ↓reduceDIte, Int.toNat_natCast, hlt]
+
 private theorem int64_ge_iff (a b : Int64) : (a ≥ b) ↔ b.toInt ≤ a.toInt := by
   change b ≤ a ↔ b.toInt ≤ a.toInt
   exact Int64.le_iff_toInt_le
+
+private theorem int64_gt_iff (a b : Int64) : (a > b) ↔ b.toInt < a.toInt := by
+  change b < a ↔ b.toInt < a.toInt
+  exact Int64.lt_iff_toInt_lt
+
+private theorem int64_le_iff (a b : Int64) : (a ≤ b) ↔ a.toInt ≤ b.toInt :=
+  Int64.le_iff_toInt_le
 
 /-! ## 1. `is_safe_const_val` (`algebra_opt.odin:12-18`) -/
 
@@ -95,34 +110,49 @@ theorem is_safe_const_val_classification (ex : Expr) :
   · rw [is_safe_const_val_exact]; rfl
   · rw [is_safe_const_val_exact]; rfl
 
-/-! ## 2. `strings_has_suffix` (`#no_bounds_check` at `core/strings/strings.odin:616`) -/
+/-! ## 2. `is_valid_col_name` (`algebra_opt.odin`) -/
 
-/-- Exact specification of `core:strings.has_suffix` (certifying `#no_bounds_check` UB-free). -/
-theorem strings_has_suffix_exact (s suffix : OdinString)
-    (hs : (s.size : Int) ≤ i64MaxInt) (hsuf : (suffix.size : Int) ≤ i64MaxInt) :
-    strings_has_suffix s suffix = .ok (hasSuffixSpec s suffix) := by
-  unfold strings_has_suffix hasSuffixSpec
-  rw [sliceLen_ok s hs, sliceLen_ok suffix hsuf]
-  simp only [result_bind_ok]
-  have hge_iff : (Int64.ofInt (s.size : Int) ≥ Int64.ofInt (suffix.size : Int)) ↔ suffix.size ≤ s.size := by
-    rw [int64_ge_iff, int64_toInt_ofInt_nat hs, int64_toInt_ofInt_nat hsuf]
-    omega
-  by_cases hle : suffix.size ≤ s.size
-  · have hge : Int64.ofInt (s.size : Int) ≥ Int64.ofInt (suffix.size : Int) := hge_iff.mpr hle
-    have hge_nat : s.size ≥ suffix.size := hle
-    simp only [hge, hge_nat, ↓reduceIte]
-    have hsub := sliceSub_ok_toInt s
-      (Int64.ofInt (s.size : Int) - Int64.ofInt (suffix.size : Int))
-      (Int64.ofInt (s.size : Int))
-      (s.size - suffix.size) s.size
-      (int64_sub_nat hle hs) (int64_toInt_ofInt_nat hs)
-      (Nat.sub_le _ _) (Nat.le_refl _)
-    rw [hsub]
-    rfl
-  · have hnge : ¬ (Int64.ofInt (s.size : Int) ≥ Int64.ofInt (suffix.size : Int)) := by
-      intro h; exact hle (hge_iff.mp h)
-    have hnge_nat : ¬ (s.size ≥ suffix.size) := hle
-    simp only [hnge, hnge_nat, ↓reduceIte, result_pure_eq]
+/-- Exact specification of `algebra_opt.is_valid_col_name`:
+    non-empty, does not start with `'.'`, and does not end with `'.'`. -/
+theorem is_valid_col_name_exact (s : OdinString) (hs : (s.size : Int) ≤ i64MaxInt) :
+    is_valid_col_name s = .ok (isValidColNameSpec s) ∧
+    (isValidColNameSpec s = true ↔
+      ∃ h : 0 < s.size, s[0]'h ≠ (46 : U8) ∧ s[s.size - 1]'(Nat.sub_lt h Nat.zero_lt_one) ≠ (46 : U8)) := by
+  constructor
+  · unfold is_valid_col_name isValidColNameSpec
+    rw [sliceLen_ok s hs, result_bind_ok]
+    have hgt_iff : (Int64.ofInt (s.size : Int) > (0 : I64)) ↔ 0 < s.size := by
+      rw [int64_gt_iff, int64_toInt_ofInt_nat hs]
+      have h0 : (0 : I64).toInt = 0 := rfl
+      omega
+    by_cases hpos : 0 < s.size
+    · have hgt : Int64.ofInt (s.size : Int) > (0 : I64) := hgt_iff.mpr hpos
+      simp only [hgt, hpos, ↓reduceIte, ↓reduceDIte]
+      have hg0 : sliceGet s (0 : I64) = .ok (s[0]'hpos) :=
+        sliceGet_ok_toInt s (0 : I64) 0 rfl hpos
+      rw [hg0, result_bind_ok, result_pure_eq, result_bind_ok]
+      cases h0 : (s[0]'hpos != (46 : U8)) with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure_eq]
+      | true =>
+        simp only [↓reduceIte, Bool.true_and, result_bind_ok]
+        have h1 : (1 : Int64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+        have hglast : sliceGet s (Int64.ofInt (s.size : Int) - (1 : Int64)) = .ok (s[s.size - 1]'(by omega)) := by
+          rw [h1]
+          exact sliceGet_ok_toInt s _ (s.size - 1) (int64_sub_nat (by omega) hs) (by omega)
+        rw [hglast, result_bind_ok, result_pure_eq]
+    · have hngt : ¬(Int64.ofInt (s.size : Int) > (0 : I64)) := fun h => hpos (hgt_iff.mp h)
+      simp only [hngt, hpos, ↓reduceIte, ↓reduceDIte, result_pure_eq, result_bind_ok, Bool.false_eq_true]
+  · unfold isValidColNameSpec
+    constructor
+    · intro h
+      by_cases hpos : 0 < s.size
+      · simp only [hpos, ↓reduceDIte, Bool.and_eq_true, bne_iff_ne] at h
+        exact ⟨hpos, h.1, h.2⟩
+      · simp only [hpos, ↓reduceDIte] at h; cases h
+    · intro ⟨hpos, h0, hlast⟩
+      simp only [hpos, ↓reduceDIte, Bool.and_eq_true, bne_iff_ne]
+      exact ⟨h0, hlast⟩
 
 /-! ## 3. `last_segment` & `col_matches_name` (`algebra_opt.odin:109-113`) -/
 
@@ -279,20 +309,55 @@ theorem col_matches_name_exact (specCol target : OdinString)
     (h1 : (specCol.size : Int) ≤ i64MaxInt) (h2 : (target.size : Int) ≤ i64MaxInt) :
     col_matches_name specCol target = .ok (colMatchesNameSpec specCol target) := by
   unfold col_matches_name colMatchesNameSpec
-  cases heq : (specCol == target) with
-  | true =>
-    simp only [↓reduceIte, result_pure_eq]
+  rw [(is_valid_col_name_exact specCol h1).1, result_bind_ok]
+  cases hv1 : isValidColNameSpec specCol with
   | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [last_segment_exact specCol h1, last_segment_exact target h2]
-    rfl
+    simp only [Bool.not_false, ↓reduceIte, result_pure_eq, result_bind_ok, Bool.true_or]
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
+    rw [(is_valid_col_name_exact target h2).1, result_bind_ok]
+    cases hv2 : isValidColNameSpec target with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte, result_pure_eq, result_bind_ok]
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok]
+      cases heq : (specCol == target) with
+      | true =>
+        simp only [↓reduceIte]
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [last_segment_exact specCol h1, last_segment_exact target h2]
+        rfl
+
+private theorem isValidColName_of_qualified (t col : OdinString)
+    (ht_pos : 0 < t.size) (ht0 : t[0]'ht_pos ≠ (46 : U8))
+    (hcol_pos : 0 < col.size) (hno : hasNoByte col (46 : U8)) :
+    isValidColNameSpec (t ++ #[(46 : U8)] ++ col) = true ∧
+    isValidColNameSpec col = true := by
+  constructor
+  · unfold isValidColNameSpec
+    have hsz : (t ++ #[(46 : U8)] ++ col).size = t.size + 1 + col.size := by simp
+    have hpos : 0 < (t ++ #[(46 : U8)] ++ col).size := by omega
+    simp only [hpos, ↓reduceDIte, Bool.and_eq_true, bne_iff_ne]
+    constructor
+    · have h1a : 0 < (t ++ #[(46 : U8)]).size := by simp
+      rw [Array.getElem_append_left h1a, Array.getElem_append_left ht_pos]
+      exact ht0
+    · have hge : (t ++ #[(46 : U8)]).size ≤ (t ++ #[(46 : U8)] ++ col).size - 1 := by simp; omega
+      rw [Array.getElem_append_right hge]
+      exact hno _ (by simp at hsz ⊢; omega)
+  · unfold isValidColNameSpec
+    simp only [hcol_pos, ↓reduceDIte, Bool.and_eq_true, bne_iff_ne]
+    exact ⟨hno 0 hcol_pos, hno (col.size - 1) (by omega)⟩
 
 /-- Algebraic properties & cross-table isolation of `col_matches_name`:
-    reflexive, symmetric, qualified matches bare column, AND unlike `prune.name_matches`,
-    two distinct qualified names `t1.c` and `t2.c` (`t1 ≠ t2`) are strictly isolated (`false`). -/
+    reflexive on valid column names, symmetric on ALL strings, qualified matches bare valid column,
+    AND two distinct qualified names `t1.c` and `t2.c` (`t1 ≠ t2`) are strictly isolated (`false`). -/
 theorem col_matches_name_algebra_and_isolation (a b t1 t2 col : OdinString)
     (ha : (a.size : Int) ≤ i64MaxInt) (hb : (b.size : Int) ≤ i64MaxInt)
-    (hno : hasNoByte col (46 : U8))
+    (hva : isValidColNameSpec a = true)
+    (ht1_pos : 0 < t1.size) (ht1_0 : t1[0]'ht1_pos ≠ (46 : U8))
+    (hcol_pos : 0 < col.size) (hno : hasNoByte col (46 : U8))
     (h1 : ((t1.size + 1 + col.size : Nat) : Int) ≤ i64MaxInt)
     (h2 : ((t2.size + 1 + col.size : Nat) : Int) ≤ i64MaxInt) :
     col_matches_name a a = .ok true ∧
@@ -307,26 +372,33 @@ theorem col_matches_name_algebra_and_isolation (a b t1 t2 col : OdinString)
     simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]
     omega
   have hcsz : (col.size : Int) ≤ i64MaxInt := by omega
+  have ⟨hv_q1, hv_col⟩ := isValidColName_of_qualified t1 col ht1_pos ht1_0 hcol_pos hno
   refine ⟨?_, ?_, ?_, ?_⟩
   · rw [col_matches_name_exact a a ha ha]
-    unfold colMatchesNameSpec; simp
+    unfold colMatchesNameSpec; simp [hva]
   · rw [col_matches_name_exact a b ha hb, col_matches_name_exact b a hb ha]
     apply congrArg Result.ok
     unfold colMatchesNameSpec
-    by_cases h : a = b
-    · subst h; rfl
-    · have hne1 : (a == b) = false := beq_eq_false_iff_ne.mpr h
-      have hne2 : (b == a) = false := beq_eq_false_iff_ne.mpr (Ne.symm h)
-      simp only [hne1, hne2, Bool.false_eq_true, ↓reduceIte]
-      rw [Bool.or_comm]
-      by_cases hl : lastSegmentSpec a = lastSegmentSpec b
-      · rw [hl]
-      · have h1' : (lastSegmentSpec a == lastSegmentSpec b) = false := beq_eq_false_iff_ne.mpr hl
-        have h2' : (lastSegmentSpec b == lastSegmentSpec a) = false := beq_eq_false_iff_ne.mpr (Ne.symm hl)
-        rw [h1', h2']
+    rw [Bool.or_comm (!isValidColNameSpec a) (!isValidColNameSpec b)]
+    cases hbad : (!isValidColNameSpec b || !isValidColNameSpec a) with
+    | true => simp only [↓reduceIte]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      by_cases h : a = b
+      · subst h; rfl
+      · have hne1 : (a == b) = false := beq_eq_false_iff_ne.mpr h
+        have hne2 : (b == a) = false := beq_eq_false_iff_ne.mpr (Ne.symm h)
+        simp only [hne1, hne2, Bool.false_eq_true, ↓reduceIte]
+        rw [Bool.or_comm]
+        by_cases hl : lastSegmentSpec a = lastSegmentSpec b
+        · rw [hl]
+        · have h1' : (lastSegmentSpec a == lastSegmentSpec b) = false := beq_eq_false_iff_ne.mpr hl
+          have h2' : (lastSegmentSpec b == lastSegmentSpec a) = false := beq_eq_false_iff_ne.mpr (Ne.symm hl)
+          rw [h1', h2']
   · rw [col_matches_name_exact _ _ hs1 hcsz]
     apply congrArg Result.ok
     unfold colMatchesNameSpec
+    simp only [hv_q1, hv_col, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
     cases heq : (t1 ++ #[(46 : U8)] ++ col == col) with
     | true => simp only [↓reduceIte]
     | false =>
@@ -346,66 +418,84 @@ theorem col_matches_name_algebra_and_isolation (a b t1 t2 col : OdinString)
     rw [col_matches_name_exact _ _ hs1 hs2]
     apply congrArg Result.ok
     unfold colMatchesNameSpec
-    have hneq_arr : t1 ++ #[(46 : U8)] ++ col ≠ t2 ++ #[(46 : U8)] ++ col := by
-      intro heq
-      apply hne
-      have hlen : t1.size = t2.size := by
-        have := congrArg Array.size heq
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil] at this
-        omega
-      apply Array.ext hlen
-      intro i h1i h2i
-      have hlt1 : i < (t1 ++ #[(46 : U8)] ++ col).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      have hlt2 : i < (t2 ++ #[(46 : U8)] ++ col).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      have hget : (t1 ++ #[(46 : U8)] ++ col)[i]'hlt1 = (t2 ++ #[(46 : U8)] ++ col)[i]'hlt2 := by
-        simp only [heq]
-      have h1a : i < (t1 ++ #[(46 : U8)]).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      have h2a : i < (t2 ++ #[(46 : U8)]).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      rw [Array.getElem_append_left h1a, Array.getElem_append_left h1i,
-          Array.getElem_append_left h2a, Array.getElem_append_left h2i] at hget
-      exact hget
-    have hbeq : (t1 ++ #[(46 : U8)] ++ col == t2 ++ #[(46 : U8)] ++ col) = false :=
-      beq_eq_false_iff_ne.mpr hneq_arr
-    have hc1 : (t1 ++ #[(46 : U8)] ++ col).contains (46 : U8) = true := by
-      apply (array_contains_iff_exists _ _).mpr
-      have hlt1 : t1.size < (t1 ++ #[(46 : U8)] ++ col).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      refine ⟨t1.size, hlt1, ?_⟩
-      have h1a : t1.size < (t1 ++ #[(46 : U8)]).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      rw [Array.getElem_append_left h1a, Array.getElem_append_right (Nat.le_refl _)]
-      simp only [Nat.sub_self]; rfl
-    have hc2 : (t2 ++ #[(46 : U8)] ++ col).contains (46 : U8) = true := by
-      apply (array_contains_iff_exists _ _).mpr
-      have hlt2 : t2.size < (t2 ++ #[(46 : U8)] ++ col).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      refine ⟨t2.size, hlt2, ?_⟩
-      have h2a : t2.size < (t2 ++ #[(46 : U8)]).size := by
-        simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
-      rw [Array.getElem_append_left h2a, Array.getElem_append_right (Nat.le_refl _)]
-      simp only [Nat.sub_self]; rfl
-    simp only [hbeq, Bool.false_eq_true, ↓reduceIte, hc1, hc2, Bool.not_true, Bool.or_self, Bool.and_false]
+    cases hv_q2 : isValidColNameSpec (t2 ++ #[(46 : U8)] ++ col) with
+    | false => simp only [Bool.not_false, Bool.or_true, ↓reduceIte]
+    | true =>
+      simp only [hv_q1, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+      have hneq_arr : t1 ++ #[(46 : U8)] ++ col ≠ t2 ++ #[(46 : U8)] ++ col := by
+        intro heq
+        apply hne
+        have hlen : t1.size = t2.size := by
+          have := congrArg Array.size heq
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil] at this
+          omega
+        apply Array.ext hlen
+        intro i h1i h2i
+        have hlt1 : i < (t1 ++ #[(46 : U8)] ++ col).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        have hlt2 : i < (t2 ++ #[(46 : U8)] ++ col).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        have hget : (t1 ++ #[(46 : U8)] ++ col)[i]'hlt1 = (t2 ++ #[(46 : U8)] ++ col)[i]'hlt2 := by
+          simp only [heq]
+        have h1a : i < (t1 ++ #[(46 : U8)]).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        have h2a : i < (t2 ++ #[(46 : U8)]).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        rw [Array.getElem_append_left h1a, Array.getElem_append_left h1i,
+            Array.getElem_append_left h2a, Array.getElem_append_left h2i] at hget
+        exact hget
+      have hbeq : (t1 ++ #[(46 : U8)] ++ col == t2 ++ #[(46 : U8)] ++ col) = false :=
+        beq_eq_false_iff_ne.mpr hneq_arr
+      have hc1 : (t1 ++ #[(46 : U8)] ++ col).contains (46 : U8) = true := by
+        apply (array_contains_iff_exists _ _).mpr
+        have hlt1 : t1.size < (t1 ++ #[(46 : U8)] ++ col).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        refine ⟨t1.size, hlt1, ?_⟩
+        have h1a : t1.size < (t1 ++ #[(46 : U8)]).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        rw [Array.getElem_append_left h1a, Array.getElem_append_right (Nat.le_refl _)]
+        simp only [Nat.sub_self]; rfl
+      have hc2 : (t2 ++ #[(46 : U8)] ++ col).contains (46 : U8) = true := by
+        apply (array_contains_iff_exists _ _).mpr
+        have hlt2 : t2.size < (t2 ++ #[(46 : U8)] ++ col).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        refine ⟨t2.size, hlt2, ?_⟩
+        have h2a : t2.size < (t2 ++ #[(46 : U8)]).size := by
+          simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        rw [Array.getElem_append_left h2a, Array.getElem_append_right (Nat.le_refl _)]
+        simp only [Nat.sub_self]; rfl
+      simp only [hbeq, Bool.false_eq_true, ↓reduceIte, hc1, hc2, Bool.not_true, Bool.or_self, Bool.and_false]
 
-/-- Real live bugs & edge hazards in `algebra_opt.odin:col_matches_name`:
-    1. Trailing-dot / empty-string collision (`"t." ~ ""` and `"." ~ ""` return `true`!).
-    2. Leading-dot collision (`".id" ~ "id"` returns `true`).
-    3. Non-transitivity (`"t1.id" ~ "id"` and `"id" ~ "t2.id"`, yet `"t1.id" ≁ "t2.id"`).
-    4. Case sensitivity & untrimmed whitespace (`"ID" ≁ "id"`, `"t.ID" ≁ "id"`, `" id" ≁ "id"`). -/
-theorem col_matches_name_real_bugs :
-    col_matches_name wTDot wEmpty = .ok true ∧
-    col_matches_name wDot wEmpty = .ok true ∧
-    col_matches_name wDotId wId = .ok true ∧
+/-- Post-fix universal rejection of malformed column names in `algebra_opt.odin:col_matches_name`:
+    1. Universally, ANY pair where either side is empty, starts with `'.'`, or ends with `'.'`
+       returns `.ok false`.
+    2. All former collision witnesses (`"t." ~ ""`, `"." ~ ""`, `"" ~ ""`, `".id" ~ "id"`, `".id" ~ ".id"`)
+       are now strictly rejected (`false`), while valid cross-table isolation & case checks remain exact. -/
+theorem col_matches_name_rejects_malformed :
+    (∀ a b : OdinString,
+      (a.size : Int) ≤ i64MaxInt → (b.size : Int) ≤ i64MaxInt →
+      (isValidColNameSpec a = false ∨ isValidColNameSpec b = false) →
+      col_matches_name a b = .ok false) ∧
+    col_matches_name wTDot wEmpty = .ok false ∧
+    col_matches_name wDot wEmpty = .ok false ∧
+    col_matches_name wEmpty wEmpty = .ok false ∧
+    col_matches_name wDotId wId = .ok false ∧
+    col_matches_name wDotId wDotId = .ok false ∧
     (col_matches_name wT1Id wId = .ok true ∧
      col_matches_name wId wT2Id = .ok true ∧
      col_matches_name wT1Id wT2Id = .ok false) ∧
     col_matches_name wIdUpper wId = .ok false ∧
     col_matches_name wTIdUpper wId = .ok false ∧
     col_matches_name wSpaceId wId = .ok false := by
-  refine ⟨?_, ?_, ?_, ⟨?_, ?_, ?_⟩, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_⟩, ?_, ?_, ?_⟩
+  · intro a b ha hb hbad
+    rw [col_matches_name_exact a b ha hb]
+    unfold colMatchesNameSpec
+    rcases hbad with ha' | hb'
+    · simp [ha']
+    · simp [hb']
+  · rw [col_matches_name_exact _ _ (by decide) (by decide)]; decide +kernel
+  · rw [col_matches_name_exact _ _ (by decide) (by decide)]; decide +kernel
   · rw [col_matches_name_exact _ _ (by decide) (by decide)]; decide +kernel
   · rw [col_matches_name_exact _ _ (by decide) (by decide)]; decide +kernel
   · rw [col_matches_name_exact _ _ (by decide) (by decide)]; decide +kernel
@@ -515,84 +605,179 @@ private theorem isAsciiBytes_trimSpace {s : OdinString} (h : isAsciiBytes s) :
     isAsciiBytes (odinStringTrimSpace s) :=
   isAsciiBytes_extract h _ _
 
-private theorem asciiUpperSpec_size (s : OdinString) : (asciiUpperSpec s).size = s.size := by
-  simp [asciiUpperSpec]
+private theorem any_ge128_false_of_ascii {s : OdinString} (hascii : isAsciiBytes s) :
+    s.any (fun b => b >= (128 : UInt8)) = false := by
+  cases h : s.any (fun b => b >= (128 : UInt8)) with
+  | false => rfl
+  | true =>
+    rw [Array.any_eq_true] at h
+    obtain ⟨i, hi, hge⟩ := h
+    have hlt := hascii i hi
+    have hbad : s[i]'hi >= (128 : UInt8) := of_decide_eq_true hge
+    have h1 : (s[i]'hi).toNat < 128 := hlt
+    have h2 : 128 ≤ (s[i]'hi).toNat := hbad
+    omega
 
-private theorem hasSuffixSpec_size_ge {s suf : OdinString}
-    (h : hasSuffixSpec s suf = true) : suf.size ≤ s.size := by
-  unfold hasSuffixSpec at h
-  by_cases hge : s.size ≥ suf.size
-  · exact hge
-  · simp [hge] at h
+private theorem odinStringEqualFold_ok_of_ascii {u v : OdinString}
+    (hu : isAsciiBytes u) (hv : isAsciiBytes v) :
+    odinStringEqualFold u v = .ok (asciiEqualFoldSpec u v) := by
+  unfold odinStringEqualFold asciiEqualFoldSpec
+  rw [any_ge128_false_of_ascii hu, any_ge128_false_of_ascii hv]
+  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+  split <;> rfl
 
-private theorem odinStringToUpper_ok_of_ascii {s : OdinString} (hascii : isAsciiBytes s) :
-    odinStringToUpper s = .ok (asciiUpperSpec s) := by
-  unfold odinStringToUpper asciiUpperSpec
-  have hnone : s.any (fun b => b >= (128 : UInt8)) = false := by
-    cases h : s.any (fun b => b >= (128 : UInt8)) with
-    | false => rfl
-    | true =>
-      rw [Array.any_eq_true] at h
-      obtain ⟨i, hi, hge⟩ := h
-      have hlt := hascii i hi
-      have hbad : s[i]'hi >= (128 : UInt8) := of_decide_eq_true hge
-      have h1 : (s[i]'hi).toNat < 128 := hlt
-      have h2 : 128 ≤ (s[i]'hi).toNat := hbad
+private theorem not_isSortSep_eq (sep : U8) :
+    ((((sep != (32 : U8)) && (sep != (9 : U8))) && (sep != (10 : U8))) && (sep != (13 : U8))) =
+      (!isSortSep sep) := by
+  simp only [isSortSep, bne]
+  cases (sep == (32 : U8)) <;> cases (sep == (9 : U8)) <;>
+    cases (sep == (10 : U8)) <;> cases (sep == (13 : U8)) <;> rfl
+
+/-- Exact specification of `algebra_opt.strip_sort_kw` on all bounded ASCII strings,
+    together with strict length decrease & ASCII preservation whenever a keyword is stripped. -/
+theorem strip_sort_kw_exact (s kw : OdinString)
+    (hs : (s.size : Int) ≤ i64MaxInt) (hkw : (kw.size : Int) ≤ i64MaxInt)
+    (has : isAsciiBytes s) (hakw : isAsciiBytes kw) :
+    strip_sort_kw s kw = .ok (stripSortKwSpec s kw) ∧
+    (∀ out, stripSortKwSpec s kw = (out, true) →
+      out.size + kw.size + 1 ≤ s.size ∧ isAsciiBytes out ∧
+      out = odinStringTrimSpace (s.extract 0 (s.size - kw.size - 1))) := by
+  constructor
+  · unfold strip_sort_kw stripSortKwSpec
+    rw [sliceLen_ok s hs, sliceLen_ok kw hkw]
+    simp only [result_bind_ok]
+    have hle_iff : (Int64.ofInt (s.size : Int) ≤ Int64.ofInt (kw.size : Int)) ↔ s.size ≤ kw.size := by
+      rw [int64_le_iff, int64_toInt_ofInt_nat hs, int64_toInt_ofInt_nat hkw]
       omega
-  simp only [hnone, Bool.false_eq_true, ↓reduceIte]
-  apply congrArg Result.ok
-  apply Array.ext
-  · simp
-  · intro i h1 h2
-    simp
+    by_cases hlt : kw.size < s.size
+    · have hnle : ¬(Int64.ofInt (s.size : Int) ≤ Int64.ofInt (kw.size : Int)) := by
+        intro h; have := hle_iff.mp h; omega
+      simp only [hnle, hlt, ↓reduceIte, ↓reduceDIte, sliceLen_ok s hs, sliceLen_ok kw hkw, result_bind_ok]
+      have hpos_toInt : (Int64.ofInt (s.size : Int) - Int64.ofInt (kw.size : Int)).toInt =
+          ((s.size - kw.size : Nat) : Int) := int64_sub_nat (by omega) hs
+      have hpos1_toInt : (Int64.ofInt (s.size : Int) - Int64.ofInt (kw.size : Int) - (1 : I64)).toInt =
+          ((s.size - kw.size - 1 : Nat) : Int) := by
+        have h1 : (1 : I64) = Int64.ofInt ((1 : Nat) : Int) := rfl
+        have heq_pos : Int64.ofInt (s.size : Int) - Int64.ofInt (kw.size : Int) =
+            Int64.ofInt ((s.size - kw.size : Nat) : Int) := by
+          apply Int64.toInt_inj.mp
+          rw [hpos_toInt, int64_toInt_ofInt_nat (by omega)]
+        rw [heq_pos, h1]
+        exact int64_sub_nat (by omega) (by omega)
+      have hget := sliceGet_ok_toInt s _ (s.size - kw.size - 1) hpos1_toInt (by omega)
+      rw [hget, result_bind_ok, not_isSortSep_eq]
+      cases hsep : (!isSortSep (s[s.size - kw.size - 1]'(by omega))) with
+      | true =>
+        simp only [↓reduceIte, result_pure_eq]
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, sliceLen_ok s hs, result_bind_ok]
+        have hsub_tail := sliceSub_ok_toInt s
+          (Int64.ofInt (s.size : Int) - Int64.ofInt (kw.size : Int))
+          (Int64.ofInt (s.size : Int))
+          (s.size - kw.size) s.size hpos_toInt (int64_toInt_ofInt_nat hs) (by omega) (Nat.le_refl _)
+        rw [hsub_tail, result_bind_ok]
+        rw [odinStringEqualFold_ok_of_ascii (isAsciiBytes_extract has _ _) hakw, result_bind_ok]
+        cases hfold : (!asciiEqualFoldSpec (s.extract (s.size - kw.size) s.size) kw) with
+        | true =>
+          simp only [↓reduceIte, result_pure_eq]
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          have hsub_head := sliceSub_ok_toInt s (0 : I64)
+            (Int64.ofInt (s.size : Int) - Int64.ofInt (kw.size : Int) - (1 : I64))
+            0 (s.size - kw.size - 1) rfl hpos1_toInt (Nat.zero_le _) (by omega)
+          rw [hsub_head, result_bind_ok, result_pure_eq]
+    · have hle : Int64.ofInt (s.size : Int) ≤ Int64.ofInt (kw.size : Int) := hle_iff.mpr (by omega)
+      simp only [hle, hlt, ↓reduceIte, ↓reduceDIte, result_pure_eq]
+  · intro out hout
+    unfold stripSortKwSpec at hout
+    by_cases hlt : kw.size < s.size
+    · simp only [hlt, ↓reduceDIte] at hout
+      by_cases hsep : (!isSortSep (s[s.size - kw.size - 1]'(by omega))) = true
+      · simp only [hsep, ↓reduceIte] at hout; cases hout
+      · simp only [hsep, Bool.false_eq_true, ↓reduceIte] at hout
+        by_cases hfold : (!asciiEqualFoldSpec (s.extract (s.size - kw.size) s.size) kw) = true
+        · simp only [hfold, ↓reduceIte] at hout; cases hout
+        · simp only [hfold, Bool.false_eq_true, ↓reduceIte, Prod.mk.injEq, and_true] at hout
+          subst hout
+          have htr := trimSpace_size_le (s.extract 0 (s.size - kw.size - 1))
+          have hex : (s.extract 0 (s.size - kw.size - 1)).size = s.size - kw.size - 1 := by
+            simp [Array.size_extract]; omega
+          exact ⟨by omega, isAsciiBytes_trimSpace (isAsciiBytes_extract has _ _), rfl⟩
+    · simp only [hlt, ↓reduceDIte] at hout; cases hout
 
-private theorem sortTermColStep_shrinks_and_ascii {s s' : OdinString}
+private theorem isAscii_of_decide (s : OdinString) (h : s.toList.all (fun b => b < (128 : U8)) = true) :
+    isAsciiBytes s := by
+  intro i hi
+  have hmem : s[i]'hi ∈ s.toList := Array.getElem_mem_toList hi
+  exact of_decide_eq_true (List.all_eq_true.mp h _ hmem)
+
+private theorem sortTermColStep_props {s s' : OdinString}
     (hascii : isAsciiBytes s) (hstep : sortTermColStep s = some s') :
-    s'.size + 4 ≤ s.size ∧ isAsciiBytes s' := by
+    s'.size + 4 ≤ s.size ∧ isAsciiBytes s' ∧
+    ∃ t : OdinString, isAsciiBytes t ∧ s' = odinStringTrimSpace t := by
+  have hstrip_pure : ∀ (u kw : OdinString), isAsciiBytes u →
+      (stripSortKwSpec u kw).2 = true →
+      (stripSortKwSpec u kw).1.size + kw.size + 1 ≤ u.size ∧
+      isAsciiBytes (stripSortKwSpec u kw).1 ∧
+      ∃ t : OdinString, isAsciiBytes t ∧ (stripSortKwSpec u kw).1 = odinStringTrimSpace t := by
+    intro u kw hu hok
+    unfold stripSortKwSpec at hok ⊢
+    by_cases hlt : kw.size < u.size
+    · simp only [hlt, ↓reduceDIte] at hok ⊢
+      by_cases hsep : (!isSortSep (u[u.size - kw.size - 1]'(by omega))) = true
+      · simp only [hsep, ↓reduceIte] at hok; cases hok
+      · simp only [hsep, Bool.false_eq_true, ↓reduceIte] at hok ⊢
+        by_cases hfold : (!asciiEqualFoldSpec (u.extract (u.size - kw.size) u.size) kw) = true
+        · simp only [hfold, ↓reduceIte] at hok; cases hok
+        · simp only [hfold, Bool.false_eq_true, ↓reduceIte]
+          have htr := trimSpace_size_le (u.extract 0 (u.size - kw.size - 1))
+          have hex : (u.extract 0 (u.size - kw.size - 1)).size = u.size - kw.size - 1 := by
+            simp [Array.size_extract]; omega
+          exact ⟨by omega, isAsciiBytes_trimSpace (isAsciiBytes_extract hu _ _),
+            u.extract 0 (u.size - kw.size - 1), isAsciiBytes_extract hu _ _, rfl⟩
+    · simp only [hlt, ↓reduceDIte] at hok; cases hok
   unfold sortTermColStep at hstep
   dsimp only at hstep
-  cases h1 : hasSuffixSpec (asciiUpperSpec s) sufNullsFirst with
+  cases h1 : ((stripSortKwSpec s kwFirst).2 && (stripSortKwSpec (stripSortKwSpec s kwFirst).1 kwNulls).2) with
   | true =>
     simp only [h1, ↓reduceIte, Option.some.injEq] at hstep
     subst hstep
-    have hge : 12 ≤ s.size := by
-      have := hasSuffixSpec_size_ge h1; rw [asciiUpperSpec_size] at this; exact this
-    have htr := trimSpace_size_le (s.extract 0 (s.size - 12))
-    have hex : (s.extract 0 (s.size - 12)).size = s.size - 12 := by simp [Array.size_extract]
-    exact ⟨by omega, isAsciiBytes_trimSpace (isAsciiBytes_extract hascii _ _)⟩
+    rw [Bool.and_eq_true] at h1
+    have ⟨hsz1, ha1, _⟩ := hstrip_pure s kwFirst hascii h1.1
+    have ⟨hsz2, ha2, ht2⟩ := hstrip_pure _ kwNulls ha1 h1.2
+    have hkf : kwFirst.size = 5 := rfl
+    have hkn : kwNulls.size = 5 := rfl
+    exact ⟨by omega, ha2, ht2⟩
   | false =>
     simp only [h1, Bool.false_eq_true, ↓reduceIte] at hstep
-    cases h2 : hasSuffixSpec (asciiUpperSpec s) sufNullsLast with
+    cases h2 : ((stripSortKwSpec s kwLast).2 && (stripSortKwSpec (stripSortKwSpec s kwLast).1 kwNulls).2) with
     | true =>
       simp only [h2, ↓reduceIte, Option.some.injEq] at hstep
       subst hstep
-      have hge : 11 ≤ s.size := by
-        have := hasSuffixSpec_size_ge h2; rw [asciiUpperSpec_size] at this; exact this
-      have htr := trimSpace_size_le (s.extract 0 (s.size - 11))
-      have hex : (s.extract 0 (s.size - 11)).size = s.size - 11 := by simp [Array.size_extract]
-      exact ⟨by omega, isAsciiBytes_trimSpace (isAsciiBytes_extract hascii _ _)⟩
+      rw [Bool.and_eq_true] at h2
+      have ⟨hsz1, ha1, _⟩ := hstrip_pure s kwLast hascii h2.1
+      have ⟨hsz2, ha2, ht2⟩ := hstrip_pure _ kwNulls ha1 h2.2
+      have hkl : kwLast.size = 4 := rfl
+      have hkn : kwNulls.size = 5 := rfl
+      exact ⟨by omega, ha2, ht2⟩
     | false =>
       simp only [h2, Bool.false_eq_true, ↓reduceIte] at hstep
-      cases h3 : hasSuffixSpec (asciiUpperSpec s) sufDesc with
+      cases h3 : (stripSortKwSpec s kwDesc).2 with
       | true =>
         simp only [h3, ↓reduceIte, Option.some.injEq] at hstep
         subst hstep
-        have hge : 5 ≤ s.size := by
-          have := hasSuffixSpec_size_ge h3; rw [asciiUpperSpec_size] at this; exact this
-        have htr := trimSpace_size_le (s.extract 0 (s.size - 5))
-        have hex : (s.extract 0 (s.size - 5)).size = s.size - 5 := by simp [Array.size_extract]
-        exact ⟨by omega, isAsciiBytes_trimSpace (isAsciiBytes_extract hascii _ _)⟩
+        have ⟨hsz3, ha3, ht3⟩ := hstrip_pure s kwDesc hascii h3
+        have hkd : kwDesc.size = 4 := rfl
+        exact ⟨by omega, ha3, ht3⟩
       | false =>
         simp only [h3, Bool.false_eq_true, ↓reduceIte] at hstep
-        cases h4 : hasSuffixSpec (asciiUpperSpec s) sufAsc with
+        cases h4 : (stripSortKwSpec s kwAsc).2 with
         | true =>
           simp only [h4, ↓reduceIte, Option.some.injEq] at hstep
           subst hstep
-          have hge : 4 ≤ s.size := by
-            have := hasSuffixSpec_size_ge h4; rw [asciiUpperSpec_size] at this; exact this
-          have htr := trimSpace_size_le (s.extract 0 (s.size - 4))
-          have hex : (s.extract 0 (s.size - 4)).size = s.size - 4 := by simp [Array.size_extract]
-          exact ⟨by omega, isAsciiBytes_trimSpace (isAsciiBytes_extract hascii _ _)⟩
+          have ⟨hsz4, ha4, ht4⟩ := hstrip_pure s kwAsc hascii h4
+          have hka : kwAsc.size = 3 := rfl
+          exact ⟨by omega, ha4, ht4⟩
         | false =>
           simp only [h4, Bool.false_eq_true, ↓reduceIte] at hstep
           cases hstep
@@ -600,95 +785,156 @@ private theorem sortTermColStep_shrinks_and_ascii {s s' : OdinString}
 private def sortTermBodyFn : OdinString → Result (LoopStep OdinString OdinString) :=
   fun (__bst_4 : OdinString) => do
     let mut s : OdinString := __bst_4
-    let __init_5 : OdinString ← odinStringToUpper s
-    let mut u : OdinString := __init_5
-    if (← strings_has_suffix u sufNullsFirst) then do
-      let __asgn_6 : OdinString := odinStringTrimSpace (← sliceSub s (0 : I64) ((← sliceLen s) - (12 : I64)))
-      s := __asgn_6
-    else do
-      if (← strings_has_suffix u sufNullsLast) then do
-        let __asgn_7 : OdinString := odinStringTrimSpace (← sliceSub s (0 : I64) ((← sliceLen s) - (11 : I64)))
-        s := __asgn_7
-      else do
-        if (← strings_has_suffix u sufDesc) then do
-          let __asgn_8 : OdinString := odinStringTrimSpace (← sliceSub s (0 : I64) ((← sliceLen s) - (5 : I64)))
-          s := __asgn_8
-        else do
-          if (← strings_has_suffix u sufAsc) then do
-            let __asgn_9 : OdinString := odinStringTrimSpace (← sliceSub s (0 : I64) ((← sliceLen s) - (4 : I64)))
-            s := __asgn_9
-          else do
-            return LoopStep.brk s
+    let __tup_7 := (← strip_sort_kw s kwFirst)
+    let mut rest : OdinString := __tup_7.1
+    let mut ok : OdinBool := __tup_7.2
+    if ok then do
+      let __tup_8 := (← strip_sort_kw rest kwNulls)
+      let mut base : OdinString := __tup_8.1
+      let mut ok2 : OdinBool := __tup_8.2
+      if ok2 then do
+        let __asgn_9 : OdinString := base
+        s := __asgn_9
+        return LoopStep.cont s
+    let __tup_10 := (← strip_sort_kw s kwLast)
+    let mut __rest_11 : OdinString := __tup_10.1
+    let mut __ok_12 : OdinBool := __tup_10.2
+    if __ok_12 then do
+      let __tup_13 := (← strip_sort_kw __rest_11 kwNulls)
+      let mut __base_14 : OdinString := __tup_13.1
+      let mut __ok2_15 : OdinBool := __tup_13.2
+      if __ok2_15 then do
+        let __asgn_16 : OdinString := __base_14
+        s := __asgn_16
+        return LoopStep.cont s
+    let __tup_17 := (← strip_sort_kw s kwDesc)
+    let mut __base_18 : OdinString := __tup_17.1
+    let mut __ok_19 : OdinBool := __tup_17.2
+    if __ok_19 then do
+      let __asgn_20 : OdinString := __base_18
+      s := __asgn_20
+      return LoopStep.cont s
+    let __tup_21 := (← strip_sort_kw s kwAsc)
+    let mut __base_22 : OdinString := __tup_21.1
+    let mut __ok_23 : OdinBool := __tup_21.2
+    if __ok_23 then do
+      let __asgn_24 : OdinString := __base_22
+      s := __asgn_24
+      return LoopStep.cont s
+    return LoopStep.brk s
     return LoopStep.cont s
 
 private theorem sort_term_col_body_exact (s : OdinString)
     (hs : (s.size : Int) ≤ i64MaxInt) (hascii : isAsciiBytes s) :
     sortTermBodyFn s =
       .ok (match sortTermColStep s with | some s' => .cont s' | none => .brk s) := by
-  unfold sortTermBodyFn
+  have haF : isAsciiBytes kwFirst := isAscii_of_decide kwFirst (by decide)
+  have haL : isAsciiBytes kwLast := isAscii_of_decide kwLast (by decide)
+  have haN : isAsciiBytes kwNulls := isAscii_of_decide kwNulls (by decide)
+  have haD : isAsciiBytes kwDesc := isAscii_of_decide kwDesc (by decide)
+  have haA : isAsciiBytes kwAsc := isAscii_of_decide kwAsc (by decide)
+  have h1 := strip_sort_kw_exact s kwFirst hs (by decide) hascii haF
+  have h2 := strip_sort_kw_exact s kwLast hs (by decide) hascii haL
+  have h3 := strip_sort_kw_exact s kwDesc hs (by decide) hascii haD
+  have h4 := strip_sort_kw_exact s kwAsc hs (by decide) hascii haA
+  unfold sortTermBodyFn sortTermColStep
   dsimp only
-  have hu_sz : ((asciiUpperSpec s).size : Int) ≤ i64MaxInt := by
-    rw [asciiUpperSpec_size]; exact hs
-  have hnf_sz : (sufNullsFirst.size : Int) ≤ i64MaxInt := by decide
-  have hnl_sz : (sufNullsLast.size : Int) ≤ i64MaxInt := by decide
-  have hde_sz : (sufDesc.size : Int) ≤ i64MaxInt := by decide
-  have has_sz : (sufAsc.size : Int) ≤ i64MaxInt := by decide
-  rw [odinStringToUpper_ok_of_ascii hascii]
-  simp only [result_bind_ok]
-  unfold sortTermColStep
-  dsimp only
-  rw [strings_has_suffix_exact (asciiUpperSpec s) sufNullsFirst hu_sz hnf_sz]
-  simp only [result_bind_ok]
-  cases h1 : hasSuffixSpec (asciiUpperSpec s) sufNullsFirst with
-  | true =>
-    simp only [↓reduceIte, sliceLen_ok s hs, result_bind_ok]
-    have hge : 12 ≤ s.size := by
-      have := hasSuffixSpec_size_ge h1; rw [asciiUpperSpec_size] at this; exact this
-    have hc : (12 : Int64) = Int64.ofInt ((12 : Nat) : Int) := rfl
-    rw [hc, sliceSub_ok_toInt s (0 : Int64) (Int64.ofInt (s.size : Int) - Int64.ofInt ((12 : Nat) : Int))
-      0 (s.size - 12) rfl (int64_sub_nat hge hs) (Nat.zero_le _) (Nat.sub_le _ _)]
-    rfl
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [strings_has_suffix_exact (asciiUpperSpec s) sufNullsLast hu_sz hnl_sz]
-    simp only [result_bind_ok]
-    cases h2 : hasSuffixSpec (asciiUpperSpec s) sufNullsLast with
+  rw [h1.1, result_bind_ok]
+  cases hr1 : stripSortKwSpec s kwFirst with
+  | mk r1 ok1 =>
+    dsimp only
+    cases ok1 with
     | true =>
-      simp only [↓reduceIte, sliceLen_ok s hs, result_bind_ok]
-      have hge : 11 ≤ s.size := by
-        have := hasSuffixSpec_size_ge h2; rw [asciiUpperSpec_size] at this; exact this
-      have hc : (11 : Int64) = Int64.ofInt ((11 : Nat) : Int) := rfl
-      rw [hc, sliceSub_ok_toInt s (0 : Int64) (Int64.ofInt (s.size : Int) - Int64.ofInt ((11 : Nat) : Int))
-        0 (s.size - 11) rfl (int64_sub_nat hge hs) (Nat.zero_le _) (Nat.sub_le _ _)]
-      rfl
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [strings_has_suffix_exact (asciiUpperSpec s) sufDesc hu_sz hde_sz]
-      simp only [result_bind_ok]
-      cases h3 : hasSuffixSpec (asciiUpperSpec s) sufDesc with
-      | true =>
-        simp only [↓reduceIte, sliceLen_ok s hs, result_bind_ok]
-        have hge : 5 ≤ s.size := by
-          have := hasSuffixSpec_size_ge h3; rw [asciiUpperSpec_size] at this; exact this
-        have hc : (5 : Int64) = Int64.ofInt ((5 : Nat) : Int) := rfl
-        rw [hc, sliceSub_ok_toInt s (0 : Int64) (Int64.ofInt (s.size : Int) - Int64.ofInt ((5 : Nat) : Int))
-          0 (s.size - 5) rfl (int64_sub_nat hge hs) (Nat.zero_le _) (Nat.sub_le _ _)]
-        rfl
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte]
-        rw [strings_has_suffix_exact (asciiUpperSpec s) sufAsc hu_sz has_sz]
-        simp only [result_bind_ok]
-        cases h4 : hasSuffixSpec (asciiUpperSpec s) sufAsc with
-        | true =>
-          simp only [↓reduceIte, sliceLen_ok s hs, result_bind_ok]
-          have hge : 4 ≤ s.size := by
-            have := hasSuffixSpec_size_ge h4; rw [asciiUpperSpec_size] at this; exact this
-          have hc : (4 : Int64) = Int64.ofInt ((4 : Nat) : Int) := rfl
-          rw [hc, sliceSub_ok_toInt s (0 : Int64) (Int64.ofInt (s.size : Int) - Int64.ofInt ((4 : Nat) : Int))
-            0 (s.size - 4) rfl (int64_sub_nat hge hs) (Nat.zero_le _) (Nat.sub_le _ _)]
-          rfl
+      have ⟨hsz1, har1, _⟩ := h1.2 r1 hr1
+      have h1n := strip_sort_kw_exact r1 kwNulls (by omega) (by decide) har1 haN
+      simp only [↓reduceIte, Bool.true_and, h1n.1, result_bind_ok]
+      cases hb1 : stripSortKwSpec r1 kwNulls with
+      | mk b1 ok1' =>
+        dsimp only
+        cases ok1' with
+        | true => simp only [↓reduceIte, result_pure_eq]
         | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+          simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h2.1]
+          cases hr2 : stripSortKwSpec s kwLast with
+          | mk r2 ok2 =>
+            dsimp only
+            cases ok2 with
+            | true =>
+              have ⟨hsz2, har2, _⟩ := h2.2 r2 hr2
+              have h2n := strip_sort_kw_exact r2 kwNulls (by omega) (by decide) har2 haN
+              simp only [↓reduceIte, Bool.true_and, h2n.1, result_bind_ok]
+              cases hb2 : stripSortKwSpec r2 kwNulls with
+              | mk b2 ok2' =>
+                dsimp only
+                cases ok2' with
+                | true => simp only [↓reduceIte, result_pure_eq]
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h3.1]
+                  cases hb3 : stripSortKwSpec s kwDesc with
+                  | mk b3 ok3 =>
+                    dsimp only
+                    cases ok3 with
+                    | true => simp only [↓reduceIte, result_pure_eq]
+                    | false =>
+                      simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h4.1]
+                      cases hb4 : stripSortKwSpec s kwAsc with
+                      | mk b4 ok4 =>
+                        dsimp only
+                        cases ok4 <;> simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure_eq, result_bind_ok, h3.1]
+              cases hb3 : stripSortKwSpec s kwDesc with
+              | mk b3 ok3 =>
+                dsimp only
+                cases ok3 with
+                | true => simp only [↓reduceIte, result_pure_eq]
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h4.1]
+                  cases hb4 : stripSortKwSpec s kwAsc with
+                  | mk b4 ok4 =>
+                    dsimp only
+                    cases ok4 <;> simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure_eq, result_bind_ok, h2.1]
+      cases hr2 : stripSortKwSpec s kwLast with
+      | mk r2 ok2 =>
+        dsimp only
+        cases ok2 with
+        | true =>
+          have ⟨hsz2, har2, _⟩ := h2.2 r2 hr2
+          have h2n := strip_sort_kw_exact r2 kwNulls (by omega) (by decide) har2 haN
+          simp only [↓reduceIte, Bool.true_and, h2n.1, result_bind_ok]
+          cases hb2 : stripSortKwSpec r2 kwNulls with
+          | mk b2 ok2' =>
+            dsimp only
+            cases ok2' with
+            | true => simp only [↓reduceIte, result_pure_eq]
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h3.1]
+              cases hb3 : stripSortKwSpec s kwDesc with
+              | mk b3 ok3 =>
+                dsimp only
+                cases ok3 with
+                | true => simp only [↓reduceIte, result_pure_eq]
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h4.1]
+                  cases hb4 : stripSortKwSpec s kwAsc with
+                  | mk b4 ok4 =>
+                    dsimp only
+                    cases ok4 <;> simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure_eq, result_bind_ok, h3.1]
+          cases hb3 : stripSortKwSpec s kwDesc with
+          | mk b3 ok3 =>
+            dsimp only
+            cases ok3 with
+            | true => simp only [↓reduceIte, result_pure_eq]
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq, result_bind_ok, h4.1]
+              cases hb4 : stripSortKwSpec s kwAsc with
+              | mk b4 ok4 =>
+                dsimp only
+                cases ok4 <;> simp only [Bool.false_eq_true, ↓reduceIte, result_pure_eq]
 
 private theorem sort_term_col_while_exact (fuel : Nat) (s : OdinString)
     (hs : (s.size : Int) ≤ i64MaxInt) (hascii : isAsciiBytes s) :
@@ -707,7 +953,7 @@ private theorem sort_term_col_while_exact (fuel : Nat) (s : OdinString)
     cases hst : sortTermColStep s with
     | none => rfl
     | some s' =>
-      have ⟨hshrink, hascii'⟩ := sortTermColStep_shrinks_and_ascii hascii hst
+      have ⟨hshrink, hascii', _⟩ := sortTermColStep_props hascii hst
       exact ih s' (by omega) hascii'
 
 /-- Exact fuel-indexed specification of `algebra_opt.sort_term_col` on all bounded ASCII strings. -/
@@ -740,7 +986,7 @@ private theorem sortTermColLoop_terminates (fuel : Nat) (s : OdinString)
       cases hst : sortTermColStep s with
       | none => exact ⟨rfl, Nat.le_refl _, hst⟩
       | some s' =>
-        have ⟨hshrink, hascii'⟩ := sortTermColStep_shrinks_and_ascii hascii hst
+        have ⟨hshrink, hascii', _⟩ := sortTermColStep_props hascii hst
         have hdiv : s'.size / 4 + 1 ≤ s.size / 4 := by
           have h1 : (s'.size + 4) / 4 = s'.size / 4 + 1 := Nat.add_div_right s'.size (by decide)
           have h2 : (s'.size + 4) / 4 ≤ s.size / 4 := Nat.div_le_div_right hshrink
@@ -841,39 +1087,9 @@ private theorem sortTermColTotalAux_trimmed (n : Nat) (s : OdinString)
     cases hst : sortTermColStep s with
     | none => exact htrim
     | some s' =>
-      have hascii' := (sortTermColStep_shrinks_and_ascii hascii hst).2
+      have ⟨_, hascii', t, hat, heqt⟩ := sortTermColStep_props hascii hst
       have htr' : odinStringTrimSpace s' = s' := by
-        unfold sortTermColStep at hst
-        dsimp only at hst
-        cases h1 : hasSuffixSpec (asciiUpperSpec s) sufNullsFirst with
-        | true =>
-          simp only [h1, ↓reduceIte, Option.some.injEq] at hst
-          subst hst
-          exact trimSpace_idempotent_ascii (isAsciiBytes_extract hascii _ _)
-        | false =>
-          simp only [h1, Bool.false_eq_true, ↓reduceIte] at hst
-          cases h2 : hasSuffixSpec (asciiUpperSpec s) sufNullsLast with
-          | true =>
-            simp only [h2, ↓reduceIte, Option.some.injEq] at hst
-            subst hst
-            exact trimSpace_idempotent_ascii (isAsciiBytes_extract hascii _ _)
-          | false =>
-            simp only [h2, Bool.false_eq_true, ↓reduceIte] at hst
-            cases h3 : hasSuffixSpec (asciiUpperSpec s) sufDesc with
-            | true =>
-              simp only [h3, ↓reduceIte, Option.some.injEq] at hst
-              subst hst
-              exact trimSpace_idempotent_ascii (isAsciiBytes_extract hascii _ _)
-            | false =>
-              simp only [h3, Bool.false_eq_true, ↓reduceIte] at hst
-              cases h4 : hasSuffixSpec (asciiUpperSpec s) sufAsc with
-              | true =>
-                simp only [h4, ↓reduceIte, Option.some.injEq] at hst
-                subst hst
-                exact trimSpace_idempotent_ascii (isAsciiBytes_extract hascii _ _)
-              | false =>
-                simp only [h4, Bool.false_eq_true, ↓reduceIte] at hst
-                cases hst
+        rw [heqt]; exact trimSpace_idempotent_ascii hat
       exact ih s' hascii' htr'
 
 private theorem sortTermColTotalAux_ascii (n : Nat) (s : OdinString) (ha : isAsciiBytes s) :
@@ -885,10 +1101,10 @@ private theorem sortTermColTotalAux_ascii (n : Nat) (s : OdinString) (ha : isAsc
     cases hst : sortTermColStep s with
     | none => exact ha
     | some s' =>
-      exact ih s' (sortTermColStep_shrinks_and_ascii ha hst).2
+      exact ih s' (sortTermColStep_props ha hst).2.1
 
 /-- Unconditional termination, non-increasing length, fixpoint (no trailing modifier),
-    and full idempotence of `sort_term_col` (unlike `prune.order_key` which failed idempotence). -/
+    and full idempotence of `sort_term_col`. -/
 theorem sort_term_col_terminates_and_idempotent (spec : OdinString) (fuel f2 : Nat)
     (hs : (spec.size : Int) ≤ i64MaxInt) (hascii : isAsciiBytes spec)
     (hfuel : spec.size / 4 + 1 ≤ fuel) (hf2 : 1 ≤ f2) :
@@ -924,34 +1140,34 @@ theorem sort_term_col_terminates_and_idempotent (spec : OdinString) (fuel f2 : N
       rw [hfix']
   exact ⟨hmain, hlen, hfix', hidem⟩
 
-private theorem isAscii_of_decide (s : OdinString) (h : s.toList.all (fun b => b < (128 : U8)) = true) :
-    isAsciiBytes s := by
-  intro i hi
-  have hmem : s[i]'hi ∈ s.toList := Array.getElem_mem_toList hi
-  exact of_decide_eq_true (List.all_eq_true.mp h _ hmem)
-
-/-- Real live bugs & golden SQL vectors for `algebra_opt.odin:sort_term_col`:
-    1. Tab-separator false negatives (`"x\tASC"`, `"x\tDESC"`, `"x\tNULLS FIRST"` NOT stripped!).
-    2. Multi-space / tab inside `NULLS FIRST`/`NULLS LAST` false negatives (`"x NULLS  FIRST"`, `"x NULLS\tLAST"` NOT stripped!).
-    3. Multi-pass stripping makes `"x ASC DESC"` and `"x NULLS LAST DESC"` collapse to `"x"` (idempotent, unlike `prune.order_key`), plus golden SQL vectors. -/
-theorem sort_term_col_real_bugs_and_vectors :
-    sort_term_col 10 wXTabAsc = .ok wXTabAsc ∧
-    sort_term_col 10 wXTabDesc = .ok wXTabDesc ∧
-    sort_term_col 10 wXTabNF = .ok wXTabNF ∧
-    sort_term_col 10 wXTwoSpNF = .ok wXTwoSpNF ∧
-    sort_term_col 10 wXTabNL = .ok wXTabNL ∧
+/-- Post-fix whitespace-robust stripping & golden SQL vectors for `algebra_opt.odin:sort_term_col`:
+    1. All 5 former tab / multi-space false negatives (`"x\tASC"`, `"x\tDESC"`, `"x\tNULLS FIRST"`,
+       `"x NULLS  FIRST"`, `"x NULLS\tLAST"`) plus mixed whitespace (`"x\tDESC\tNULLS\t  FIRST"`)
+       now strip cleanly to `"x"`.
+    2. Lone `"x FIRST"` without `NULLS`, bare `"DESC"`, and `""` are preserved untouched.
+    3. Multi-pass stripping and padded mixed-case golden vectors continue to match exact SQL semantics. -/
+theorem sort_term_col_whitespace_and_vectors :
+    sort_term_col 10 wXTabAsc = .ok wX ∧
+    sort_term_col 10 wXTabDesc = .ok wX ∧
+    sort_term_col 10 wXTabNF = .ok wX ∧
+    sort_term_col 10 wXTwoSpNF = .ok wX ∧
+    sort_term_col 10 wXTabNL = .ok wX ∧
+    sort_term_col 10 wXMixedWS = .ok wX ∧
+    sort_term_col 10 wXFirstOnly = .ok wXFirstOnly ∧
     sort_term_col 10 wXAscDesc = .ok wX ∧
     sort_term_col 10 wXNlDesc = .ok wX ∧
     sort_term_col 10 wIdDescNlPad = .ok wId ∧
     sort_term_col 10 wTTsAscNf = .ok wTTs ∧
     sort_term_col 10 wBareDesc = .ok wBareDesc ∧
     sort_term_col 10 wEmpty = .ok wEmpty := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [sort_term_col_exact 10 wXTabAsc (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wXTabDesc (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wXTabNF (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wXTwoSpNF (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wXTabNL (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
+  · rw [sort_term_col_exact 10 wXMixedWS (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
+  · rw [sort_term_col_exact 10 wXFirstOnly (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wXAscDesc (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wXNlDesc (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel
   · rw [sort_term_col_exact 10 wIdDescNlPad (by decide) (isAscii_of_decide _ (by decide))]; decide +kernel

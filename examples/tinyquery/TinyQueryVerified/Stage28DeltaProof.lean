@@ -1450,27 +1450,26 @@ theorem z85_decode_exact (fuel : Nat) (s : OdinString)
   simp only [result_pure]
   rw [sliceLen_of_le s hsmax]
   simp only [result_bind_ok]
-  by_cases h0 : s.size = 0
-  · have heq0 : Int64.ofInt (Int.ofNat s.size) = (0 : I64) := by rw [h0]; rfl
-    simp [heq0, h0, result_pure, result_bind_ok]
-  · have hne0 : (Int64.ofInt (Int.ofNat s.size) == (0 : I64)) = false := by
-      simp only [beq_eq_false_iff_ne]
-      intro heq
-      have := congrArg Int64.toInt heq
-      rw [int64_toInt_ofInt_nat hsmax] at this
-      have hz : (0 : I64).toInt = 0 := rfl
-      omega
-    simp only [hne0, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
-    have h0b : (s.size == 0) = false := beq_false_of_ne h0
-    simp only [h0b, Bool.false_or]
-    have h5_le : 5 ≤ i64MaxInt.toNat := by rw [i64MaxInt_toNat]; omega
-    have hrem_eval : i64Rem (Int64.ofInt (Int.ofNat s.size)) (5 : I64) = .ok (Int64.ofInt (Int.ofNat (s.size % 5))) :=
-      i64Rem_pos (a := s.size) (b := 5) hsmax (by omega) h5_le
-    rw [hrem_eval, result_bind_ok]
-    by_cases hmod : s.size % 5 = 0
-    · have hrem0 : Int64.ofInt (Int.ofNat (s.size % 5)) = (0 : I64) := by rw [hmod]; rfl
-      rw [hrem0]
-      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hmod, result_bind_ok]
+  have h5_le : 5 ≤ i64MaxInt.toNat := by rw [i64MaxInt_toNat]; omega
+  have hrem_eval : i64Rem (Int64.ofInt (Int.ofNat s.size)) (5 : I64) = .ok (Int64.ofInt (Int.ofNat (s.size % 5))) :=
+    i64Rem_pos (a := s.size) (b := 5) hsmax (by omega) h5_le
+  rw [hrem_eval, result_bind_ok]
+  by_cases hmod : s.size % 5 = 0
+  · have hrem0 : Int64.ofInt (Int.ofNat (s.size % 5)) = (0 : I64) := by rw [hmod]; rfl
+    rw [hrem0]
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hmod, result_bind_ok]
+    by_cases h0 : s.size = 0
+    · have heq0 : Int64.ofInt (Int.ofNat s.size) = (0 : I64) := by rw [h0]; rfl
+      simp [heq0, h0, result_pure]
+    · have hne0 : (Int64.ofInt (Int.ofNat s.size) == (0 : I64)) = false := by
+        simp only [beq_eq_false_iff_ne]
+        intro heq
+        have := congrArg Int64.toInt heq
+        rw [int64_toInt_ofInt_nat hsmax] at this
+        have hz : (0 : I64).toInt = 0 := rfl
+        omega
+      have h0b : (s.size == 0) = false := beq_false_of_ne h0
+      simp only [hne0, h0b, Bool.false_eq_true, ↓reduceIte]
       -- Step 1: lut init loop (128 elements -> -1)
       have hrl1 : ∀ {σ ρ : Type}, rangeLoop (σ := σ) (ρ := ρ) (0 : I64) (128 : I64) = rangeLoopNat 0 128 := by
         intro σ ρ; funext init body; unfold rangeLoop; simp
@@ -1580,20 +1579,19 @@ theorem z85_decode_exact (fuel : Nat) (s : OdinString)
         | LoopOut.ret r => Result.ok r
         | LoopOut.done d => Result.ok (d.2.2.2, true)) houter').trans ?_
       cases hres : z85DecodeChunksAux s.toList <;> simp [result_bind_ok, result_pure]
-    · have hrem_ne : (Int64.ofInt (Int.ofNat (s.size % 5)) != (0 : I64)) = true := by
-        rw [bne_iff_ne]
-        intro heq
-        have := congrArg Int64.toInt heq
-        rw [int64_toInt_ofInt_nat (by simp [i64MaxInt]; omega)] at this
-        simp at this; omega
-      have hmod_bne : (s.size % 5 != 0) = true := bne_iff_ne.mpr hmod
-      simp only [hrem_ne, ↓reduceIte, hmod_bne, result_bind_ok, result_pure]
+  · have hrem_ne : (Int64.ofInt (Int.ofNat (s.size % 5)) != (0 : I64)) = true := by
+      rw [bne_iff_ne]
+      intro heq
+      have := congrArg Int64.toInt heq
+      rw [int64_toInt_ofInt_nat (by simp [i64MaxInt]; omega)] at this
+      simp at this; omega
+    have hmod_bne : (s.size % 5 != 0) = true := bne_iff_ne.mpr hmod
+    simp only [hrem_ne, ↓reduceIte, hmod_bne, result_bind_ok, result_pure]
 
-/-! ## Crown-Jewel Z85 Full Round-Trip & Empty-Input Bug -/
+/-! ## Crown-Jewel Z85 Universal Round-Trip (Including Empty Slice) -/
 
-/-- Full Odin-to-Odin Z85 round-trip for all non-empty 4-byte-aligned binary payloads. -/
-theorem z85_roundtrip_nonempty (f1 f2 : Nat) (src : OdinSlice U8)
-    (hne : 0 < src.size)
+/-- Full Odin-to-Odin Z85 round-trip for ALL 4-byte-aligned binary payloads (including empty `#[]`). -/
+theorem z85_roundtrip (f1 f2 : Nat) (src : OdinSlice U8)
     (hmod : src.size % 4 = 0)
     (hmax : (src.size / 4) * 5 ≤ i64MaxInt.toNat)
     (hf1 : max 6 (src.size / 4 + 1) ≤ f1)
@@ -1611,20 +1609,27 @@ theorem z85_roundtrip_nonempty (f1 f2 : Nat) (src : OdinSlice U8)
     simp [enc, z85_encode_chunks_len src.toList (by simpa using hmod)]
   have hdec := z85_decode_exact f2 enc (by omega) (fun _ => by rw [henc_sz]; omega)
   unfold z85DecodeSpec at hdec
-  have hne_enc : enc.size ≠ 0 := by omega
   have hmod_enc : enc.size % 5 = 0 := by omega
-  simp only [hne_enc, hmod_enc, beq_iff_eq, bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at hdec
-  have hrt := z85_chunks_roundtrip src.toList (by simpa using hmod)
-  have hlist : enc.toList = z85EncodeChunksAux src.toList := by simp [enc]
-  rw [hlist, hrt] at hdec
-  simp only [Array.toArray_toList] at hdec
-  exact ⟨enc, henc, henc_sz, hdec⟩
+  simp only [hmod_enc, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hdec
+  by_cases h0 : src.size = 0
+  · have hsrc_empty : src = #[] := Array.eq_empty_of_size_eq_zero h0
+    subst hsrc_empty
+    have henc_empty : enc = #[] := by simp [enc, z85EncodeChunksAux]
+    simp only [henc_empty] at henc hdec ⊢
+    exact ⟨#[], henc, rfl, by simpa using hdec⟩
+  · have hne_enc : enc.size ≠ 0 := by omega
+    simp only [beq_false_of_ne hne_enc, Bool.false_eq_true, ↓reduceIte] at hdec
+    have hrt := z85_chunks_roundtrip src.toList (by simpa using hmod)
+    have hlist : enc.toList = z85EncodeChunksAux src.toList := by simp [enc]
+    rw [hlist, hrt] at hdec
+    simp only [Array.toArray_toList] at hdec
+    exact ⟨enc, henc, henc_sz, hdec⟩
 
-/-- Real bug in unmodified `delta.odin:125,141`: `z85_encode` accepts empty `[]u8` returning `("", true)`,
-    but `z85_decode` rejects `""` returning `(nil, false)`, breaking empty-input round-trip. -/
-theorem z85_encode_decode_empty_asymmetry_bug (f1 f2 : Nat) (hf1 : 6 ≤ f1) :
+/-- Post-fix symmetry: `z85_encode` and `z85_decode` both succeed on empty slices,
+    restoring the universal empty-input round-trip (`z85_decode "" == (#[], true)`). -/
+theorem z85_encode_decode_empty_roundtrip (f1 f2 : Nat) (hf1 : 6 ≤ f1) :
     z85_encode f1 #[] = .ok (#[], true) ∧
-    z85_decode f2 #[] = .ok (#[], false) := by
+    z85_decode f2 #[] = .ok (#[], true) := by
   refine ⟨?_, ?_⟩
   · have h := z85_encode_exact f1 #[] (by simp [i64MaxInt]) (by simp [i64MaxInt]) (by intro _; simp; omega)
     simpa [z85EncodeSpec, z85EncodeChunksAux] using h

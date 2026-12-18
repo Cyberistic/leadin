@@ -80,7 +80,127 @@ private theorem odinMaxI64_zero_of_le (x : I64) (hx : x ≤ (0 : I64)) :
     omega
   · simp only [h, ↓reduceIte]
 
-/-! ## Section 1: `kernel_bound_bytes` exact spec, safe aggregate bounds, monotonicity, and signed `i64` overflow bugs -/
+/-! ## Section 1: `sat_mul_i64`, `sat_add_i64`, and `kernel_bound_bytes` exact spec, universal non-negativity, and unconditional saturation/monotonicity -/
+
+private theorem satMulI64Spec_toInt (a b : I64) :
+    (satMulI64Spec a b).toInt = min (max a.toInt 0 * max b.toInt 0) i64MaxInt := by
+  unfold satMulI64Spec
+  have hnn : (0 : Int) ≤ max a.toInt 0 * max b.toInt 0 := Int.mul_nonneg (by omega) (by omega)
+  have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
+  have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+  exact i64_ofInt_toInt_eq (by omega) (by omega)
+
+private theorem satAddI64Spec_toInt (a b : I64) :
+    (satAddI64Spec a b).toInt = min (max a.toInt 0 + max b.toInt 0) i64MaxInt := by
+  unfold satAddI64Spec
+  have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
+  have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+  exact i64_ofInt_toInt_eq (by omega) (by omega)
+
+/-- Exact specification, universal non-negativity (`[0, i64MaxInt]`), and unconditional
+    monotonicity of `kernel.odin:sat_mul_i64` and `kernel.odin:sat_add_i64`. -/
+theorem sat_mul_add_i64_exact_and_monotone :
+    (∀ a b : I64,
+      sat_mul_i64 a b = .ok (satMulI64Spec a b) ∧
+      (0 : Int) ≤ (satMulI64Spec a b).toInt ∧
+      (satMulI64Spec a b).toInt = min (max a.toInt 0 * max b.toInt 0) i64MaxInt) ∧
+    (∀ a b : I64,
+      sat_add_i64 a b = .ok (satAddI64Spec a b) ∧
+      (0 : Int) ≤ (satAddI64Spec a b).toInt ∧
+      (satAddI64Spec a b).toInt = min (max a.toInt 0 + max b.toInt 0) i64MaxInt) ∧
+    (∀ a1 a2 b1 b2 : I64, a1 ≤ a2 → b1 ≤ b2 →
+      satMulI64Spec a1 b1 ≤ satMulI64Spec a2 b2 ∧
+      satAddI64Spec a1 b1 ≤ satAddI64Spec a2 b2) := by
+  have hmul : ∀ a b : I64, sat_mul_i64 a b = .ok (satMulI64Spec a b) := by
+    intro a b
+    unfold sat_mul_i64 satMulI64Spec
+    by_cases hle : (a <= (0 : I64) || b <= (0 : I64)) = true
+    · simp only [hle, ↓reduceIte, result_pure_eq]
+      apply congrArg Result.ok
+      apply Int64.toInt_inj.mp
+      have h0 : (0 : I64).toInt = 0 := rfl
+      have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
+      have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+      rw [Bool.or_eq_true] at hle
+      have hprod0 : max a.toInt 0 * max b.toInt 0 = 0 := by
+        rcases hle with ha | hb
+        · have ha' : a.toInt ≤ 0 := Int64.le_iff_toInt_le.mp (of_decide_eq_true ha)
+          have : max a.toInt 0 = 0 := by omega
+          rw [this]; omega
+        · have hb' : b.toInt ≤ 0 := Int64.le_iff_toInt_le.mp (of_decide_eq_true hb)
+          have : max b.toInt 0 = 0 := by omega
+          rw [this]; omega
+      rw [hprod0, i64_ofInt_toInt_eq (by omega) (by omega), h0]; omega
+    · simp only [hle]
+      have hpos : 0 < a.toInt ∧ 0 < b.toInt := by
+        have hnot : ¬(a <= (0 : I64) ∨ b <= (0 : I64)) := by
+          intro h; apply hle; rw [Bool.or_eq_true]
+          rcases h with ha | hb
+          · exact Or.inl (decide_eq_true ha)
+          · exact Or.inr (decide_eq_true hb)
+        have ha : ¬(a ≤ (0 : I64)) := fun h => hnot (Or.inl h)
+        have hb : ¬(b ≤ (0 : I64)) := fun h => hnot (Or.inr h)
+        rw [Int64.le_iff_toInt_le] at ha hb
+        have h0 : (0 : I64).toInt = 0 := rfl
+        omega
+      unfold i64OverflowMul
+      simp only [result_bind_ok, result_pure_eq]
+      apply congrArg Result.ok
+      have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
+      have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+      have hp_pos : 0 < a.toInt * b.toInt := Int.mul_pos hpos.1 hpos.2
+      have hnot_lt : ¬(a.toInt * b.toInt < i64MinInt) := by omega
+      have hmax_a : max a.toInt 0 = a.toInt := by omega
+      have hmax_b : max b.toInt 0 = b.toInt := by omega
+      rw [hmax_a, hmax_b]
+      by_cases hov : a.toInt * b.toInt > i64MaxInt
+      · have hov_b : (decide (a.toInt * b.toInt > i64MaxInt) || decide (a.toInt * b.toInt < i64MinInt)) = true := by
+          simp [hov]
+        simp only [hov_b, ↓reduceIte]
+        apply Int64.toInt_inj.mp
+        rw [i64_ofInt_toInt_eq (by omega) (by omega), i64_ofInt_toInt_eq (by omega) (by omega)]
+        omega
+      · have hov_b : (decide (a.toInt * b.toInt > i64MaxInt) || decide (a.toInt * b.toInt < i64MinInt)) = false := by
+          simp [hov, hnot_lt]
+        simp only [hov_b, Bool.false_eq_true, ↓reduceIte]
+        apply Int64.toInt_inj.mp
+        rw [i64_ofInt_toInt_eq (by omega) (by omega), i64_ofInt_toInt_eq (by omega) (by omega)]
+        omega
+  have hadd : ∀ a b : I64, sat_add_i64 a b = .ok (satAddI64Spec a b) := by
+    intro a b
+    unfold sat_add_i64 satAddI64Spec i64SaturatingAdd
+    rw [odinMaxI64_zero_toInt a, odinMaxI64_zero_toInt b]
+    have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
+    have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+    have hnot_lt : ¬(max a.toInt 0 + max b.toInt 0 < i64MinInt) := by omega
+    by_cases hov : max a.toInt 0 + max b.toInt 0 > i64MaxInt
+    · simp only [hov, ↓reduceIte]
+      apply congrArg Result.ok; apply Int64.toInt_inj.mp
+      rw [i64_ofInt_toInt_eq (by omega) (by omega), i64_ofInt_toInt_eq (by omega) (by omega)]; omega
+    · simp only [hov, hnot_lt, ↓reduceIte]
+      apply congrArg Result.ok; apply Int64.toInt_inj.mp
+      rw [i64_ofInt_toInt_eq (by omega) (by omega), i64_ofInt_toInt_eq (by omega) (by omega)]; omega
+  refine ⟨fun a b => ?_, fun a b => ?_, fun a1 a2 b1 b2 ha hb => ?_⟩
+  · have ht := satMulI64Spec_toInt a b
+    have hnn : (0 : Int) ≤ max a.toInt 0 * max b.toInt 0 := Int.mul_nonneg (by omega) (by omega)
+    have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+    exact ⟨hmul a b, by omega, ht⟩
+  · have ht := satAddI64Spec_toInt a b
+    have hmax : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+    exact ⟨hadd a b, by omega, ht⟩
+  · have ha' := Int64.le_iff_toInt_le.mp ha
+    have hb' := Int64.le_iff_toInt_le.mp hb
+    constructor
+    · apply Int64.le_iff_toInt_le.mpr
+      rw [satMulI64Spec_toInt, satMulI64Spec_toInt]
+      have h1 : max a1.toInt 0 * max b1.toInt 0 ≤ max a2.toInt 0 * max b1.toInt 0 :=
+        Int.mul_le_mul_of_nonneg_right (by omega) (by omega)
+      have h2 : max a2.toInt 0 * max b1.toInt 0 ≤ max a2.toInt 0 * max b2.toInt 0 :=
+        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+      omega
+    · apply Int64.le_iff_toInt_le.mpr
+      rw [satAddI64Spec_toInt, satAddI64Spec_toInt]
+      omega
 
 /-- Exact specification of `kernel.odin:kernel_bound_bytes`, together with exact per-kind element sizes. -/
 theorem kernel_bound_bytes_exact :
@@ -94,26 +214,35 @@ theorem kernel_bound_bytes_exact :
     (∀ k : Kind, (2 : Int) ≤ (elemBytesSpec k).toInt ∧ (elemBytesSpec k).toInt ≤ (48 : Int)) := by
   refine ⟨?_, rfl, rfl, rfl, rfl, rfl, ?_⟩
   · intro spec in_rows est_groups
-    unfold kernel_bound_bytes kernelBoundBytesSpec elemBytesSpec
-    cases hkind : spec.out_kind <;> rfl
+    have hmul : ∀ a b, sat_mul_i64 a b = .ok (satMulI64Spec a b) :=
+      fun a b => (sat_mul_add_i64_exact_and_monotone.1 a b).1
+    have hadd : ∀ a b, sat_add_i64 a b = .ok (satAddI64Spec a b) :=
+      fun a b => (sat_mul_add_i64_exact_and_monotone.2.1 a b).1
+    have h9 : (8 : I64) + (1 : I64) = (9 : I64) := by decide
+    have h2 : (1 : I64) + (1 : I64) = (2 : I64) := by decide
+    have h33 : (16 : I64) + (1 : I64) + (16 : I64) = (33 : I64) := by decide
+    unfold kernel_bound_bytes kernelBoundBytesSpec kernelBoundOutRowsSpec elemBytesSpec
+    cases hkind : spec.out_kind <;>
+    · cases hkk : spec.kind <;>
+      · simp only [beq_iff_eq, bne_iff_ne, ne_eq, reduceCtorEq, not_false_eq_true,
+          not_true_eq_false, ↓reduceIte, result_bind_ok, hmul, hadd, h9, h2, h33]
+        try (by_cases hr : odinMaxI64 in_rows (0 : I64) > (0 : I64) <;>
+          simp only [hr, ↓reduceIte])
   · intro k
     cases k <;> decide
 
-/-- For `.AGGREGATE` kernels:
-    (1) when the mathematical bound fits in signed `i64` (`≤ i64MaxInt`), `kernel_bound_bytes`
-        matches `kernelBoundBytesAggMath` exactly and is non-negative;
+/-- For `.AGGREGATE` kernels (UNCONDITIONALLY over all `I64` inputs — zero overflow side-conditions!):
+    (1) `kernel_bound_bytes` equals `min(kernelBoundBytesAggMath ..., i64MaxInt)` and is always `≥ 0`
+        (matching the exact unbounded math whenever it fits in `i64`, and saturating to `i64MaxInt` otherwise);
     (2) negative `in_rows` or `est_groups` are clamped to `0` (and both `≤ 0` yields `.ok 0`);
-    (3) the bound is monotone in `(in_rows, est_groups, scratch_bytes_per_row, state_bytes_per_group)`
-        whenever the larger configuration fits in `i64`. -/
+    (3) the bound is UNCONDITIONALLY monotone in `(in_rows, est_groups, scratch_bytes_per_row, state_bytes_per_group)`. -/
 theorem kernel_bound_bytes_aggregate_safe_and_monotone :
     (∀ (spec : Kernel_Spec) (in_rows est_groups : I64),
       spec.kind = Kernel_Kind.AGGREGATE →
-      kernelBoundBytesAggMath spec.out_kind in_rows.toInt est_groups.toInt
-        spec.contract.scratch_bytes_per_row.toInt spec.contract.state_bytes_per_group.toInt ≤ i64MaxInt →
       ∃ b : I64,
         kernel_bound_bytes spec in_rows est_groups = .ok b ∧
-        b.toInt = kernelBoundBytesAggMath spec.out_kind in_rows.toInt est_groups.toInt
-          spec.contract.scratch_bytes_per_row.toInt spec.contract.state_bytes_per_group.toInt ∧
+        b.toInt = min (kernelBoundBytesAggMath spec.out_kind in_rows.toInt est_groups.toInt
+          spec.contract.scratch_bytes_per_row.toInt spec.contract.state_bytes_per_group.toInt) i64MaxInt ∧
         (0 : Int) ≤ b.toInt) ∧
     (∀ (spec : Kernel_Spec) (in_rows est_groups : I64),
       spec.kind = Kernel_Kind.AGGREGATE →
@@ -128,93 +257,70 @@ theorem kernel_bound_bytes_aggregate_safe_and_monotone :
       g1 ≤ g2 →
       s1.contract.scratch_bytes_per_row ≤ s2.contract.scratch_bytes_per_row →
       s1.contract.state_bytes_per_group ≤ s2.contract.state_bytes_per_group →
-      kernelBoundBytesAggMath s2.out_kind r2.toInt g2.toInt
-        s2.contract.scratch_bytes_per_row.toInt s2.contract.state_bytes_per_group.toInt ≤ i64MaxInt →
       ∃ b1 b2 : I64,
         kernel_bound_bytes s1 r1 g1 = .ok b1 ∧
         kernel_bound_bytes s2 r2 g2 = .ok b2 ∧
         b1 ≤ b2) := by
   have hagg : ∀ (spec : Kernel_Spec) (in_rows est_groups : I64),
       spec.kind = Kernel_Kind.AGGREGATE →
-      kernelBoundBytesAggMath spec.out_kind in_rows.toInt est_groups.toInt
-        spec.contract.scratch_bytes_per_row.toInt spec.contract.state_bytes_per_group.toInt ≤ i64MaxInt →
       (kernelBoundBytesSpec spec in_rows est_groups).toInt =
-        kernelBoundBytesAggMath spec.out_kind in_rows.toInt est_groups.toInt
-          spec.contract.scratch_bytes_per_row.toInt spec.contract.state_bytes_per_group.toInt ∧
+        min (kernelBoundBytesAggMath spec.out_kind in_rows.toInt est_groups.toInt
+          spec.contract.scratch_bytes_per_row.toInt spec.contract.state_bytes_per_group.toInt) i64MaxInt ∧
       (0 : Int) ≤ (kernelBoundBytesSpec spec in_rows est_groups).toInt := by
-    intro spec in_rows est_groups hkind hfit
-    unfold kernelBoundBytesSpec kernelBoundBytesAggMath at hfit ⊢
-    simp only [hkind, beq_self_eq_true, ↓reduceIte]
-    have hrows := odinMaxI64_zero_toInt in_rows
-    have hgroups := odinMaxI64_zero_toInt est_groups
-    have hscr := odinMaxI64_zero_toInt spec.contract.scratch_bytes_per_row
-    have hst := odinMaxI64_zero_toInt spec.contract.state_bytes_per_group
-    have helem : (2 : Int) ≤ (elemBytesSpec spec.out_kind).toInt := (kernel_bound_bytes_exact.2.2.2.2.2.2 spec.out_kind).1
-    have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
-    have hr0 : (0 : Int) ≤ (odinMaxI64 in_rows (0 : I64)).toInt := by omega
-    have hg0 : (0 : Int) ≤ (odinMaxI64 est_groups (0 : I64)).toInt := by omega
-    have hsc0 : (0 : Int) ≤ (odinMaxI64 spec.contract.scratch_bytes_per_row (0 : I64)).toInt := by omega
-    have hst0 : (0 : Int) ≤ (odinMaxI64 spec.contract.state_bytes_per_group (0 : I64)).toInt := by omega
-    have hp1_nn : (0 : Int) ≤ (odinMaxI64 est_groups (0 : I64)).toInt * (elemBytesSpec spec.out_kind).toInt :=
-      Int.mul_nonneg hg0 (by omega)
-    have hp2_nn : (0 : Int) ≤ (odinMaxI64 in_rows (0 : I64)).toInt *
-        (odinMaxI64 spec.contract.scratch_bytes_per_row (0 : I64)).toInt :=
-      Int.mul_nonneg hr0 hsc0
-    have hp3_nn : (0 : Int) ≤ (odinMaxI64 est_groups (0 : I64)).toInt *
-        (odinMaxI64 spec.contract.state_bytes_per_group (0 : I64)).toInt :=
-      Int.mul_nonneg hg0 hst0
-    have hsum_fit :
-        (odinMaxI64 est_groups (0 : I64)).toInt * (elemBytesSpec spec.out_kind).toInt +
-        (odinMaxI64 in_rows (0 : I64)).toInt * (odinMaxI64 spec.contract.scratch_bytes_per_row (0 : I64)).toInt +
-        (odinMaxI64 est_groups (0 : I64)).toInt * (odinMaxI64 spec.contract.state_bytes_per_group (0 : I64)).toInt ≤ i64MaxInt := by
-      rw [hgroups, hrows, hscr, hst]; exact hfit
-    have hm1 := i64_mul_toInt (a := odinMaxI64 est_groups 0) (b := elemBytesSpec spec.out_kind) (by omega) (by omega)
-    have hm2 := i64_mul_toInt (a := odinMaxI64 in_rows 0) (b := odinMaxI64 spec.contract.scratch_bytes_per_row 0) (by omega) (by omega)
-    have hm3 := i64_mul_toInt (a := odinMaxI64 est_groups 0) (b := odinMaxI64 spec.contract.state_bytes_per_group 0) (by omega) (by omega)
-    have ha1 := i64_add_toInt
-      (a := odinMaxI64 est_groups 0 * elemBytesSpec spec.out_kind)
-      (b := odinMaxI64 in_rows 0 * odinMaxI64 spec.contract.scratch_bytes_per_row 0)
-      (by omega) (by omega)
-    have ha2 := i64_add_toInt
-      (a := odinMaxI64 est_groups 0 * elemBytesSpec spec.out_kind +
-            odinMaxI64 in_rows 0 * odinMaxI64 spec.contract.scratch_bytes_per_row 0)
-      (b := odinMaxI64 est_groups 0 * odinMaxI64 spec.contract.state_bytes_per_group 0)
-      (by omega) (by omega)
-    rw [ha2, ha1, hm1, hm2, hm3, hgroups, hrows, hscr, hst]
-    exact ⟨rfl, by rw [← hgroups, ← hrows, ← hscr, ← hst]; omega⟩
+    intro spec in_rows est_groups hkind
+    unfold kernelBoundBytesSpec kernelBoundOutRowsSpec kernelBoundBytesAggMath
+    simp only [hkind, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    rw [satAddI64Spec_toInt, satAddI64Spec_toInt,
+        satMulI64Spec_toInt, satMulI64Spec_toInt, satMulI64Spec_toInt,
+        odinMaxI64_zero_toInt in_rows, odinMaxI64_zero_toInt est_groups]
+    have helem : (2 : Int) ≤ (elemBytesSpec spec.out_kind).toInt :=
+      (kernel_bound_bytes_exact.2.2.2.2.2.2 spec.out_kind).1
+    have hmax0 : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+    have hp1 : (0 : Int) ≤ max est_groups.toInt 0 * (elemBytesSpec spec.out_kind).toInt :=
+      Int.mul_nonneg (by omega) (by omega)
+    have hp2 : (0 : Int) ≤ max in_rows.toInt 0 * max spec.contract.scratch_bytes_per_row.toInt 0 :=
+      Int.mul_nonneg (by omega) (by omega)
+    have hp3 : (0 : Int) ≤ max est_groups.toInt 0 * max spec.contract.state_bytes_per_group.toInt 0 :=
+      Int.mul_nonneg (by omega) (by omega)
+    have helem_m : max (elemBytesSpec spec.out_kind).toInt 0 = (elemBytesSpec spec.out_kind).toInt := by omega
+    have hr_m : max (max in_rows.toInt 0) 0 = max in_rows.toInt 0 := by omega
+    have hg_m : max (max est_groups.toInt 0) 0 = max est_groups.toInt 0 := by omega
+    rw [helem_m, hr_m, hg_m]
+    exact ⟨by omega, by omega⟩
   refine ⟨?_, ?_, ?_⟩
-  · intro spec in_rows est_groups hkind hfit
-    refine ⟨kernelBoundBytesSpec spec in_rows est_groups, kernel_bound_bytes_exact.1 spec in_rows est_groups, ?_⟩
-    exact hagg spec in_rows est_groups hkind hfit
+  · intro spec in_rows est_groups hkind
+    exact ⟨kernelBoundBytesSpec spec in_rows est_groups,
+      kernel_bound_bytes_exact.1 spec in_rows est_groups,
+      hagg spec in_rows est_groups hkind⟩
   · intro spec in_rows est_groups hkind
     refine ⟨?_, ?_, ?_⟩
     · intro hr
       rw [kernel_bound_bytes_exact.1, kernel_bound_bytes_exact.1]
-      unfold kernelBoundBytesSpec
-      simp only [hkind, beq_self_eq_true, ↓reduceIte, odinMaxI64_zero_of_le in_rows hr]
+      unfold kernelBoundBytesSpec kernelBoundOutRowsSpec
+      simp only [hkind, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, odinMaxI64_zero_of_le in_rows hr]
       rfl
     · intro hg
       rw [kernel_bound_bytes_exact.1, kernel_bound_bytes_exact.1]
-      unfold kernelBoundBytesSpec
-      simp only [hkind, beq_self_eq_true, ↓reduceIte, odinMaxI64_zero_of_le est_groups hg]
+      unfold kernelBoundBytesSpec kernelBoundOutRowsSpec
+      simp only [hkind, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, odinMaxI64_zero_of_le est_groups hg]
       rfl
     · intro hr hg
       rw [kernel_bound_bytes_exact.1]
-      unfold kernelBoundBytesSpec
-      simp only [hkind, beq_self_eq_true, ↓reduceIte,
-        odinMaxI64_zero_of_le in_rows hr, odinMaxI64_zero_of_le est_groups hg]
       apply congrArg Result.ok
       apply Int64.toInt_inj.mp
-      have h0 : (0 : I64).toInt = 0 := rfl
-      have hmul0 : ∀ x : I64, ((0 : I64) * x).toInt = 0 := by
-        intro x
-        rw [i64_mul_toInt (by unfold i64MinInt; simp [h0]) (by unfold i64MaxInt; simp [h0])]
-        simp [h0]
-      rw [i64_add_toInt (by rw [i64_add_toInt (by rw [hmul0, hmul0]; unfold i64MinInt; omega) (by rw [hmul0, hmul0]; unfold i64MaxInt; omega), hmul0, hmul0, hmul0]; unfold i64MinInt; omega)
-                         (by rw [i64_add_toInt (by rw [hmul0, hmul0]; unfold i64MinInt; omega) (by rw [hmul0, hmul0]; unfold i64MaxInt; omega), hmul0, hmul0, hmul0]; unfold i64MaxInt; omega)]
-      rw [i64_add_toInt (by rw [hmul0, hmul0]; unfold i64MinInt; omega) (by rw [hmul0, hmul0]; unfold i64MaxInt; omega)]
-      rw [hmul0, hmul0, hmul0]; rfl
-  · intro s1 s2 r1 r2 g1 g2 hk1 hk2 hout hr hg hsc hst hfit2
+      rw [(hagg spec in_rows est_groups hkind).1]
+      unfold kernelBoundBytesAggMath
+      have hr' : in_rows.toInt ≤ 0 := Int64.le_iff_toInt_le.mp hr
+      have hg' : est_groups.toInt ≤ 0 := Int64.le_iff_toInt_le.mp hg
+      have hmax0 : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+      have hmr : max in_rows.toInt 0 = 0 := by omega
+      have hmg : max est_groups.toInt 0 = 0 := by omega
+      rw [hmr, hmg]
+      change min (0 * (elemBytesSpec spec.out_kind).toInt + 0 * max spec.contract.scratch_bytes_per_row.toInt 0 +
+          0 * max spec.contract.state_bytes_per_group.toInt 0) i64MaxInt = 0
+      simp only [Int.zero_mul, Int.add_zero]
+      omega
+  · intro s1 s2 r1 r2 g1 g2 hk1 hk2 hout hr hg hsc hst
     have hr' : r1.toInt ≤ r2.toInt := Int64.le_iff_toInt_le.mp hr
     have hg' : g1.toInt ≤ g2.toInt := Int64.le_iff_toInt_le.mp hg
     have hsc' : s1.contract.scratch_bytes_per_row.toInt ≤ s2.contract.scratch_bytes_per_row.toInt :=
@@ -253,79 +359,152 @@ theorem kernel_bound_bytes_aggregate_safe_and_monotone :
         omega
       dsimp only
       omega
-    have ⟨heq1, _⟩ := hagg s1 r1 g1 hk1 (by omega)
-    have ⟨heq2, _⟩ := hagg s2 r2 g2 hk2 hfit2
+    have ⟨heq1, _⟩ := hagg s1 r1 g1 hk1
+    have ⟨heq2, _⟩ := hagg s2 r2 g2 hk2
     refine ⟨kernelBoundBytesSpec s1 r1 g1, kernelBoundBytesSpec s2 r2 g2,
       kernel_bound_bytes_exact.1 s1 r1 g1, kernel_bound_bytes_exact.1 s2 r2 g2, ?_⟩
     exact Int64.le_iff_toInt_le.mpr (by omega)
 
-/-- REAL LIVE BUGS in unmodified `kernel.odin:161-163` (`kernel_bound_bytes`):
-    All three products and both additions use unchecked wrapping signed `i64` arithmetic!
-    Consequently, large valid inputs wrap to **NEGATIVE** byte bounds (or even `0`!),
-    silently bypassing `uop/bounds` memory budget checks:
-    1. `out_rows * elem_bytes` mul overflow (`.INT`, `9 * 2^60` -> `-8070450532247928832 < 0`).
-    2. `out_rows * elem_bytes` mul overflow (`.NULL` `size_of(Cell)=48`, `48 * 2^58` -> `-4611686018427387904 < 0`).
-    3. `rows * scratch` mul overflow (`2^32 * 2^31` -> `-9223372036854775808 = i64Min < 0`).
-    4. `groups * state` mul overflow (`2^32 * 2^31` -> `-9223372036854775808 = i64Min < 0`).
-    5. First addition overflow even when EVERY product is non-negative and `≤ i64Max`
-       (`(2^62 - 1) * 2 + 1 * 2 = 2^63` -> `-9223372036854775808 < 0`).
-    6. Second addition overflow even when EVERY product is non-negative and `≤ i64Max`
-       (`(2^62 - 1) * 2 + (2^62 - 1) * 1` -> `-4611686018427387907 < 0`).
-    7. Full wrap-around to `0` bytes for `2^62` groups and `2^32` rows (`-2^63 + -2^63 = 0`)! -/
-theorem kernel_bound_bytes_signed_overflow_bugs :
+/-- Post-fix universal non-negativity & saturating overflow immunity of `kernel.odin:kernel_bound_bytes`:
+    1. For EVERY `spec : Kernel_Spec` (all 4 `Kernel_Kind`s and arbitrary `OdinFloat64` contracts)
+       and EVERY `in_rows, est_groups : I64`, `kernel_bound_bytes` returns `.ok b` with `0 ≤ b.toInt`.
+    2. All 7 former signed-`i64` overflow/wrap-to-negative/wrap-to-zero witnesses now saturate cleanly
+       to `Int64.ofInt i64MaxInt` (`9223372036854775807`). -/
+theorem kernel_bound_bytes_saturating_non_negative_and_no_overflow :
+    (∀ (spec : Kernel_Spec) (in_rows est_groups : I64),
+      ∃ b : I64, kernel_bound_bytes spec in_rows est_groups = .ok b ∧ (0 : Int) ≤ b.toInt) ∧
     (kernel_bound_bytes wAggIntZero (0 : I64) (1152921504606846976 : I64) =
-      .ok (-8070450532247928832 : I64) ∧ (-8070450532247928832 : I64) < (0 : I64)) ∧
+      .ok (Int64.ofInt i64MaxInt)) ∧
     (kernel_bound_bytes wAggNullZero (0 : I64) (288230376151711744 : I64) =
-      .ok (-4611686018427387904 : I64) ∧ (-4611686018427387904 : I64) < (0 : I64)) ∧
+      .ok (Int64.ofInt i64MaxInt)) ∧
     (kernel_bound_bytes wAggIntScratch2p31 (4294967296 : I64) (0 : I64) =
-      .ok (-9223372036854775808 : I64) ∧ (-9223372036854775808 : I64) < (0 : I64)) ∧
+      .ok (Int64.ofInt i64MaxInt)) ∧
     (kernel_bound_bytes wAggIntState2p31 (0 : I64) (4294967296 : I64) =
-      .ok (-9223371998200070144 : I64) ∧ (-9223371998200070144 : I64) < (0 : I64)) ∧
+      .ok (Int64.ofInt i64MaxInt)) ∧
     (kernel_bound_bytes wAggBoolScratch2 (1 : I64) (4611686018427387903 : I64) =
-      .ok (-9223372036854775808 : I64) ∧ (-9223372036854775808 : I64) < (0 : I64)) ∧
+      .ok (Int64.ofInt i64MaxInt)) ∧
     (kernel_bound_bytes wAggBoolState1 (0 : I64) (4611686018427387903 : I64) =
-      .ok (-4611686018427387907 : I64) ∧ (-4611686018427387907 : I64) < (0 : I64)) ∧
+      .ok (Int64.ofInt i64MaxInt)) ∧
     (kernel_bound_bytes wAggBoolScratch2p31 (4294967296 : I64) (4611686018427387904 : I64) =
-      .ok (0 : I64)) := by
-  simp only [kernel_bound_bytes_exact.1]
-  decide +kernel
+      .ok (Int64.ofInt i64MaxInt)) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro spec in_rows est_groups
+    refine ⟨kernelBoundBytesSpec spec in_rows est_groups,
+      kernel_bound_bytes_exact.1 spec in_rows est_groups, ?_⟩
+    unfold kernelBoundBytesSpec
+    exact (sat_mul_add_i64_exact_and_monotone.2.1 _ _).2.1
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
+  · rw [kernel_bound_bytes_exact.1]; decide +kernel
 
-/-- Non-`.AGGREGATE` (`SCALAR`/`TABLE_FN`/`OPERATOR`) behavior of `kernel_bound_bytes`:
-    1. When `¬(row_mult_max > 0.0)` (including `0.0`, negative, and `NaN`), `mult` falls back to `1.0`.
-    2. When `row_mult_max > 0.0` (including `+Inf`, which passes `> 0.0` with no finiteness guard!),
-       `kernel_bound_bytes` passes `row_mult_max` directly into `i64(math.ceil(f64(rows) * row_mult_max))`.
-    3. Negative `in_rows` is clamped to `0` before conversion to `f64`. -/
+/-- Post-fix non-`.AGGREGATE` (`SCALAR`/`TABLE_FN`/`OPERATOR`) safety of `kernel_bound_bytes`:
+    1. When `in_rows ≤ 0`, `out_rows = 0` regardless of `row_mult_max` (including `+Inf`/`NaN` —
+       zero `0.0 * +Inf = NaN` hazard!), reducing cleanly to `satMulI64Spec (odinMaxI64 est_groups 0) state`.
+    2. When `in_rows > 0` and the scaled row estimate `est` is `NaN`, `±Inf`, or `≥ f64(max(i64))`,
+       `out_rows` saturates to `i64MaxInt` and `kernel_bound_bytes` saturates to `.ok (Int64.ofInt i64MaxInt)`.
+    3. When `in_rows > 0` and `¬(row_mult_max > 0.0)` (including `0.0`, negative, `-Inf`, and `NaN`),
+       `mult` falls back cleanly to `1.0`. -/
 theorem kernel_bound_bytes_non_agg_mult_and_clamping (spec : Kernel_Spec) (in_rows est_groups : I64)
     (hnonagg : spec.kind ≠ Kernel_Kind.AGGREGATE) :
-    (¬(spec.contract.row_mult_max > (0.0 : OdinFloat64)) →
-      kernel_bound_bytes spec in_rows est_groups =
-        .ok ((f64ToI64 (odinFloatCeil (i64ToF64 (odinMaxI64 in_rows (0 : I64)) * (1.0 : OdinFloat64))) *
-              elemBytesSpec spec.out_kind +
-              odinMaxI64 in_rows (0 : I64) * odinMaxI64 spec.contract.scratch_bytes_per_row (0 : I64)) +
-             odinMaxI64 est_groups (0 : I64) * odinMaxI64 spec.contract.state_bytes_per_group (0 : I64))) ∧
-    ((spec.contract.row_mult_max > (0.0 : OdinFloat64)) →
-      kernel_bound_bytes spec in_rows est_groups =
-        .ok ((f64ToI64 (odinFloatCeil (i64ToF64 (odinMaxI64 in_rows (0 : I64)) * spec.contract.row_mult_max)) *
-              elemBytesSpec spec.out_kind +
-              odinMaxI64 in_rows (0 : I64) * odinMaxI64 spec.contract.scratch_bytes_per_row (0 : I64)) +
-             odinMaxI64 est_groups (0 : I64) * odinMaxI64 spec.contract.state_bytes_per_group (0 : I64))) ∧
     (in_rows ≤ (0 : I64) →
-      kernel_bound_bytes spec in_rows est_groups = kernel_bound_bytes spec (0 : I64) est_groups) := by
-  have hne : (spec.kind == Kernel_Kind.AGGREGATE) = false := beq_eq_false_iff_ne.mpr hnonagg
+      kernel_bound_bytes spec in_rows est_groups =
+        .ok (satMulI64Spec (odinMaxI64 est_groups (0 : I64)) spec.contract.state_bytes_per_group)) ∧
+    (in_rows > (0 : I64) →
+      let mult := if spec.contract.row_mult_max > (0.0 : OdinFloat64) then spec.contract.row_mult_max else (1.0 : OdinFloat64)
+      let est := odinFloatCeil (i64ToF64 in_rows * mult)
+      (odinFloatIsNaN est = true ∨ odinFloatIsInf est (0 : I64) = true ∨
+        est >= i64ToF64 (Int64.ofInt i64MaxInt)) →
+      kernel_bound_bytes spec in_rows est_groups = .ok (Int64.ofInt i64MaxInt)) ∧
+    (in_rows > (0 : I64) →
+      ¬(spec.contract.row_mult_max > (0.0 : OdinFloat64)) →
+      let est := odinFloatCeil (i64ToF64 in_rows * (1.0 : OdinFloat64))
+      let outRows := if odinFloatIsNaN est || odinFloatIsInf est (0 : I64) || est >= i64ToF64 (Int64.ofInt i64MaxInt)
+        then Int64.ofInt i64MaxInt else f64ToI64 est
+      kernel_bound_bytes spec in_rows est_groups =
+        .ok (satAddI64Spec
+          (satAddI64Spec (satMulI64Spec outRows (elemBytesSpec spec.out_kind))
+            (satMulI64Spec in_rows spec.contract.scratch_bytes_per_row))
+          (satMulI64Spec (odinMaxI64 est_groups (0 : I64)) spec.contract.state_bytes_per_group))) := by
+  have hbne : (spec.kind != Kernel_Kind.AGGREGATE) = true := bne_iff_ne.mpr hnonagg
   refine ⟨?_, ?_, ?_⟩
-  · intro hle
-    rw [kernel_bound_bytes_exact.1]
-    unfold kernelBoundBytesSpec
-    simp only [hne, Bool.false_eq_true, ↓reduceIte, hle]
-  · intro hgt
-    rw [kernel_bound_bytes_exact.1]
-    unfold kernelBoundBytesSpec
-    simp only [hne, Bool.false_eq_true, ↓reduceIte, hgt]
   · intro hr
-    rw [kernel_bound_bytes_exact.1, kernel_bound_bytes_exact.1]
-    unfold kernelBoundBytesSpec
-    simp only [hne, Bool.false_eq_true, ↓reduceIte, odinMaxI64_zero_of_le in_rows hr]
-    rfl
+    rw [kernel_bound_bytes_exact.1]
+    unfold kernelBoundBytesSpec kernelBoundOutRowsSpec
+    have hzero : odinMaxI64 in_rows (0 : I64) = (0 : I64) := odinMaxI64_zero_of_le in_rows hr
+    have hngt : ¬((0 : I64) > (0 : I64)) := by decide
+    simp only [hbne, hzero, hngt, ↓reduceIte]
+    apply congrArg Result.ok
+    apply Int64.toInt_inj.mp
+    rw [satAddI64Spec_toInt, satAddI64Spec_toInt,
+        satMulI64Spec_toInt, satMulI64Spec_toInt, satMulI64Spec_toInt]
+    have h0 : (0 : I64).toInt = 0 := rfl
+    have hmax0 : (0 : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+    have hst_nn : (0 : Int) ≤ max (odinMaxI64 est_groups (0 : I64)).toInt 0 *
+        max spec.contract.state_bytes_per_group.toInt 0 := Int.mul_nonneg (by omega) (by omega)
+    rw [h0]
+    simp only [show max (0 : Int) 0 = 0 by omega, Int.zero_mul,
+      show min (0 : Int) i64MaxInt = 0 by omega, Int.add_zero, Int.zero_add]
+    omega
+  · intro hpos
+    dsimp only
+    intro hbad
+    rw [kernel_bound_bytes_exact.1]
+    unfold kernelBoundBytesSpec kernelBoundOutRowsSpec
+    have hge0 : in_rows ≥ (0 : I64) := by
+      apply Int64.le_iff_toInt_le.mpr
+      have := Int64.lt_iff_toInt_lt.mp hpos; have h0 : (0 : I64).toInt = 0 := rfl; omega
+    have hmax_eq : odinMaxI64 in_rows (0 : I64) = in_rows := by
+      unfold odinMaxI64; simp only [hge0, ↓reduceIte]
+    simp only [hbne, hmax_eq, hpos, ↓reduceIte]
+    have hcond : (odinFloatIsNaN (odinFloatCeil (i64ToF64 in_rows *
+        (if spec.contract.row_mult_max > (0.0 : OdinFloat64) then spec.contract.row_mult_max else (1.0 : OdinFloat64)))) ||
+        odinFloatIsInf (odinFloatCeil (i64ToF64 in_rows *
+          (if spec.contract.row_mult_max > (0.0 : OdinFloat64) then spec.contract.row_mult_max else (1.0 : OdinFloat64)))) (0 : I64) ||
+        decide (odinFloatCeil (i64ToF64 in_rows *
+          (if spec.contract.row_mult_max > (0.0 : OdinFloat64) then spec.contract.row_mult_max else (1.0 : OdinFloat64))) >=
+          i64ToF64 (Int64.ofInt i64MaxInt))) = true := by
+      rcases hbad with h1 | h2 | h3
+      · simp [h1]
+      · simp [h2]
+      · simp [h3]
+    simp only [hcond, ↓reduceIte]
+    apply congrArg Result.ok
+    apply Int64.toInt_inj.mp
+    rw [satAddI64Spec_toInt, satAddI64Spec_toInt, satMulI64Spec_toInt]
+    have hmin : i64MinInt ≤ 0 := by unfold i64MinInt; omega
+    have hmax_pos : (0 : Int) < i64MaxInt := by unfold i64MaxInt; omega
+    have hmax_toInt : (Int64.ofInt i64MaxInt).toInt = i64MaxInt :=
+      i64_ofInt_toInt_eq (by omega) (by omega)
+    have helem : (2 : Int) ≤ (elemBytesSpec spec.out_kind).toInt :=
+      (kernel_bound_bytes_exact.2.2.2.2.2.2 spec.out_kind).1
+    have hprod_ge : i64MaxInt ≤ max (Int64.ofInt i64MaxInt).toInt 0 * max (elemBytesSpec spec.out_kind).toInt 0 := by
+      rw [hmax_toInt]
+      have h1 : max i64MaxInt 0 = i64MaxInt := by omega
+      have h2 : (2 : Int) ≤ max (elemBytesSpec spec.out_kind).toInt 0 := by omega
+      rw [h1]
+      have hmul2 : i64MaxInt * 2 ≤ i64MaxInt * max (elemBytesSpec spec.out_kind).toInt 0 :=
+        Int.mul_le_mul_of_nonneg_left h2 (by omega)
+      omega
+    have hs1 : (0 : Int) ≤ (satMulI64Spec in_rows spec.contract.scratch_bytes_per_row).toInt :=
+      (sat_mul_add_i64_exact_and_monotone.1 _ _).2.1
+    have hs2 : (0 : Int) ≤ (satMulI64Spec (odinMaxI64 est_groups (0 : I64)) spec.contract.state_bytes_per_group).toInt :=
+      (sat_mul_add_i64_exact_and_monotone.1 _ _).2.1
+    rw [hmax_toInt] at hprod_ge ⊢
+    omega
+  · intro hpos hle
+    dsimp only
+    rw [kernel_bound_bytes_exact.1]
+    unfold kernelBoundBytesSpec kernelBoundOutRowsSpec
+    have hge0 : in_rows ≥ (0 : I64) := by
+      apply Int64.le_iff_toInt_le.mpr
+      have := Int64.lt_iff_toInt_lt.mp hpos; have h0 : (0 : I64).toInt = 0 := rfl; omega
+    have hmax_eq : odinMaxI64 in_rows (0 : I64) = in_rows := by
+      unfold odinMaxI64; simp only [hge0, ↓reduceIte]
+    simp only [hbne, hmax_eq, hpos, hle, ↓reduceIte]
 
 /-! ## Section 2: `asof_bsearch_num` (`#no_bounds_check` UB-freedom + exact backward/forward specs) -/
 

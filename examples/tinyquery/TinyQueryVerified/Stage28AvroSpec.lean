@@ -45,19 +45,21 @@ def uleb128EncodeAux (fuel : Nat) (n : Nat) : List U8 :=
 def uleb128EncodeU64 (u : U64) : List U8 :=
   uleb128EncodeAux 10 u.toNat
 
-/-- Pure Avro `ar_byte` specification for non-negative cursor `0 ≤ r.pos`. -/
+/-- Pure Avro `ar_byte` specification for all `r : Avro_Reader` (arbitrary `r.pos` and sticky `r.err`). -/
 def arByteSpec (r : Avro_Reader) : U8 × Avro_Reader :=
-  if h : r.pos.toInt.toNat < r.data.size then
-    (r.data[r.pos.toInt.toNat]'h, { r with pos := r.pos + (1 : I64) })
+  if r.err != #[] then
+    ((0 : U8), r)
+  else if h : 0 ≤ r.pos.toInt ∧ r.pos.toInt.toNat < r.data.size then
+    (r.data[r.pos.toInt.toNat]'h.2, { r with pos := r.pos + (1 : I64) })
   else
-    let err' := if r.err == #[] then errUnexpectedEof else r.err
-    ((0 : U8), { r with err := err' })
+    ((0 : U8), { r with err := errUnexpectedEof })
 
-/-- Pure Avro `ar_bytes` specification when `0 ≤ r.pos` and `r.pos.toInt + n.toInt ≤ i64MaxInt`. -/
+/-- Pure Avro `ar_bytes` specification for all `r : Avro_Reader` and `n : I64` (overflow-safe). -/
 def arBytesSpec (r : Avro_Reader) (n : I64) : OdinSlice U8 × Avro_Reader :=
-  if n.toInt < 0 || r.pos.toInt + n.toInt > r.data.size then
-    let err' := if r.err == #[] then errTruncatedBytes else r.err
-    (#[], { r with err := err' })
+  if r.err != #[] then
+    (#[], r)
+  else if n.toInt < 0 || r.pos.toInt < 0 || n.toInt > (r.data.size : Int) - r.pos.toInt then
+    (#[], { r with err := errTruncatedBytes })
   else
     let lo := r.pos.toInt.toNat
     let hi := lo + n.toInt.toNat
@@ -95,33 +97,38 @@ def zstdDictFieldSize (dictFlag : Nat) : Nat :=
   | 2 => 2
   | _ => 4
 
-/-- Exact RFC 8878 §3.1.1.1 Frame_Content_Size decoder matching `zstd_frame_content_size`. -/
+/-- Exact RFC 8878 §3.1.1.1 Frame_Content_Size decoder matching `zstd_frame_content_size`
+(rejecting reserved bit 3 and bit-63 signed overflow). -/
 def zstdFcsSpec (src : OdinSlice U8) : I64 × OdinBool :=
   if h6 : src.size < 6 then ((0 : I64), false)
   else if u32LEAt src 0 != 0xFD2FB528 then ((0 : I64), false)
   else
     let fhd := (src[4]'(by omega)).toNat
-    let fcsFlag := fhd / 64
-    let singleSeg := (fhd / 32) % 2 != 0
-    let dictFlag := fhd % 4
-    let pos := 5 + (if singleSeg then 0 else 1) + zstdDictFieldSize dictFlag
-    match fcsFlag with
-    | 0 =>
-      if h : singleSeg ∧ pos + 1 ≤ src.size then
-        (Int64.ofInt (Int.ofNat (src[pos]'(by omega)).toNat), true)
-      else ((0 : I64), false)
-    | 1 =>
-      if pos + 2 ≤ src.size then
-        (Int64.ofInt (Int.ofNat (u16LEAt src pos + 256)), true)
-      else ((0 : I64), false)
-    | 2 =>
-      if pos + 4 ≤ src.size then
-        (Int64.ofInt (Int.ofNat (u32LEAt src pos)), true)
-      else ((0 : I64), false)
-    | 3 =>
-      if pos + 8 ≤ src.size then
-        (u64ToI64 (UInt64.ofNat (u64LEAt src pos)), true)
-      else ((0 : I64), false)
-    | _ => ((0 : I64), false)
+    if (fhd / 8) % 2 != 0 then ((0 : I64), false)
+    else
+      let fcsFlag := fhd / 64
+      let singleSeg := (fhd / 32) % 2 != 0
+      let dictFlag := fhd % 4
+      let pos := 5 + (if singleSeg then 0 else 1) + zstdDictFieldSize dictFlag
+      match fcsFlag with
+      | 0 =>
+        if h : singleSeg ∧ pos + 1 ≤ src.size then
+          (Int64.ofInt (Int.ofNat (src[pos]'(by omega)).toNat), true)
+        else ((0 : I64), false)
+      | 1 =>
+        if pos + 2 ≤ src.size then
+          (Int64.ofInt (Int.ofNat (u16LEAt src pos + 256)), true)
+        else ((0 : I64), false)
+      | 2 =>
+        if pos + 4 ≤ src.size then
+          (Int64.ofInt (Int.ofNat (u32LEAt src pos)), true)
+        else ((0 : I64), false)
+      | 3 =>
+        if pos + 8 ≤ src.size then
+          let v := u64LEAt src pos
+          if v > i64MaxInt.toNat then ((0 : I64), false)
+          else (Int64.ofInt (Int.ofNat v), true)
+        else ((0 : I64), false)
+      | _ => ((0 : I64), false)
 
 end TinyQueryVerified.Stage28AvroSpec

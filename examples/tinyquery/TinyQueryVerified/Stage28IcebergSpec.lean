@@ -50,26 +50,37 @@ def encodeI64Spec (v : I64) : OdinSlice U8 :=
 def encodeF64Spec (v : OdinFloat64) : OdinSlice U8 :=
   encodeU64LESpec v.toBits
 
-/-- Reference specification of `iceberg.odin:iceberg_decode_bound`. -/
+/-- Reference specification of `iceberg.odin:iceberg_decode_bound` enforcing
+exact Iceberg v2 Appendix D wire byte lengths. -/
 def decodeBoundSpec (typ : OdinString) (b : OdinSlice U8) : cell_Value × OdinBool :=
   if h0 : b.size = 0 then
     if typ == typString then (.of_OdinString #[], true)
     else (.of_uop_Null {}, false)
   else if typ == typBoolean then
-    let b0 := b[0]'(by omega)
-    (.of_I64 (if b0 != (0 : U8) then (1 : I64) else (0 : I64)), true)
+    if b.size == 1 then
+      let b0 := b[0]'(by omega)
+      (.of_I64 (if b0 != (0 : U8) then (1 : I64) else (0 : I64)), true)
+    else (.of_uop_Null {}, false)
   else if typ == typInt || typ == typDate then
-    let (v, ok) := endianGetI32LE b
-    if ok then (.of_I64 (i32ToI64 v), true) else (.of_uop_Null {}, false)
+    if b.size == 4 then
+      let (v, ok) := endianGetI32LE b
+      if ok then (.of_I64 (i32ToI64 v), true) else (.of_uop_Null {}, false)
+    else (.of_uop_Null {}, false)
   else if typ == typLong || typ == typTime || typ == typTimestamp || typ == typTimestamptz then
-    let (v, ok) := endianGetI64LE b
-    if ok then (.of_I64 v, true) else (.of_uop_Null {}, false)
+    if b.size == 8 then
+      let (v, ok) := endianGetI64LE b
+      if ok then (.of_I64 v, true) else (.of_uop_Null {}, false)
+    else (.of_uop_Null {}, false)
   else if typ == typFloat then
-    let (v, ok) := endianGetF32LE b
-    if ok then (.of_OdinFloat64 (f32ToF64 v), true) else (.of_uop_Null {}, false)
+    if b.size == 4 then
+      let (v, ok) := endianGetF32LE b
+      if ok then (.of_OdinFloat64 (f32ToF64 v), true) else (.of_uop_Null {}, false)
+    else (.of_uop_Null {}, false)
   else if typ == typDouble then
-    let (v, ok) := endianGetF64LE b
-    if ok then (.of_OdinFloat64 v, true) else (.of_uop_Null {}, false)
+    if b.size == 8 then
+      let (v, ok) := endianGetF64LE b
+      if ok then (.of_OdinFloat64 v, true) else (.of_uop_Null {}, false)
+    else (.of_uop_Null {}, false)
   else if typ == typString then
     (.of_OdinString b, true)
   else

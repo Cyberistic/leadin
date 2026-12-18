@@ -15,16 +15,36 @@ def elemBytesSpec : Kind → I64
   | .STRING => (33 : I64)
   | .NULL   => (48 : I64)
 
-/-- Exact reference specification of `kernel.odin:kernel_bound_bytes` (including signed i64 wrap). -/
+/-- Exact saturating non-negative `i64` multiplication specification for `kernel.odin:sat_mul_i64`. -/
+def satMulI64Spec (a b : I64) : I64 :=
+  Int64.ofInt (min (max a.toInt 0 * max b.toInt 0) i64MaxInt)
+
+/-- Exact saturating non-negative `i64` addition specification for `kernel.odin:sat_add_i64`. -/
+def satAddI64Spec (a b : I64) : I64 :=
+  Int64.ofInt (min (max a.toInt 0 + max b.toInt 0) i64MaxInt)
+
+/-- Exact output-row estimate computed by `kernel.odin:kernel_bound_bytes` with non-finite/overflow guard. -/
+def kernelBoundOutRowsSpec (spec : Kernel_Spec) (rows groups : I64) : I64 :=
+  if spec.kind != Kernel_Kind.AGGREGATE then
+    if rows > (0 : I64) then
+      let mult := if spec.contract.row_mult_max > (0.0 : OdinFloat64) then spec.contract.row_mult_max else (1.0 : OdinFloat64)
+      let est := odinFloatCeil (i64ToF64 rows * mult)
+      if odinFloatIsNaN est || odinFloatIsInf est (0 : I64) || est >= i64ToF64 (Int64.ofInt i64MaxInt) then
+        Int64.ofInt i64MaxInt
+      else
+        f64ToI64 est
+    else (0 : I64)
+  else groups
+
+/-- Exact reference specification of `kernel.odin:kernel_bound_bytes` (saturating, non-negative). -/
 def kernelBoundBytesSpec (spec : Kernel_Spec) (in_rows est_groups : I64) : I64 :=
   let rows := odinMaxI64 in_rows (0 : I64)
   let groups := odinMaxI64 est_groups (0 : I64)
   let elemBytes := elemBytesSpec spec.out_kind
-  let mult := if spec.contract.row_mult_max > (0.0 : OdinFloat64) then spec.contract.row_mult_max else (1.0 : OdinFloat64)
-  let outRows := if spec.kind == Kernel_Kind.AGGREGATE then groups
-    else f64ToI64 (odinFloatCeil (i64ToF64 rows * mult))
-  (outRows * elemBytes + rows * odinMaxI64 spec.contract.scratch_bytes_per_row (0 : I64)) +
-    groups * odinMaxI64 spec.contract.state_bytes_per_group (0 : I64)
+  let outRows := kernelBoundOutRowsSpec spec rows groups
+  satAddI64Spec
+    (satAddI64Spec (satMulI64Spec outRows elemBytes) (satMulI64Spec rows spec.contract.scratch_bytes_per_row))
+    (satMulI64Spec groups spec.contract.state_bytes_per_group)
 
 /-- Unbounded integer (ideal, non-overflowing) RAM bound for `.AGGREGATE` kernels. -/
 def kernelBoundBytesAggMath (outKind : Kind) (in_rows est_groups scratch state : Int) : Int :=

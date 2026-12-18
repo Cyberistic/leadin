@@ -21,6 +21,18 @@ abbrev errMissingFormat : OdinString :=
   #[(97 : U8), 114, 114, 111, 119, 58, 32, 109, 105, 115, 115, 105, 110, 103, 32,
     115, 99, 104, 101, 109, 97, 32, 102, 111, 114, 109, 97, 116]
 
+/-- Error message `"arrow: nested dictionary unsupported"`. -/
+abbrev errNestedDict : OdinString :=
+  #[(97 : U8), 114, 114, 111, 119, 58, 32, 110, 101, 115, 116, 101, 100, 32,
+    100, 105, 99, 116, 105, 111, 110, 97, 114, 121, 32, 117, 110, 115, 117,
+    112, 112, 111, 114, 116, 101, 100]
+
+/-- Error prefix `"arrow: unsupported dictionary index format '"`. -/
+abbrev errUnsupportedDictIdxPrefix : OdinString :=
+  #[(97 : U8), 114, 114, 111, 119, 58, 32, 117, 110, 115, 117, 112, 112, 111, 114,
+    116, 101, 100, 32, 100, 105, 99, 116, 105, 111, 110, 97, 114, 121, 32,
+    105, 110, 100, 101, 120, 32, 102, 111, 114, 109, 97, 116, 32, 39]
+
 /-- Error prefix `"arrow: unsupported format '"`. -/
 abbrev errUnsupportedPrefix : OdinString :=
   #[(97 : U8), 114, 114, 111, 119, 58, 32, 117, 110, 115, 117, 112, 112, 111, 114,
@@ -50,13 +62,17 @@ abbrev wFmtLargeBinary : OdinString := #[(90 : U8)]       -- "Z"
 abbrev wFmtUtf8View : OdinString := #[(118 : U8), 117]    -- "vu"
 abbrev wFmtBinView : OdinString := #[(118 : U8), 122]     -- "vz"
 abbrev wFmtNull : OdinString := #[(110 : U8)]             -- "n"
-abbrev wFmtTsPrefix : OdinString := #[(116 : U8), 115]    -- "ts"
 
-/-- Additional concrete format witnesses for bug & edge-case theorems. -/
+/-- Additional concrete format witnesses for post-fix validation & golden-vector theorems. -/
 abbrev wFmtEmpty : OdinString := #[]                                          -- ""
+abbrev wFmtTsSec : OdinString := #[(116 : U8), 115, 115, 58]                  -- "tss:"
+abbrev wFmtTsMilli : OdinString := #[(116 : U8), 115, 109, 58, 85, 84, 67]    -- "tsm:UTC"
 abbrev wFmtTsValid : OdinString := #[(116 : U8), 115, 117, 58, 85, 84, 67]    -- "tsu:UTC"
+abbrev wFmtTsNano : OdinString := #[(116 : U8), 115, 110, 58]                 -- "tsn:"
 abbrev wFmtTsBare : OdinString := #[(116 : U8), 115]                          -- "ts"
 abbrev wFmtTsBadUnit : OdinString := #[(116 : U8), 115, 88]                   -- "tsX"
+abbrev wFmtTsBadUnitColon : OdinString := #[(116 : U8), 115, 88, 58]          -- "tsX:"
+abbrev wFmtTsNoColon : OdinString := #[(116 : U8), 115, 115, 88]              -- "tssX"
 abbrev wFmtTsBogus : OdinString := #[(116 : U8), 115, 95, 98, 111, 103, 117, 115] -- "ts_bogus"
 abbrev wFmtTsNoUnit : OdinString := #[(116 : U8), 115, 58]                    -- "ts:"
 abbrev wFmtBogus : OdinString := #[(98 : U8), 111, 103, 117, 115]             -- "bogus"
@@ -76,7 +92,22 @@ abbrev wFmtInt64NulJunk : OdinString := #[(108 : U8), 0, 120, 121, 122]       --
 def noNulBytes (s : OdinString) : Prop :=
   ∀ i (hi : i < s.size), s[i]'hi ≠ (0 : U8)
 
-/-- Pure classification of a decoded Odin format string `f`. -/
+/-- Strict Arrow C Data Interface timestamp format validator (`tss:`, `tsm:`, `tsu:`, `tsn:`). -/
+def isTimestampFormatSpec (f : OdinString) : Bool :=
+  if h : 4 ≤ f.size then
+    f[0]'(by omega) == (116 : U8) &&
+    f[1]'(by omega) == (115 : U8) &&
+    f[3]'(by omega) == (58 : U8) &&
+    (f[2]'(by omega) == (115 : U8) || f[2]'(by omega) == (109 : U8) ||
+     f[2]'(by omega) == (117 : U8) || f[2]'(by omega) == (110 : U8))
+  else false
+
+/-- Valid Arrow C Data Interface dictionary index integer format (`c`/`C`/`s`/`S`/`i`/`I`/`l`/`L`). -/
+def isDictIndexFormatSpec (f : OdinString) : Bool :=
+  f == wFmtInt8 || f == wFmtUint8 || f == wFmtInt16 || f == wFmtUint16 ||
+  f == wFmtInt32 || f == wFmtUint32 || f == wFmtInt64 || f == wFmtUint64
+
+/-- Pure classification of a decoded Odin leaf format string `f`. -/
 def classifyFormatStr (f : OdinString) : eval_Kind × OdinString :=
   if f == wFmtInt64 || f == wFmtInt32 || f == wFmtInt16 || f == wFmtInt8 ||
      f == wFmtUint64 || f == wFmtUint32 || f == wFmtUint16 || f == wFmtUint8 ||
@@ -91,12 +122,12 @@ def classifyFormatStr (f : OdinString) : eval_Kind × OdinString :=
     (eval_Kind.STRING, #[])
   else if f == wFmtNull then
     (eval_Kind.NULL, #[])
-  else if odinStringHasPrefix f wFmtTsPrefix then
+  else if isTimestampFormatSpec f then
     (eval_Kind.INT, #[])
   else
     (eval_Kind.NULL, errUnsupportedPrefix ++ f ++ errUnsupportedSuffix)
 
-/-- Predicate stating whether a format string `f` is accepted without error by `format_kind`. -/
+/-- Predicate stating whether a leaf format string `f` is accepted without error by `format_kind`. -/
 def isAcceptedFormatStr (f : OdinString) : Prop :=
   f = wFmtInt64 ∨ f = wFmtInt32 ∨ f = wFmtInt16 ∨ f = wFmtInt8 ∨
   f = wFmtUint64 ∨ f = wFmtUint32 ∨ f = wFmtUint16 ∨ f = wFmtUint8 ∨
@@ -106,35 +137,42 @@ def isAcceptedFormatStr (f : OdinString) : Prop :=
   f = wFmtUtf8 ∨ f = wFmtLargeUtf8 ∨ f = wFmtBinary ∨
   f = wFmtLargeBinary ∨ f = wFmtUtf8View ∨ f = wFmtBinView ∨
   f = wFmtNull ∨
-  (∃ h : 2 ≤ f.size, f[0]'(by omega) = (116 : U8) ∧ f[1]'(by omega) = (115 : U8))
+  (∃ h : 4 ≤ f.size,
+    f[0]'(by omega) = (116 : U8) ∧ f[1]'(by omega) = (115 : U8) ∧ f[3]'(by omega) = (58 : U8) ∧
+    (f[2]'(by omega) = (115 : U8) ∨ f[2]'(by omega) = (109 : U8) ∨
+     f[2]'(by omega) = (117 : U8) ∨ f[2]'(by omega) = (110 : U8)))
 
-/-- Dictionary nesting depth traversed by `format_kind` before reaching a leaf or missing format. -/
-def dictChainDepthAux : Arrow_Schema → Nat
-  | .mk_none _ _ _ _ _ _ _ _ => 0
-  | .mk_some none _ _ _ _ _ _ _ _ => 0
-  | .mk_some (some _) _ _ _ _ _ d _ _ => 1 + dictChainDepthAux d
-
-def dictChainDepth : Option Arrow_Schema → Nat
-  | none => 0
-  | some s => dictChainDepthAux s
-
-/-- Byte length of the leaf `format` cstring reached by `format_kind` (0 if missing). -/
-def formatKindLeafLenAux : Arrow_Schema → Nat
+/-- Maximum byte length of the format string(s) inspected by `format_kind` (outer + optional 1-level dict). -/
+def formatKindActiveLenAux : Arrow_Schema → Nat
   | .mk_none none _ _ _ _ _ _ _ => 0
   | .mk_none (some bs) _ _ _ _ _ _ _ => bs.size
   | .mk_some none _ _ _ _ _ _ _ _ => 0
-  | .mk_some (some _) _ _ _ _ _ d _ _ => formatKindLeafLenAux d
+  | .mk_some (some bs) _ _ _ _ _ d _ _ =>
+    match d with
+    | .mk_none none _ _ _ _ _ _ _ => bs.size
+    | .mk_none (some dbs) _ _ _ _ _ _ _ => max bs.size dbs.size
+    | .mk_some _ _ _ _ _ _ _ _ _ => bs.size
 
-def formatKindLeafLen : Option Arrow_Schema → Nat
+def formatKindActiveLen : Option Arrow_Schema → Nat
   | none => 0
-  | some s => formatKindLeafLenAux s
+  | some s => formatKindActiveLenAux s
 
-/-- Exact fuel-free total specification of `arrow_c.odin:format_kind`. -/
+/-- Exact fuel-free total specification of `arrow_c.odin:format_kind` (with strict timestamp,
+    dictionary index format, and single-level dictionary validation). -/
 def formatKindTotalSpecAux : Arrow_Schema → eval_Kind × OdinString
   | .mk_none none _ _ _ _ _ _ _ => (eval_Kind.NULL, errMissingFormat)
   | .mk_none (some bs) _ _ _ _ _ _ _ => classifyFormatStr (odinCStringToString (some bs))
   | .mk_some none _ _ _ _ _ _ _ _ => (eval_Kind.NULL, errMissingFormat)
-  | .mk_some (some _) _ _ _ _ _ d _ _ => formatKindTotalSpecAux d
+  | .mk_some (some bs) _ _ _ _ _ d _ _ =>
+    let idxFmt := odinCStringToString (some bs)
+    if isDictIndexFormatSpec idxFmt then
+      match d with
+      | .mk_none none _ _ _ _ _ _ _ => (eval_Kind.NULL, errMissingFormat)
+      | .mk_none (some dbs) _ _ _ _ _ _ _ => classifyFormatStr (odinCStringToString (some dbs))
+      | .mk_some none _ _ _ _ _ _ _ _ => (eval_Kind.NULL, errMissingFormat)
+      | .mk_some (some _) _ _ _ _ _ _ _ _ => (eval_Kind.NULL, errNestedDict)
+    else
+      (eval_Kind.NULL, errUnsupportedDictIdxPrefix ++ idxFmt ++ errUnsupportedSuffix)
 
 def formatKindTotalSpec : Option Arrow_Schema → eval_Kind × OdinString
   | none => (eval_Kind.NULL, errMissingFormat)

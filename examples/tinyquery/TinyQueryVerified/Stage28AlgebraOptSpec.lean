@@ -17,10 +17,11 @@ def isSafeConstValSpec (e : Option Expr) : Bool :=
     | .CONST_INT | .CONST_FLOAT | .CONST_BOOL => true
     | _ => false
 
-/-- Exact suffix-match specification for `core:strings.has_suffix`. -/
-def hasSuffixSpec (s suffix : OdinString) : Bool :=
-  if s.size ≥ suffix.size then
-    s.extract (s.size - suffix.size) s.size == suffix
+/-- Exact specification of `algebra_opt.is_valid_col_name`:
+    non-empty, does not start with `'.'` (46), and does not end with `'.'` (46). -/
+def isValidColNameSpec (s : OdinString) : Bool :=
+  if h : 0 < s.size then
+    s[0]'h != (46 : U8) && s[s.size - 1]'(by omega) != (46 : U8)
   else false
 
 /-- Index of the last occurrence of byte `c` in `s`, if any. -/
@@ -46,9 +47,11 @@ def lastSegmentSpec (s : OdinString) : OdinString :=
   | none => s
 
 /-- Exact specification of `algebra_opt.col_matches_name`:
-    identical strings, OR equal last `.`-segment when at least one side has no `'.'`. -/
+    both sides must be valid column names (non-empty, no leading/trailing `'.'`), and either
+    identical OR equal last `.`-segment when at least one side has no `'.'`. -/
 def colMatchesNameSpec (specCol target : OdinString) : Bool :=
-  if specCol == target then true
+  if !isValidColNameSpec specCol || !isValidColNameSpec target then false
+  else if specCol == target then true
   else (lastSegmentSpec specCol == lastSegmentSpec target) &&
     (!(specCol.contains (46 : U8)) || !(target.contains (46 : U8)))
 
@@ -56,30 +59,51 @@ def colMatchesNameSpec (specCol target : OdinString) : Bool :=
 def isAsciiBytes (s : OdinString) : Prop :=
   ∀ i (hi : i < s.size), s[i]'hi < (128 : U8)
 
-/-- ASCII uppercase mapping matching `strings.to_upper` on ASCII inputs. -/
-def asciiUpperSpec (s : OdinString) : OdinString :=
-  (s.toList.map odinAsciiToUpper).toArray
+/-- ASCII sort-modifier separator whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
+def isSortSep (b : U8) : Bool :=
+  b == (32 : U8) || b == (9 : U8) || b == (10 : U8) || b == (13 : U8)
 
-def sufNullsFirst : OdinString := #[(32 : U8), 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84]
-def sufNullsLast  : OdinString := #[(32 : U8), 78, 85, 76, 76, 83, 32, 76, 65, 83, 84]
-def sufDesc       : OdinString := #[(32 : U8), 68, 69, 83, 67]
-def sufAsc        : OdinString := #[(32 : U8), 65, 83, 67]
+/-- Pure ASCII case-insensitive equality matching `odinStringEqualFold` on ASCII inputs. -/
+def asciiEqualFoldSpec (u v : OdinString) : Bool :=
+  if u.size != v.size then false
+  else odinAsciiEqualFoldAux u v 0 u.size
+
+/-- Exact specification of `algebra_opt.strip_sort_kw`:
+    strips a trailing ASCII case-insensitive keyword preceded by whitespace (`' '`/`'\t'`/`'\n'`/`'\r'`)
+    and trims surrounding whitespace. -/
+def stripSortKwSpec (s kw : OdinString) : OdinString × Bool :=
+  if h : kw.size < s.size then
+    let pos := s.size - kw.size
+    let sep := s[pos - 1]'(by omega)
+    if !isSortSep sep then (s, false)
+    else if !asciiEqualFoldSpec (s.extract pos s.size) kw then (s, false)
+    else (odinStringTrimSpace (s.extract 0 (pos - 1)), true)
+  else (s, false)
+
+abbrev kwFirst : OdinString := #[(70 : U8), 73, 82, 83, 84]
+abbrev kwLast  : OdinString := #[(76 : U8), 65, 83, 84]
+abbrev kwNulls : OdinString := #[(78 : U8), 85, 76, 76, 83]
+abbrev kwDesc  : OdinString := #[(68 : U8), 69, 83, 67]
+abbrev kwAsc   : OdinString := #[(65 : U8), 83, 67]
 
 /-- One iteration of `algebra_opt.sort_term_col`'s trailing-modifier stripping loop.
-    Returns `some s'` if a trailing `" NULLS FIRST"`, `" NULLS LAST"`, `" DESC"`, or `" ASC"`
-    was stripped and trimmed, or `none` if the loop breaks. -/
+    Returns `some s'` if a trailing `NULLS FIRST`, `NULLS LAST`, `DESC`, or `ASC`
+    (separated by any spaces/tabs/newlines) was stripped and trimmed, or `none` if the loop breaks. -/
 def sortTermColStep (s : OdinString) : Option OdinString :=
-  let u := asciiUpperSpec s
-  if hasSuffixSpec u sufNullsFirst then
-    some (odinStringTrimSpace (s.extract 0 (s.size - 12)))
-  else if hasSuffixSpec u sufNullsLast then
-    some (odinStringTrimSpace (s.extract 0 (s.size - 11)))
-  else if hasSuffixSpec u sufDesc then
-    some (odinStringTrimSpace (s.extract 0 (s.size - 5)))
-  else if hasSuffixSpec u sufAsc then
-    some (odinStringTrimSpace (s.extract 0 (s.size - 4)))
+  let r1 := stripSortKwSpec s kwFirst
+  let b1 := stripSortKwSpec r1.1 kwNulls
+  if r1.2 && b1.2 then some b1.1
   else
-    none
+    let r2 := stripSortKwSpec s kwLast
+    let b2 := stripSortKwSpec r2.1 kwNulls
+    if r2.2 && b2.2 then some b2.1
+    else
+      let b3 := stripSortKwSpec s kwDesc
+      if b3.2 then some b3.1
+      else
+        let b4 := stripSortKwSpec s kwAsc
+        if b4.2 then some b4.1
+        else none
 
 /-- Fuel-indexed loop model of `algebra_opt.sort_term_col`. -/
 def sortTermColLoop : Nat → OdinString → Result OdinString
@@ -106,7 +130,7 @@ def sortTermColTotal (spec : OdinString) : OdinString :=
   let s0 := odinStringTrimSpace spec
   sortTermColTotalAux (s0.size / 4 + 1) s0
 
-/-- Concrete ASCII byte witnesses for bug & golden-vector proofs (100% kernel-reducible). -/
+/-- Concrete ASCII byte witnesses for post-fix safety & golden-vector proofs (100% kernel-reducible). -/
 abbrev wEmpty        : OdinString := #[]
 abbrev wDot          : OdinString := #[(46 : U8)]
 abbrev wTDot         : OdinString := #[(116 : U8), 46]
@@ -123,6 +147,8 @@ abbrev wXTabDesc     : OdinString := #[(120 : U8), 9, 68, 69, 83, 67]
 abbrev wXTabNF       : OdinString := #[(120 : U8), 9, 78, 85, 76, 76, 83, 32, 70, 73, 82, 83, 84]
 abbrev wXTwoSpNF     : OdinString := #[(120 : U8), 32, 78, 85, 76, 76, 83, 32, 32, 70, 73, 82, 83, 84]
 abbrev wXTabNL       : OdinString := #[(120 : U8), 32, 78, 85, 76, 76, 83, 9, 76, 65, 83, 84]
+abbrev wXMixedWS     : OdinString := #[(120 : U8), 9, 68, 69, 83, 67, 9, 78, 85, 76, 76, 83, 9, 32, 32, 70, 73, 82, 83, 84]
+abbrev wXFirstOnly   : OdinString := #[(120 : U8), 32, 70, 73, 82, 83, 84]
 abbrev wXAscDesc     : OdinString := #[(120 : U8), 32, 65, 83, 67, 32, 68, 69, 83, 67]
 abbrev wXNlDesc      : OdinString := #[(120 : U8), 32, 78, 85, 76, 76, 83, 32, 76, 65, 83, 84, 32, 68, 69, 83, 67]
 abbrev wIdDescNlPad  : OdinString := #[(32 : U8), 32, 105, 100, 32, 32, 32, 100, 101, 115, 99, 32, 32, 32, 110, 117, 108, 108, 115, 32, 108, 97, 115, 116, 32, 32]

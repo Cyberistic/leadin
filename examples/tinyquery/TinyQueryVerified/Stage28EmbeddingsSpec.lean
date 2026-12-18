@@ -14,21 +14,14 @@ def pgvectorPackSpec (v : OdinSlice OdinFloat32) : OdinString :=
   if v.size = 0 then #[]
   else pgvMagic ++ sliceReinterpretF32ToBytes v
 
-/-- Reference specification of `embeddings.odin:pgvector_unpack_f32`. -/
+/-- Reference specification of `embeddings.odin:pgvector_unpack_f32`:
+strict `"PGV4"` header + non-empty multiple-of-4 little-endian binary32 payload. -/
 def pgvectorUnpackSpec (raw : OdinString) : OdinSlice OdinFloat32 × OdinBool :=
-  if raw.size = 0 then (#[], false)
-  else if raw.size ≥ 8 && raw.extract 0 4 == pgvMagic then
-    let payload := raw.extract 4 raw.size
-    if payload.size = 0 || payload.size % 4 != 0 then (#[], false)
-    else (sliceBytesToF32 payload, true)
+  if raw.size < 8 || raw.extract 0 4 != pgvMagic then (#[], false)
   else
-    let trimmed := odinStringTrimSpace raw
-    if h : 0 < trimmed.size then
-      if trimmed[0]'h == (91 : U8) then (#[], false)
-      else if raw.size % 4 != 0 then (#[], false)
-      else (sliceBytesToF32 raw, true)
-    else if raw.size % 4 != 0 then (#[], false)
-    else (sliceBytesToF32 raw, true)
+    let payload := raw.extract 4 raw.size
+    if payload.size % 4 != 0 then (#[], false)
+    else (sliceBytesToF32 payload, true)
 
 /-- Reference specification of `embeddings.odin:quantize_bits_f64` loop. -/
 def quantizeBitsLoop (v : OdinSlice OdinFloat64) (idx : Nat) (buf : OdinSlice U8) : Nat → OdinSlice U8

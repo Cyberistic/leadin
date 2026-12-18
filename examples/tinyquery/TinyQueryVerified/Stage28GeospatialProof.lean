@@ -193,25 +193,38 @@ private theorem ringBBox_sliceLoop_eq (ring : OdinSlice Geo_Point) (hpos : 0 < r
     show sliceLoopAux (ring.extract 1 ring.size) (idx + 1) (bboxExtend bb (ring[idx + 1]'hlt_ring)) bboxBody = _
     exact ih (idx + 1) (bboxExtend bb (ring[idx + 1]'hlt_ring)) (by omega)
 
-/-- `geospatial.odin:ring_bbox` exactness, singleton identity, and empty-ring OOB UB bug:
-1. Calling `ring_bbox #[]` triggers out-of-bounds UB (`ring[0]` without length check).
-2. For any non-empty ring (`1 ≤ ring.size ≤ i64MaxInt`), `ring_bbox ring` is UB-free
-   and equals `.ok (ringBBoxSpec ring hpos)`.
+/-- `geospatial.odin:ring_bbox` total UB-freedom, exactness, empty-ring safety, and singleton identity:
+1. Calling `ring_bbox #[]` is UB-free and returns the zero `Geo_BBox` `{}`.
+2. For any ring with `ring.size ≤ i64MaxInt` (empty or non-empty), `ring_bbox ring` is UB-free
+   and equals `.ok (ringBBoxTotalSpec ring)` (and `.ok (ringBBoxSpec ring hpos)` when non-empty).
 3. For a singleton ring `#[p]`, `ring_bbox #[p]` returns `{ p.lon, p.lon, p.lat, p.lat }`. -/
-theorem ring_bbox_exact_and_empty_ub (ring : OdinSlice Geo_Point) (p : Geo_Point) :
-    (ring_bbox #[] = .ub "slice index out of bounds") ∧
+theorem ring_bbox_exact_and_empty_safe (ring : OdinSlice Geo_Point) (p : Geo_Point) :
+    (ring_bbox #[] = .ok ({} : Geo_BBox)) ∧
+    ((ring.size : Int) ≤ i64MaxInt → ring_bbox ring = .ok (ringBBoxTotalSpec ring)) ∧
     (∀ (hpos : 0 < ring.size), (ring.size : Int) ≤ i64MaxInt →
       ring_bbox ring = .ok (ringBBoxSpec ring hpos)) ∧
     (ring_bbox #[p] = .ok { min_x := p.lon, max_x := p.lon, min_y := p.lat, max_y := p.lat }) := by
-  refine ⟨?_, ?_, ?_⟩
-  · unfold ring_bbox sliceGet
-    simp [bind]
-  · intro hpos hsz
+  have hempty : ring_bbox #[] = .ok ({} : Geo_BBox) := by
+    unfold ring_bbox sliceLen
+    simp [bind, i64MaxInt]
+    rfl
+  have hnonempty : ∀ (hpos : 0 < ring.size), (ring.size : Int) ≤ i64MaxInt →
+      ring_bbox ring = .ok (ringBBoxSpec ring hpos) := by
+    intro hpos hsz
     unfold ring_bbox ringBBoxSpec
+    rw [sliceLen_ok ring hsz]
+    simp only [bind, pure]
+    have hne0 : (Int64.ofInt (ring.size : Int) == (0 : I64)) = false := by
+      rw [beq_eq_false_iff_ne]
+      intro hc
+      have := congrArg Int64.toInt hc
+      rw [int64_toInt_ofInt_nat ring.size hsz] at this
+      have hz : (0 : I64).toInt = 0 := by decide
+      omega
+    simp only [hne0, Bool.false_eq_true, ↓reduceIte]
     have h0 : sliceGet ring (0 : I64) = .ok (ring[0]'hpos) := by
       unfold sliceGet; simp [hpos]
-    rw [h0, sliceLen_ok ring hsz]
-    simp only [bind, pure]
+    rw [h0]
     have hsub : sliceSub ring (1 : I64) (Int64.ofInt (ring.size : Int)) = .ok (ring.extract 1 ring.size) := by
       unfold sliceSub
       rw [int64_toInt_ofInt_nat ring.size hsz]
@@ -235,11 +248,24 @@ theorem ring_bbox_exact_and_empty_ub (ring : OdinSlice Geo_Point) (p : Geo_Point
     rw [hbody, ringBBox_sliceLoop_eq ring hpos (ring.size - 1) 0
       { min_x := (ring[0]'hpos).lon, max_x := (ring[0]'hpos).lon,
         min_y := (ring[0]'hpos).lat, max_y := (ring[0]'hpos).lat } (by omega)]
+  refine ⟨hempty, ?_, hnonempty, ?_⟩
+  · intro hsz
+    unfold ringBBoxTotalSpec
+    by_cases hpos : 0 < ring.size
+    · simp only [hpos, ↓reduceDIte]
+      exact hnonempty hpos hsz
+    · simp only [hpos, ↓reduceDIte]
+      have hring0 : ring = #[] := Array.eq_empty_of_size_eq_zero (by omega)
+      rw [hring0]
+      exact hempty
   · unfold ring_bbox
-    have h0 : sliceGet #[p] (0 : I64) = .ok p := by unfold sliceGet; simp
     have hl : sliceLen #[p] = .ok (1 : I64) := by unfold sliceLen; simp [i64MaxInt]
-    rw [h0, hl]
+    have h0 : sliceGet #[p] (0 : I64) = .ok p := by unfold sliceGet; simp
+    rw [hl]
     simp only [bind, pure]
+    have h1ne0 : ((1 : I64) == (0 : I64)) = false := by decide
+    simp only [h1ne0, Bool.false_eq_true, ↓reduceIte]
+    rw [h0]
     have hsub : sliceSub #[p] (1 : I64) (1 : I64) = .ok (#[] : OdinSlice Geo_Point) := by
       unfold sliceSub; simp
     rw [hsub]
@@ -278,7 +304,7 @@ theorem ring_bbox_push_extend (ring : OdinSlice Geo_Point) (p : Geo_Point)
     ring_bbox (ring.push p) = .ok (bboxExtend (ringBBoxSpec ring hpos) p) := by
   have hposp : 0 < (ring.push p).size := by simp
   have hszp : ((ring.push p).size : Int) ≤ i64MaxInt := by simpa using hsz
-  rw [(ring_bbox_exact_and_empty_ub (ring.push p) p).2.1 hposp hszp]
+  rw [(ring_bbox_exact_and_empty_safe (ring.push p) p).2.2.1 hposp hszp]
   congr 1
   unfold ringBBoxSpec
   have h0 : (ring.push p)[0]'hposp = ring[0]'hpos := Array.getElem_push_lt hpos

@@ -127,6 +127,10 @@ def isFourDigitLocalEpoch (localSec : Int) : Prop :=
 def isValidWholeMinuteOffset (off : Int) : Prop :=
   -50400 ≤ off ∧ off ≤ 50400 ∧ off % 60 = 0
 
+/-- Full fixed UTC offset range (including sub-minute LMT offsets): `[-14:00:00, +14:00:00]`. -/
+def isValidFixedOffset (off : Int) : Prop :=
+  -50400 ≤ off ∧ off ≤ 50400
+
 /-- Helper to construct ASCII `OdinString` constants cleanly without string-literal overhead. -/
 def asciiStr (s : String) : OdinString := s.toUTF8.data
 

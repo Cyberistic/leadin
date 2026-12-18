@@ -613,3 +613,41 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Takeaway:** Scaling the dual-kernel corpus past the **100-receipt / 1,083-theorem / 35,376-decl** milestone with **126/126** adversarial negative tests keeps end-to-end Seatbelt `verify-all --jobs=12` at **`28.84 s` median** (`2,901.2 MiB` peak RSS) and cryptographic CI `./build/leadin audit` at **`63 ms` internal** (`119.2 ms` wall median, within the `3.4 ms` A/B noise floor).
 
+---
+
+## Stage 29: Patch & Re-Prove All 9 Stage 28 TinyQuery Targets (100 Receipts, 1,086 Theorems, 35,709 Decls)
+
+Stage 29 re-captures and upgrades all **9** Stage 28 TinyQuery targets (`+4` procs `54 -> 58`, `+3` net audited theorems `79 -> 82`) to post-bugfix universal safety proofs with **zero `trusted/` TCB changes** (unified `tcb_sha256=01cec616a7d7`, `0 sorry`, `0 custom axioms`, `0 native_decide`, `0` forbidden tokens across all `27` `Stage28*.lean` files, standard Lean axioms `{propext, Classical.choice, Quot.sound}` only, `36/36` `odin-kernel --self-test`, `126/126` adversarial negative tests, `545/545` `tc39/test262` differential assertions, and **`122/122`** combined TinyQuery Odin regression tests passing in `548.61 ms` with `ODIN_TEST_TRACK_MEMORY=true` and `0` leaks across all 9 new Stage 28 bugfix tests):
+
+- **Track 1 — Lakehouse Avro, Delta & Iceberg (`25` theorems, `22` procs):**
+  - `stage28_avro_receipt.json` (`Stage28AvroProof`, 11 procs, **8 theorems**, `4,031` decls / `2,327` theorems): universal negative-`pos` & `i64Max` signed-addition overflow safety in `ar_byte`/`ar_bytes`, Avro varint/zigzag/string round-trips, and non-negative & RFC 8878 reserved-bit-3 validation in `zstd_frame_content_size`.
+  - `stage28_delta_receipt.json` (`Stage28DeltaProof`, 5 procs, **9 theorems**, `4,449` decls / `2,581` theorems, 1 `#no_bounds_check` at `strings.odin:616`): empty Z85 round-trip `z85_encode_decode_empty_roundtrip`, Z85 overflow boundary, `parse_delta_commit_version`, `eval_cell_less`, alongside Roaring64/32 overflow & bitmap-container regression coverage in TinyQuery.
+  - `stage28_iceberg_receipt.json` (`Stage28IcebergProof`, 6 procs, **8 theorems**, `3,391` decls / `1,699` theorems): strict Iceberg v2 Appendix D exact byte-length enforcement (`iceberg_decode_bound_exact_length_safety`), LE `i32`/`i64`/`f64` round-trips, `find_col_ci`, and `eval_cell_eq`.
+- **Track 2 — Timezones, Geospatial & Embeddings (`27` theorems, `20` procs):**
+  - `stage28_timezones_receipt.json` (`Stage28TimezonesProof`, 10 procs, **15 theorems**, `4,970` decls / `3,219` theorems): strict `parse_fixed_offset` rejecting base-0 hex/binary/sign/underscore injection, sub-minute LMT `epoch_to_iso`/`iso_to_epoch` round-trip & overflow-safe arithmetic, `parse_iso_parts` calendar & fractional-minute validation, `tz_validate_name`, and POSIX `rrule_transition_utc`/`tz_rrule_offset`.
+  - `stage28_geospatial_receipt.json` (`Stage28GeospatialProof`, 2 procs, **4 theorems**, `3,253` decls / `1,638` theorems, 1 `#no_bounds_check` at `geospatial.odin:122`): `ring_bbox` empty-ring safety (`ring_bbox_exact_and_empty_safe`) and `st_point_in_ring` ray-casting bounds safety & degenerate/band exclusion.
+  - `stage28_embeddings_receipt.json` (`Stage28EmbeddingsProof`, 8 procs, **8 theorems**, `4,210` decls / `2,365` theorems, 1 `#no_bounds_check` at `embeddings.odin:368`): strict `PGV4` header/length validation (`pgvector_unpack_f32_strict_validation`), bit-exact `pgvector_pack_f32`/`pgvector_unpack_f32` round-trip, `quantize_bits_f64`, `is_finite`, `knn_worse`, `parse_metric`, `is_ident_char`, and `skip_sql_quoted`.
+- **Track 3 — Algebra Optimizer, Kernel Bounds/ASOF & Arrow C (`30` theorems, `16` procs):**
+  - `stage28_algebra_opt_receipt.json` (`Stage28AlgebraOptProof`, 6 procs, **11 theorems**, `3,256` decls / `1,705` theorems): `strip_sort_kw`/`sort_term_col` tab/multi-space stripping & idempotence, `is_valid_col_name`/`col_matches_name` rejecting empty/leading-dot/trailing-dot names, `is_safe_const_val`, plus `match_rn_upper_bound` `min(i64)` guard in TinyQuery.
+  - `stage28_kernel_bounds_receipt.json` (`Stage28KernelBoundsProof`, 6 procs under `--mono=T=i64`, **11 theorems**, `3,951` decls / `2,208` theorems, 1 `#no_bounds_check` at `kernel.odin:758`): saturating `sat_add_i64`/`sat_mul_i64` eliminating all 7 `kernel_bound_bytes` signed-`i64` overflow & non-finite `row_mult_max` bugs, `asof_bsearch_num` UB-freedom & exactness, and IEEE-754 total-order `f64_total_cmp`/`f64_key_bits`.
+  - `stage28_arrow_c_receipt.json` (`Stage28ArrowCProof`, 4 procs, **8 theorems**, `3,365` decls / `1,778` theorems, 1 `#no_bounds_check` at `arrow_c.odin:108`): strict `is_timestamp_format` validation & single-level dictionary index validation (`format_kind_strict_validation_and_dict_safety`), `kind_arrow_format` round-trip, and bounds-verified `set_bit`.
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run process-group RSS cap + wall-clock watchdog, 3 interleaved A/B noise-floor rounds on two identical copies of `./build/leadin` first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-18T18:58:10Z–2026-12-18T18:59:34Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `7,191–7,233 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `3.81–6.53` (gate refuses `> 24.0`) |
+| Watchdog caps | Process-group RSS cap `8,192 MiB`; wall timeout `60 s` (`audit`), `600 s` (`verify-all`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit` copies, sha256 `2cb68b8dd39208ea`) | med A `76.6 ms` (`527.6, 73.1, 76.6`, internal `135, 66, 63 ms`, round 1 cold codesign cache) vs. med B `74.8 ms` (`383.7, 74.8, 73.6`, internal `80, 65, 63 ms`, round 1 cold codesign cache), wall `Δ = +1.8 ms`, peak RSS `45.0 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (310 files preflighted + 100 receipts SHA-256; internal audit `63–65 ms`, median `64 ms`, unified `tcb_sha256=01cec616a7d7`) | 74.2 | **76.9** | 78.3 | 45.0 | `76.9, 74.2, 78.3` |
+| `./build/leadin verify-all --jobs=12` (100 receipts, 1,086 theorems, 35,709 union decls; median round: `build=406 ms`, `audit_export=12,581 ms`, `odin_kernel=13,930 ms`, internal `total=27,109 ms`) | 26,894.5 | **27,168.3** | 28,541.4 | 3,112.8 | `28541.4, 27168.3, 26894.5` |
+
+- **Takeaway:** Upgrading all 9 Stage 28 TinyQuery targets to post-fix universal safety proofs (`1,083 -> 1,086` audited theorems, `35,376 -> 35,709` union decls, `0` TCB changes) runs end-to-end Seatbelt `verify-all --jobs=12` in **`27.17 s` median** (`3,112.8 MiB` peak RSS, well under the `8,192 MiB` cap) and cryptographic CI `./build/leadin audit` in **`64 ms` internal** (`76.9 ms` wall median, within the `1.8 ms` A/B noise floor).
+

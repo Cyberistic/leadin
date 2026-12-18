@@ -215,166 +215,158 @@ theorem zigzag_bijection :
         zigzagDecode_bit u 63 (by omega), hne, hsub1]
       cases u.toBitVec.getLsbD i <;> cases u.toBitVec.getLsbD 0 <;> rfl
 
-/-! ## `ar_byte` Exact Spec & Negative-Pos Bug -/
+/-! ## `ar_byte` Universal UB-Freedom, Exact Spec, & Sticky Error Safety -/
 
-theorem ar_byte_exact_and_neg_pos_bug :
+theorem ar_byte_exact_universal_safety :
     (∀ (r : Avro_Reader),
-      0 ≤ r.pos.toInt →
       r.data.size ≤ i64MaxInt.toNat →
       ar_byte (some r) = .ok (let p := arByteSpec r; (p.1, some p.2))) ∧
-    (∀ (data : OdinSlice U8) (err : OdinString),
+    (∀ (r : Avro_Reader),
+      r.err ≠ #[] →
+      ar_byte (some r) = .ok ((0 : U8), some r)) ∧
+    (∀ (data : OdinSlice U8) (pos : I64),
+      pos.toInt < 0 →
       data.size ≤ i64MaxInt.toNat →
-      ar_byte (some { data := data, pos := (-1 : I64), err := err }) = .ub "slice index negative") := by
-  constructor
-  · intro r hpos0 hmax
+      ar_byte (some { data := data, pos := pos, err := #[] }) =
+        .ok ((0 : U8), some { data := data, pos := pos, err := errUnexpectedEof })) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro r hmax
     unfold ar_byte arByteSpec
     simp only [derefMut, result_bind_ok, result_pure]
-    rw [sliceLen_of_le r.data hmax, result_bind_ok]
-    have hti_len := int64_toInt_ofInt_nat hmax
-    by_cases hlt : r.pos.toInt.toNat < r.data.size
-    · have hnge : ¬ (r.pos >= Int64.ofInt (Int.ofNat r.data.size)) := by
-        intro h
-        have h' : Int64.ofInt (Int.ofNat r.data.size) ≤ r.pos := h
-        rw [Int64.le_iff_toInt_le, hti_len] at h'
-        omega
-      simp only [hnge, ↓reduceIte, hlt, ↓reduceDIte]
-      unfold sliceGet
-      have hnn : ¬ (r.pos.toInt < 0) := by omega
-      simp only [hnn, ↓reduceDIte, hlt, result_bind_ok, result_pure]
-    · have hge : r.pos >= Int64.ofInt (Int.ofNat r.data.size) := by
-        show Int64.ofInt (Int.ofNat r.data.size) ≤ r.pos
-        rw [Int64.le_iff_toInt_le, hti_len]
-        omega
-      simp only [hge, ↓reduceIte, hlt, ↓reduceDIte]
-      by_cases herr : (r.err == (#[] : OdinString)) = true
-      · simp only [herr, ↓reduceIte, result_bind_ok, result_pure]
+    by_cases herr : (r.err != (#[] : OdinString)) = true
+    · simp only [herr, ↓reduceIte, result_pure]
+    · simp only [herr, Bool.false_eq_true, ↓reduceIte]
+      by_cases hneg : r.pos.toInt < 0
+      · have hlt0 : r.pos < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hneg)
+        have hnot : ¬ (0 ≤ r.pos.toInt ∧ r.pos.toInt.toNat < r.data.size) := by omega
+        simp only [hlt0, ↓reduceIte, hnot, ↓reduceDIte, result_pure, result_bind_ok]
         rfl
-      · simp only [herr, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
-  · intro data err hmax
+      · have hnlt0 : ¬ (r.pos < (0 : I64)) := by
+          intro h; exact hneg (by simpa using Int64.lt_iff_toInt_lt.mp h)
+        simp only [hnlt0, ↓reduceIte, result_bind_ok, result_pure]
+        rw [sliceLen_of_le r.data hmax, result_bind_ok]
+        have hti_len := int64_toInt_ofInt_nat hmax
+        by_cases hlt : r.pos.toInt.toNat < r.data.size
+        · have hnge : ¬ (r.pos >= Int64.ofInt (Int.ofNat r.data.size)) := by
+            intro h
+            have h' : Int64.ofInt (Int.ofNat r.data.size) ≤ r.pos := h
+            rw [Int64.le_iff_toInt_le, hti_len] at h'
+            omega
+          have hcond : 0 ≤ r.pos.toInt ∧ r.pos.toInt.toNat < r.data.size := ⟨by omega, hlt⟩
+          simp only [hnge, decide_false, Bool.false_eq_true, ↓reduceIte, hcond, and_self, ↓reduceDIte, result_pure, result_bind_ok]
+          unfold sliceGet
+          simp only [hneg, ↓reduceDIte, hlt, result_bind_ok, result_pure]
+        · have hge : r.pos >= Int64.ofInt (Int.ofNat r.data.size) := by
+            show Int64.ofInt (Int.ofNat r.data.size) ≤ r.pos
+            rw [Int64.le_iff_toInt_le, hti_len]
+            omega
+          have hnot : ¬ (0 ≤ r.pos.toInt ∧ r.pos.toInt.toNat < r.data.size) := by omega
+          simp only [hge, decide_true, ↓reduceIte, hnot, ↓reduceDIte, result_pure, result_bind_ok]
+          rfl
+  · intro r herr
     unfold ar_byte
-    simp only [derefMut, result_bind_ok, result_pure]
-    rw [sliceLen_of_le data hmax, result_bind_ok]
-    have hti_len := int64_toInt_ofInt_nat hmax
-    have hm1 : (-1 : I64).toInt = -1 := by decide
-    have hnge : ¬ ((-1 : I64) >= Int64.ofInt (Int.ofNat data.size)) := by
-      intro h
-      have h' : Int64.ofInt (Int.ofNat data.size) ≤ (-1 : I64) := h
-      rw [Int64.le_iff_toInt_le, hti_len, hm1] at h'
-      omega
-    simp only [hnge, ↓reduceIte]
-    unfold sliceGet
-    simp [hm1, result_bind_ub]
+    simp only [derefMut, result_bind_ok, result_pure, bne_iff_ne.mpr herr, ↓reduceIte]
+  · intro data pos hneg hmax
+    unfold ar_byte
+    simp only [derefMut, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
+    have hlt0 : pos < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hneg)
+    simp only [hlt0, ↓reduceIte, result_pure, result_bind_ok]
+    rfl
 
-/-! ## `ar_bytes` Exact Spec, Signed `pos + n` Overflow Bug, & Negative-Pos Bug -/
+/-! ## `ar_bytes` Universal UB-Freedom, Exact Spec, & Signed-Overflow Safety -/
 
-theorem ar_bytes_exact_and_signed_overflow_bug :
+theorem ar_bytes_exact_universal_safety :
     (∀ (r : Avro_Reader) (n : I64),
-      0 ≤ r.pos.toInt →
       r.data.size ≤ i64MaxInt.toNat →
-      (0 ≤ n.toInt → r.pos.toInt + n.toInt ≤ i64MaxInt) →
       ar_bytes (some r) n = .ok (let p := arBytesSpec r n; (p.1, some p.2))) ∧
-    (∀ (data : OdinSlice U8) (pos : I64) (err : OdinString),
+    (∀ (r : Avro_Reader) (n : I64),
+      r.err ≠ #[] →
+      ar_bytes (some r) n = .ok (#[], some r)) ∧
+    (∀ (data : OdinSlice U8) (pos : I64),
       1 ≤ pos.toInt →
       data.size ≤ i64MaxInt.toNat →
-      ar_bytes (some { data := data, pos := pos, err := err }) (Int64.ofInt i64MaxInt) =
-        .ub "slice low > high") ∧
-    (∀ (data : OdinSlice U8) (err : OdinString),
+      ar_bytes (some { data := data, pos := pos, err := #[] }) (Int64.ofInt i64MaxInt) =
+        .ok (#[], some { data := data, pos := pos, err := errTruncatedBytes })) ∧
+    (∀ (data : OdinSlice U8) (pos n : I64),
+      pos.toInt < 0 →
       data.size ≤ i64MaxInt.toNat →
-      ar_bytes (some { data := data, pos := (-1 : I64), err := err }) (0 : I64) =
-        .ub "slice low index negative") := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro r n hpos0 hmax hnoov
+      ar_bytes (some { data := data, pos := pos, err := #[] }) n =
+        .ok (#[], some { data := data, pos := pos, err := errTruncatedBytes })) := by
+  have hExact : ∀ (r : Avro_Reader) (n : I64),
+      r.data.size ≤ i64MaxInt.toNat →
+      ar_bytes (some r) n = .ok (let p := arBytesSpec r n; (p.1, some p.2)) := by
+    intro r n hmax
     unfold ar_bytes arBytesSpec
     simp only [derefMut, result_bind_ok, result_pure]
-    by_cases hnlt : n.toInt < 0
-    · have hlt : n < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hnlt)
-      simp only [hlt, ↓reduceIte, result_pure, result_bind_ok, hnlt, decide_true, Bool.true_or]
-      by_cases herr : (r.err == (#[] : OdinString)) = true
-      · simp only [herr, ↓reduceIte, result_bind_ok, result_pure]; rfl
-      · simp only [herr, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
-    · have hnlt' : ¬ (n < (0 : I64)) := by
-        intro h; exact hnlt (by simpa using Int64.lt_iff_toInt_lt.mp h)
-      simp only [hnlt', ↓reduceIte, result_bind_ok, result_pure]
-      rw [sliceLen_of_le r.data hmax, result_bind_ok]
-      have hti_len := int64_toInt_ofInt_nat hmax
-      have hsum_le : r.pos.toInt + n.toInt ≤ i64MaxInt := hnoov (by omega)
-      have hadd_ti : (r.pos + n).toInt = r.pos.toInt + n.toInt := by
-        rw [Int64.toInt_add]
-        have hmax_eq : i64MaxInt = 2 ^ 63 - 1 := by decide
-        exact Int.bmod_eq_of_le (by omega) (by omega)
-      by_cases hov : r.pos.toInt + n.toInt > r.data.size
-      · have hgt : decide (r.pos + n > Int64.ofInt (Int.ofNat r.data.size)) = true := by
-          rw [decide_eq_true_iff]
-          show Int64.ofInt (Int.ofNat r.data.size) < r.pos + n
-          rw [Int64.lt_iff_toInt_lt, hti_len, hadd_ti]; omega
-        simp only [hgt, ↓reduceIte, hnlt, decide_false, hov, decide_true, Bool.false_or, result_pure, result_bind_ok]
-        by_cases herr : (r.err == (#[] : OdinString)) = true
-        · simp only [herr, ↓reduceIte, result_bind_ok, result_pure]; rfl
-        · simp only [herr, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
-      · have hngt : decide (r.pos + n > Int64.ofInt (Int.ofNat r.data.size)) = false := by
-          rw [decide_eq_false_iff_not]
-          intro h
-          have h' : Int64.ofInt (Int.ofNat r.data.size) < r.pos + n := h
-          rw [Int64.lt_iff_toInt_lt, hti_len, hadd_ti] at h'; omega
-        simp only [hngt, Bool.false_eq_true, ↓reduceIte, hnlt, decide_false, hov, Bool.or_self, result_pure, result_bind_ok]
-        unfold sliceSub
-        have h1 : ¬ (r.pos.toInt < 0) := by omega
-        have h2 : ¬ (r.pos.toInt > (r.pos + n).toInt) := by rw [hadd_ti]; omega
-        have htoNat : (r.pos + n).toInt.toNat = r.pos.toInt.toNat + n.toInt.toNat := by
-          rw [hadd_ti]; omega
-        have h3 : ¬ (r.pos.toInt.toNat + n.toInt.toNat > r.data.size) := by omega
-        simp only [h1, h2, htoNat, h3, ↓reduceIte, result_bind_ok, result_pure]
-  · -- CRITICAL REAL BUG: signed `r.pos + i64MaxInt` wraps negative, bypassing bounds check!
-    intro data pos err hpos1 hmax
+    by_cases herr : (r.err != (#[] : OdinString)) = true
+    · simp only [herr, ↓reduceIte, result_pure]
+    · simp only [herr, Bool.false_eq_true, ↓reduceIte]
+      by_cases hnlt : n.toInt < 0
+      · have hlt : n < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hnlt)
+        simp only [hlt, ↓reduceIte, hnlt, decide_true, Bool.true_or, result_pure, result_bind_ok]
+        rfl
+      · have hnlt' : ¬ (n < (0 : I64)) := by
+          intro h; exact hnlt (by simpa using Int64.lt_iff_toInt_lt.mp h)
+        simp only [hnlt', ↓reduceIte, hnlt, decide_false, Bool.false_or, result_pure, result_bind_ok]
+        by_cases hposlt : r.pos.toInt < 0
+        · have hplt : r.pos < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hposlt)
+          simp only [hplt, ↓reduceIte, hposlt, decide_true, Bool.true_or, result_pure, result_bind_ok]
+          rfl
+        · have hplt' : ¬ (r.pos < (0 : I64)) := by
+            intro h; exact hposlt (by simpa using Int64.lt_iff_toInt_lt.mp h)
+          simp only [hplt', ↓reduceIte, hposlt, decide_false, Bool.false_or, result_pure, result_bind_ok]
+          rw [sliceLen_of_le r.data hmax, result_bind_ok]
+          have hti_len := int64_toInt_ofInt_nat hmax
+          have hpos_le : r.pos.toInt ≤ 2 ^ 63 - 1 := by
+            have := r.pos.toBitVec.toInt_lt; change r.pos.toInt < 2 ^ 63 at this; omega
+          have hlen_lt : (r.data.size : Int) ≤ 2 ^ 63 - 1 := by
+            rw [i64MaxInt_toNat] at hmax; omega
+          have hsub_ti : (Int64.ofInt (Int.ofNat r.data.size) - r.pos).toInt = (r.data.size : Int) - r.pos.toInt := by
+            rw [Int64.toInt_sub, hti_len]
+            exact Int.bmod_eq_of_le (by omega) (by omega)
+          by_cases hov : n.toInt > (r.data.size : Int) - r.pos.toInt
+          · have hgt : decide (n > Int64.ofInt (Int.ofNat r.data.size) - r.pos) = true := by
+              rw [decide_eq_true_iff]
+              show Int64.ofInt (Int.ofNat r.data.size) - r.pos < n
+              rw [Int64.lt_iff_toInt_lt, hsub_ti]; omega
+            simp only [hgt, ↓reduceIte, hov, decide_true, result_pure, result_bind_ok]
+            rfl
+          · have hngt : decide (n > Int64.ofInt (Int.ofNat r.data.size) - r.pos) = false := by
+              rw [decide_eq_false_iff_not]
+              intro h
+              have h' : Int64.ofInt (Int.ofNat r.data.size) - r.pos < n := h
+              rw [Int64.lt_iff_toInt_lt, hsub_ti] at h'; omega
+            have hadd_ti : (r.pos + n).toInt = r.pos.toInt + n.toInt := by
+              rw [Int64.toInt_add]
+              exact Int.bmod_eq_of_le (by omega) (by omega)
+            simp only [hngt, Bool.false_eq_true, ↓reduceIte, hov, decide_false, result_pure, result_bind_ok]
+            unfold sliceSub
+            have h1 : ¬ (r.pos.toInt < 0) := by omega
+            have h2 : ¬ (r.pos.toInt > (r.pos + n).toInt) := by rw [hadd_ti]; omega
+            have htoNat : (r.pos + n).toInt.toNat = r.pos.toInt.toNat + n.toInt.toNat := by
+              rw [hadd_ti]; omega
+            have h3 : ¬ (r.pos.toInt.toNat + n.toInt.toNat > r.data.size) := by omega
+            simp only [h1, h2, htoNat, h3, ↓reduceIte, result_bind_ok, result_pure]
+  refine ⟨hExact, ?_, ?_, ?_⟩
+  · intro r n herr
     unfold ar_bytes
-    simp only [derefMut, result_bind_ok, result_pure]
+    simp only [derefMut, result_bind_ok, result_pure, bne_iff_ne.mpr herr, ↓reduceIte]
+  · intro data pos hpos1 hmax
+    rw [hExact _ _ hmax]
+    unfold arBytesSpec
     have hmax_ti : (Int64.ofInt i64MaxInt).toInt = 2 ^ 63 - 1 := by decide
-    have hnlt : ¬ (Int64.ofInt i64MaxInt < (0 : I64)) := by
-      intro h
-      have h' := Int64.lt_iff_toInt_lt.mp h
-      rw [hmax_ti] at h'
-      have : (0 : I64).toInt = 0 := rfl
-      omega
-    simp only [hnlt, ↓reduceIte, result_bind_ok, result_pure]
-    rw [sliceLen_of_le data hmax, result_bind_ok]
-    have hpos_le : pos.toInt ≤ 2 ^ 63 - 1 := by
-      have := pos.toBitVec.toInt_lt; change pos.toInt < 2 ^ 63 at this; omega
-    have hwrap : (pos + Int64.ofInt i64MaxInt).toInt = pos.toInt - 2 ^ 63 - 1 := by
-      rw [Int64.toInt_add, hmax_ti]
-      have hbmod : (pos.toInt + (2 ^ 63 - 1)).bmod (2 ^ 64) = (pos.toInt - 2 ^ 63 - 1).bmod (2 ^ 64) := by
-        have heq : pos.toInt + (2 ^ 63 - 1) = (pos.toInt - 2 ^ 63 - 1) + ((2 ^ 64 : Nat) : Int) := by omega
-        rw [heq, Int.add_bmod_right]
-      rw [hbmod]
-      exact Int.bmod_eq_of_le (by omega) (by omega)
-    have hti_len := int64_toInt_ofInt_nat hmax
-    have hngt : decide (pos + Int64.ofInt i64MaxInt > Int64.ofInt (Int.ofNat data.size)) = false := by
-      rw [decide_eq_false_iff_not]
-      intro h
-      have h' : Int64.ofInt (Int.ofNat data.size) < pos + Int64.ofInt i64MaxInt := h
-      rw [Int64.lt_iff_toInt_lt, hti_len, hwrap] at h'; omega
-    simp only [hngt, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
-    unfold sliceSub
-    have h1 : ¬ (pos.toInt < 0) := by omega
-    have h2 : pos.toInt > (pos + Int64.ofInt i64MaxInt).toInt := by rw [hwrap]; omega
-    simp only [h1, h2, ↓reduceIte, result_bind_ub]
-  · -- Negative `r.pos` OOB bug
-    intro data err hmax
-    unfold ar_bytes
-    simp only [derefMut, result_bind_ok, result_pure]
-    have hnlt : ¬ ((0 : I64) < (0 : I64)) := by decide
-    simp only [hnlt, ↓reduceIte, result_bind_ok, result_pure]
-    rw [sliceLen_of_le data hmax, result_bind_ok]
-    have hti_len := int64_toInt_ofInt_nat hmax
-    have hm1 : ((-1 : I64) + (0 : I64)).toInt = -1 := by decide
-    have hm1' : (-1 : I64).toInt = -1 := by decide
-    have hngt : decide ((-1 : I64) + (0 : I64) > Int64.ofInt (Int.ofNat data.size)) = false := by
-      rw [decide_eq_false_iff_not]
-      intro h
-      have h' : Int64.ofInt (Int.ofNat data.size) < (-1 : I64) + (0 : I64) := h
-      rw [Int64.lt_iff_toInt_lt, hti_len, hm1] at h'; omega
-    simp only [hngt, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
-    unfold sliceSub
-    simp [hm1', result_bind_ub]
+    have hlen_le : (data.size : Int) ≤ 2 ^ 63 - 1 := by rw [i64MaxInt_toNat] at hmax; omega
+    have hov : (Int64.ofInt i64MaxInt).toInt > (data.size : Int) - pos.toInt := by rw [hmax_ti]; omega
+    have hcond : (decide ((Int64.ofInt i64MaxInt).toInt < 0) || decide (pos.toInt < 0) ||
+        decide ((Int64.ofInt i64MaxInt).toInt > (data.size : Int) - pos.toInt)) = true := by
+      simp only [hov, decide_true, Bool.or_true]
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    rw [hcond]
+    rfl
+  · intro data pos n hneg hmax
+    rw [hExact _ _ hmax]
+    unfold arBytesSpec
+    simp [hneg]
 
 /-! ## Official `core:encoding/varint` ULEB128 Encoder & Decoder Round-Trip -/
 
@@ -943,14 +935,14 @@ private theorem zigzag_odin_encode_eq (v : I64) :
     intro h; omega
 
 theorem ar_zigzag_aw_zigzag_roundtrip (fuel : Nat) (hfuel : 10 ≤ fuel)
-    (v : I64) (pfx sfx : OdinSlice U8) (err : OdinString)
+    (v : I64) (pfx sfx : OdinSlice U8)
     (hmax : pfx.size + 10 + sfx.size ≤ i64MaxInt.toNat) :
     let enc := uleb128EncodeU64 (zigzagEncode v)
     ∃ out : OdinSlice U8,
       aw_zigzag fuel (some pfx) v = .ok (some out) ∧
       out = pfx ++ enc.toArray ∧
-      ar_zigzag (some { data := out ++ sfx, pos := Int64.ofInt (Int.ofNat pfx.size), err := err }) =
-        .ok (v, some { data := out ++ sfx, pos := Int64.ofInt (Int.ofNat out.size), err := err }) := by
+      ar_zigzag (some { data := out ++ sfx, pos := Int64.ofInt (Int.ofNat pfx.size), err := (#[] : OdinString) }) =
+        .ok (v, some { data := out ++ sfx, pos := Int64.ofInt (Int.ofNat out.size), err := (#[] : OdinString) }) := by
   have hrt := varint_uleb128_roundtrip_u64 fuel hfuel (zigzagEncode v)
     (Array.replicate 19 (0 : U8)) (by simp) sfx (by omega)
   rcases hrt with ⟨hlen1, hlen10, ⟨buf', henc_ok, hbuf'_sz, hbuf'_ext⟩, hdec_ok⟩
@@ -981,10 +973,20 @@ theorem ar_zigzag_aw_zigzag_roundtrip (fuel : Nat) (hfuel : 10 ≤ fuel)
         hbuf'_ext, result_bind_ok]
     simp [derefMut, result_bind_ok, result_pure]
   · unfold ar_zigzag
-    simp only [derefMut, result_bind_ok, result_pure]
+    simp only [derefMut, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
     let full := pfx ++ (uleb128EncodeU64 (zigzagEncode v)).toArray ++ sfx
     have hfull_max : full.size ≤ i64MaxInt.toNat := by simp [full]; omega
-    rw [sliceLen_of_le full hfull_max, result_bind_ok]
+    have hpos_nn : ¬ (Int64.ofInt (Int.ofNat pfx.size) < (0 : I64)) := by
+      intro h; have h' := Int64.lt_iff_toInt_lt.mp h
+      rw [int64_toInt_ofInt_nat (by omega)] at h'
+      have : (0 : I64).toInt = 0 := rfl; omega
+    have hpos_nge : ¬ (Int64.ofInt (Int.ofNat pfx.size) >= Int64.ofInt (Int.ofNat full.size)) := by
+      intro h; have h' : Int64.ofInt (Int.ofNat full.size) ≤ Int64.ofInt (Int.ofNat pfx.size) := h
+      rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hfull_max, int64_toInt_ofInt_nat (by omega)] at h'
+      have hsz_gt : pfx.size < full.size := by simp [full]; omega
+      omega
+    rw [sliceLen_of_le full hfull_max]
+    simp only [hpos_nn, hpos_nge, decide_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
     rw [sliceSub_ofNat full (by simp [full]) (Nat.le_refl _) hfull_max, result_bind_ok]
     have hext : full.extract pfx.size full.size = (uleb128EncodeU64 (zigzagEncode v)).toArray ++ sfx := by
       apply Array.ext
@@ -1041,7 +1043,7 @@ theorem ar_string_aw_string_roundtrip (fuel : Nat) (hfuel : 10 ≤ fuel)
         .ok (s, some { data := out ++ sfx, pos := Int64.ofInt (Int.ofNat out.size), err := (#[] : OdinString) }) := by
   have hs_max : s.size ≤ i64MaxInt.toNat := by omega
   obtain ⟨mid, haw_zz, hmid_eq, har_zz⟩ :=
-    ar_zigzag_aw_zigzag_roundtrip fuel hfuel (Int64.ofInt (Int.ofNat s.size)) pfx (s ++ sfx) #[]
+    ar_zigzag_aw_zigzag_roundtrip fuel hfuel (Int64.ofInt (Int.ofNat s.size)) pfx (s ++ sfx)
       (by simp; omega)
   have hmid_sz : mid.size = pfx.size + (uleb128EncodeU64 (zigzagEncode (Int64.ofInt (Int.ofNat s.size)))).length := by
     simp [hmid_eq]
@@ -1061,14 +1063,10 @@ theorem ar_string_aw_string_roundtrip (fuel : Nat) (hfuel : 10 ≤ fuel)
     have hassoc : (mid ++ s) ++ sfx = mid ++ (s ++ sfx) := Array.append_assoc
     rw [hassoc, har_zz, result_bind_ok]
     simp only [derefMut, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
-    have har_b := ar_bytes_exact_and_signed_overflow_bug.1
+    have har_b := ar_bytes_exact_universal_safety.1
       { data := mid ++ (s ++ sfx), pos := Int64.ofInt (Int.ofNat mid.size), err := #[] }
       (Int64.ofInt (Int.ofNat s.size))
-      (by rw [int64_toInt_ofInt_nat (by omega)]; omega)
       (by simp; omega)
-      (by intro _; rw [int64_toInt_ofInt_nat (by omega), int64_toInt_ofInt_nat hs_max];
-          have : i64MaxInt = ((2 ^ 63 - 1 : Nat) : Int) := by decide
-          rw [i64MaxInt_toNat] at hmax; omega)
     rw [har_b, result_bind_ok]
     have hmid_ti := int64_toInt_ofInt_nat (n := mid.size) (by omega)
     have hs_ti := int64_toInt_ofInt_nat hs_max
@@ -1078,9 +1076,11 @@ theorem ar_string_aw_string_roundtrip (fuel : Nat) (hfuel : 10 ≤ fuel)
          { data := mid ++ (s ++ sfx), pos := Int64.ofInt (Int.ofNat mid.size) + Int64.ofInt (Int.ofNat s.size), err := #[] }) := by
       unfold arBytesSpec
       have hcond : (decide ((Int64.ofInt (Int.ofNat s.size)).toInt < 0) ||
-          decide ((Int64.ofInt (Int.ofNat mid.size)).toInt + (Int64.ofInt (Int.ofNat s.size)).toInt >
-            ↑(mid ++ (s ++ sfx)).size)) = false := by
+          decide ((Int64.ofInt (Int.ofNat mid.size)).toInt < 0) ||
+          decide ((Int64.ofInt (Int.ofNat s.size)).toInt >
+            ↑(mid ++ (s ++ sfx)).size - (Int64.ofInt (Int.ofNat mid.size)).toInt)) = false := by
         rw [hmid_ti, hs_ti]; simp; omega
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
       rw [hcond]
       simp only [Bool.false_eq_true, ↓reduceIte, hmid_ti, hs_ti, Int.toNat_natCast]
     rw [hspec]
@@ -1148,33 +1148,37 @@ private theorem varint_decode_buf_eval (buf : OdinSlice U8) (hne : 0 < buf.size)
     | ret r => rfl
     | done st => rfl
 
-private theorem ar_zigzag_eval_concrete (buf : OdinSlice U8) (err : OdinString)
-    (hmax : buf.size ≤ i64MaxInt.toNat) (res : U128 × I64 × varint_Error)
+private theorem ar_zigzag_eval_concrete (buf : OdinSlice U8)
+    (hne : 0 < buf.size) (hmax : buf.size ≤ i64MaxInt.toNat) (res : U128 × I64 × varint_Error)
     (hdec : varint_decode_uleb128_buffer buf = .ok res) :
-    ar_zigzag (some (Avro_Reader.mk buf 0 err)) =
+    ar_zigzag (some (Avro_Reader.mk buf 0 #[])) =
       (if (((res.2.2 != varint_Error.None) || (res.2.1 > (10 : I64))) || (res.1 > u64ToU128 (18446744073709551615 : U64))) then
          .ok (0, some (Avro_Reader.mk buf 0
-           (if err == #[] then (if res.2.2 == varint_Error.Buffer_Too_Small then errUnexpectedEof else errVarintOverflow) else err)))
+           (if res.2.2 == varint_Error.Buffer_Too_Small then errUnexpectedEof else errVarintOverflow)))
        else do
          let v := u128ToU64 res.1
          let shr ← u64Shr v (1 : U64)
-         .ok (u64ToI64 shr ^^^ -u64ToI64 (v &&& (1 : U64)), some (Avro_Reader.mk buf ((0 : I64) + res.2.1) err))) := by
+         .ok (u64ToI64 shr ^^^ -u64ToI64 (v &&& (1 : U64)), some (Avro_Reader.mk buf ((0 : I64) + res.2.1) #[]))) := by
   unfold ar_zigzag
-  simp only [derefMut, result_bind_ok, result_pure]
+  simp only [derefMut, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
+  have h0lt : ¬ ((0 : I64) < (0 : I64)) := by decide
+  have h0ge : ¬ ((0 : I64) >= Int64.ofInt (Int.ofNat buf.size)) := by
+    intro h; have h' : Int64.ofInt (Int.ofNat buf.size) ≤ (0 : I64) := h
+    rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hmax] at h'
+    have : (0 : I64).toInt = 0 := rfl; omega
   have hsub0 : sliceSub buf (0 : I64) (Int64.ofInt (Int.ofNat buf.size)) = .ok buf := by
     have := sliceSub_ofNat buf (lo := 0) (hi := buf.size) (by omega) (Nat.le_refl _) hmax
     rw [Array.extract_eq_self_iff.mpr (Or.inr ⟨rfl, Nat.le_refl _⟩)] at this
     exact this
-  rw [sliceLen_of_le buf hmax, result_bind_ok, hsub0, result_bind_ok, hdec, result_bind_ok]
+  rw [sliceLen_of_le buf hmax]
+  simp only [h0lt, h0ge, decide_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
+  rw [hsub0, result_bind_ok, hdec, result_bind_ok]
   by_cases hfail : (((res.2.2 != varint_Error.None) || (res.2.1 > (10 : I64))) || (res.1 > u64ToU128 (18446744073709551615 : U64))) = true
-  · simp only [hfail, ↓reduceIte]
-    by_cases herr : (err == #[]) = true
-    · simp only [herr, ↓reduceIte, result_bind_ok, result_pure]
-      cases res.2.2 <;> rfl
-    · simp only [herr, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
+  · simp only [hfail, ↓reduceIte, result_bind_ok, result_pure]
+    cases res.2.2 <;> rfl
   · simp only [hfail, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
 
-theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
+theorem ar_zigzag_and_ar_string_safety_vectors :
     -- 1. Truncation on empty buffer sets `avro: unexpected EOF`
     ar_zigzag (some { data := #[], pos := 0, err := #[] }) =
       .ok (0, some { data := #[], pos := 0, err := errUnexpectedEof }) ∧
@@ -1190,13 +1194,18 @@ theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
     -- 5. Negative zigzag length (`0x01` -> -1) in `ar_string` sets `avro: truncated bytes`
     ar_string (some { data := #[0x01], pos := 0, err := #[] }) =
       .ok (#[], some { data := #[0x01], pos := 1, err := errTruncatedBytes }) ∧
-    -- 6. Sticky error: pre-existing error is preserved (not overwritten) on EOF
-    ar_zigzag (some { data := #[], pos := 0, err := #[69] }) =
-      .ok (0, some { data := #[], pos := 0, err := #[69] }) ∧
-    -- 7. CRITICAL REAL BUG: 10-byte untrusted Avro payload encoding `n = i64Max` crashes `ar_string` with UB!
+    -- 6. Universal sticky error: pre-existing error stops cursor advance without modifying `r`
+    (∀ (r : Avro_Reader), r.err ≠ #[] → ar_zigzag (some r) = .ok (0, some r)) ∧
+    -- 7. Universal negative/OOB `pos` safety for `ar_zigzag` (no slice panic)
+    (∀ (data : OdinSlice U8) (pos : I64),
+      data.size ≤ i64MaxInt.toNat →
+      (pos.toInt < 0 ∨ pos.toInt ≥ (data.size : Int)) →
+      ar_zigzag (some { data := data, pos := pos, err := #[] }) =
+        .ok (0, some { data := data, pos := pos, err := errUnexpectedEof })) ∧
+    -- 8. Post-fix safety: 10-byte untrusted Avro payload encoding `n = i64Max` cleanly sets `errTruncatedBytes` (no UB!)
     ar_string (some { data := #[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01], pos := 0, err := #[] }) =
-      .ub "slice low > high" := by
-  refine ⟨by decide, ?_, ?_, ?_, ?_, by decide, ?_⟩
+      .ok (#[], some { data := #[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01], pos := 10, err := errTruncatedBytes }) := by
+  refine ⟨by decide, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · -- #2: #[0x80]
     have hdec : varint_decode_uleb128_buffer #[0x80] = .ok ((0 : U128), (0 : I64), varint_Error.Buffer_Too_Small) := by
       rw [varint_decode_buf_eval _ (by decide) (by decide)]
@@ -1204,7 +1213,7 @@ theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
       have h0 : varint_decode_uleb128_byte ((#[(0x80 : U8)])[0]'(by decide)) 0 0 = .ok (0, 1, varint_Error.Buffer_Too_Small) := by decide
       rw [h0]; simp only [result_bind_ok, result_pure, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
       rw [sliceLoopAux]; simp [show ¬ (1 < (#[(0x80 : U8)]).size) by decide]
-    rw [ar_zigzag_eval_concrete _ _ (by decide) _ hdec]; decide
+    rw [ar_zigzag_eval_concrete _ (by decide) (by decide) _ hdec]; decide
   · -- #3: 10th-byte overflow (0x02 at byte 10 -> 2^64)
     let b : OdinSlice U8 := #[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]
     have hstep : ∀ (k : Nat) (hk : k < 9),
@@ -1249,7 +1258,7 @@ theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
       rw [sliceLoopAux]; simp only [show 9 < b.size by decide, ↓reduceDIte]
       have hlast : varint_decode_uleb128_byte (b[9]'(by decide)) (Int64.ofInt (Int.ofNat 9)) 0 = .ok (U128.ofNat (2 ^ 64), 10, varint_Error.None) := by decide
       rw [hlast]; simp [result_bind_ok, result_pure]
-    rw [ar_zigzag_eval_concrete b _ (by decide) _ hdec]; decide
+    rw [ar_zigzag_eval_concrete b (by decide) (by decide) _ hdec]; decide
   · -- #4: 11-byte overlong varint
     let b : OdinSlice U8 := #[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]
     have hstep : ∀ (k : Nat) (hk : k < 10),
@@ -1295,9 +1304,9 @@ theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
       rw [sliceLoopAux]; simp only [show 10 < b.size by decide, ↓reduceDIte]
       have hlast : varint_decode_uleb128_byte (b[10]'(by decide)) (Int64.ofInt (Int.ofNat 10)) 0 = .ok (0, 11, varint_Error.None) := by decide
       rw [hlast]; simp [result_bind_ok, result_pure]
-    rw [ar_zigzag_eval_concrete b _ (by decide) _ hdec]; decide
+    rw [ar_zigzag_eval_concrete b (by decide) (by decide) _ hdec]; decide
   · -- #5: negative length #[0x01] -> -1 -> errTruncatedBytes
-    have hrt := ar_zigzag_aw_zigzag_roundtrip 10 (Nat.le_refl 10) (-1 : I64) #[] #[] #[] (by decide)
+    have hrt := ar_zigzag_aw_zigzag_roundtrip 10 (Nat.le_refl 10) (-1 : I64) #[] #[] (by decide)
     rcases hrt with ⟨out, _, hout_eq, hzz⟩
     have hout : out = #[0x01] := by rw [hout_eq]; decide
     rw [hout] at hzz
@@ -1307,8 +1316,29 @@ theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
     unfold ar_string
     dsimp only
     rw [hzz']; decide
-  · -- #7: CRITICAL REAL BUG — 10-byte payload encoding i64Max crashes `ar_string` with UB!
-    have hrt := ar_zigzag_aw_zigzag_roundtrip 10 (Nat.le_refl 10) (Int64.ofInt i64MaxInt) #[] #[] #[] (by decide)
+  · -- #6: universal sticky error preservation
+    intro r herr
+    unfold ar_zigzag
+    simp only [derefMut, bne_iff_ne.mpr herr, ↓reduceIte, result_bind_ok, result_pure]
+  · -- #7: universal negative / OOB pos safety
+    intro data pos hmax hbad
+    unfold ar_zigzag
+    simp only [derefMut, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
+    rcases hbad with hneg | hge
+    · have hlt0 : pos < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hneg)
+      simp only [hlt0, ↓reduceIte, result_pure, result_bind_ok]; rfl
+    · by_cases hneg : pos.toInt < 0
+      · have hlt0 : pos < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by simpa using hneg)
+        simp only [hlt0, ↓reduceIte, result_pure, result_bind_ok]; rfl
+      · have hnlt0 : ¬ (pos < (0 : I64)) := by
+          intro h; exact hneg (by simpa using Int64.lt_iff_toInt_lt.mp h)
+        rw [sliceLen_of_le data hmax]
+        have hge' : pos >= Int64.ofInt (Int.ofNat data.size) := by
+          show Int64.ofInt (Int.ofNat data.size) ≤ pos
+          rw [Int64.le_iff_toInt_le, int64_toInt_ofInt_nat hmax]; omega
+        simp only [hnlt0, hge', ↓reduceIte, result_pure, result_bind_ok]; rfl
+  · -- #8: Post-fix safety — 10-byte payload encoding i64Max cleanly sets `errTruncatedBytes`!
+    have hrt := ar_zigzag_aw_zigzag_roundtrip 10 (Nat.le_refl 10) (Int64.ofInt i64MaxInt) #[] #[] (by decide)
     rcases hrt with ⟨out, _, hout_eq, hzz⟩
     have hout : out = #[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01] := by
       rw [hout_eq]; decide
@@ -1320,7 +1350,8 @@ theorem ar_zigzag_overflow_truncation_and_ar_string_crash_bug :
     dsimp only
     rw [hzz', result_bind_ok]
     simp only [derefMut, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
-    rw [ar_bytes_exact_and_signed_overflow_bug.2.1 _ (10 : I64) #[] (by decide) (by decide), result_bind_ub]
+    rw [ar_bytes_exact_universal_safety.2.2.1 _ (10 : I64) (by decide) (by decide), result_bind_ok]
+    decide
 
 /-! ## `zstd_frame_content_size` Universal UB-Freedom, Exact Spec, & Signed Wraparound -/
 
@@ -1370,269 +1401,429 @@ private theorem sliceLoadU64LE_extract0 (src : OdinSlice U8) {pos : Nat} (hpos :
   have hsz : 0 + 8 ≤ (src.extract pos src.size).size := by simp; omega
   simp only [h0, ↓reduceIte, h0n, hsz, ↓reduceDIte, hpos, Array.getElem_extract, Nat.add_zero]
 
-theorem zstd_frame_content_size_exact_no_ub_and_signed_wrap :
+private theorem u8_and8_ne0 (b : U8) :
+    ((b &&& (8 : U8)) != (0 : U8)) = ((b.toNat / 8) % 2 != 0) := by
+  have h8 : ∀ i : Nat, i < 8 → (8 : U8).toBitVec.getLsbD i = decide (i = 3) := by
+    intro i hi
+    have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
+    rcases hcases with rfl|rfl|rfl|rfl|rfl|rfl|rfl|rfl <;> decide
+  have hb3 : b.toBitVec.getLsbD 3 = decide ((b.toNat / 8) % 2 = 1) := by
+    have htb : b.toBitVec.getLsbD 3 = b.toNat.testBit 3 := by rfl
+    rw [htb, Nat.testBit_eq_decide_div_mod_eq]
+  by_cases hz : (b.toNat / 8) % 2 = 0
+  · have h0 : (b &&& (8 : U8)) = (0 : U8) := by
+      apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+      rw [UInt8.toBitVec_and, BitVec.getLsbD_and, h8 i hi]
+      have hz0 : (0 : U8).toBitVec.getLsbD i = false := BitVec.getLsbD_zero
+      rw [hz0]
+      by_cases hi3 : i = 3
+      · subst hi3; rw [hb3]; simp [hz]
+      · simp [hi3]
+    simp [h0, hz]
+  · have h1 : (b.toNat / 8) % 2 = 1 := by omega
+    have hne : (b &&& (8 : U8)) ≠ (0 : U8) := by
+      intro heq
+      have hg := congrArg (fun x : U8 => x.toBitVec.getLsbD 3) heq
+      rw [UInt8.toBitVec_and, BitVec.getLsbD_and, h8 3 (by omega), hb3] at hg
+      have hz0 : (0 : U8).toBitVec.getLsbD 3 = false := BitVec.getLsbD_zero
+      rw [hz0] at hg
+      simp [h1] at hg
+    rw [bne_iff_ne.mpr hne, bne_iff_ne.mpr hz]
+
+private theorem u64LEAt_lt (src : OdinSlice U8) (pos : Nat) :
+    u64LEAt src pos < 2 ^ 64 := by
+  unfold u64LEAt
+  by_cases h : pos + 8 ≤ src.size
+  · simp only [h, ↓reduceDIte]
+    have h0 : (src[pos]'(by omega)).toNat < 256 := (src[pos]'(by omega)).toBitVec.isLt
+    have h1 : (src[pos + 1]'(by omega)).toNat < 256 := (src[pos + 1]'(by omega)).toBitVec.isLt
+    have h2 : (src[pos + 2]'(by omega)).toNat < 256 := (src[pos + 2]'(by omega)).toBitVec.isLt
+    have h3 : (src[pos + 3]'(by omega)).toNat < 256 := (src[pos + 3]'(by omega)).toBitVec.isLt
+    have h4 : (src[pos + 4]'(by omega)).toNat < 256 := (src[pos + 4]'(by omega)).toBitVec.isLt
+    have h5 : (src[pos + 5]'(by omega)).toNat < 256 := (src[pos + 5]'(by omega)).toBitVec.isLt
+    have h6 : (src[pos + 6]'(by omega)).toNat < 256 := (src[pos + 6]'(by omega)).toBitVec.isLt
+    have h7 : (src[pos + 7]'(by omega)).toNat < 256 := (src[pos + 7]'(by omega)).toBitVec.isLt
+    omega
+  · simp [h]
+
+private theorem zstdFcsSpec_nonneg (src : OdinSlice U8) (fcs : I64)
+    (h : zstdFcsSpec src = (fcs, true)) : 0 ≤ fcs.toInt := by
+  unfold zstdFcsSpec at h
+  by_cases h6 : src.size < 6
+  · simp [h6] at h
+  · simp only [h6, ↓reduceDIte] at h
+    by_cases hmag : (u32LEAt src 0 != 0xFD2FB528) = true
+    · simp [hmag] at h
+    · simp only [hmag, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases hres : (((src[4]'(by omega)).toNat / 8) % 2 != 0) = true
+      · simp [hres] at h
+      · simp only [hres, Bool.false_eq_true, ↓reduceIte] at h
+        let singleSeg := ((src[4]'(by omega)).toNat / 32 % 2 != 0)
+        let pos := 5 + (if singleSeg = true then 0 else 1) + zstdDictFieldSize ((src[4]'(by omega)).toNat % 4)
+        have hfcs_cases : (src[4]'(by omega)).toNat / 64 = 0 ∨ (src[4]'(by omega)).toNat / 64 = 1 ∨
+            (src[4]'(by omega)).toNat / 64 = 2 ∨ (src[4]'(by omega)).toNat / 64 = 3 := by
+          have : (src[4]'(by omega)).toNat < 256 := (src[4]'(by omega)).toBitVec.isLt; omega
+        rcases hfcs_cases with hf | hf | hf | hf
+        · simp only [hf] at h
+          change (if h' : singleSeg = true ∧ pos + 1 ≤ src.size then
+            (Int64.ofInt (Int.ofNat (src[pos]'(by omega)).toNat), true) else ((0 : I64), false)) = (fcs, true) at h
+          by_cases hcond : singleSeg = true ∧ pos + 1 ≤ src.size
+          · simp only [hcond, and_self, ↓reduceDIte, Prod.mk.injEq] at h
+            rw [← h.1]
+            have hb : (src[pos]'(by omega)).toNat < 256 := (src[pos]'(by omega)).toBitVec.isLt
+            rw [int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+          · simp [hcond] at h
+        · simp only [hf] at h
+          change (if pos + 2 ≤ src.size then
+            (Int64.ofInt (Int.ofNat (u16LEAt src pos + 256)), true) else ((0 : I64), false)) = (fcs, true) at h
+          by_cases hfit : pos + 2 ≤ src.size
+          · simp only [hfit, ↓reduceIte, Prod.mk.injEq] at h
+            rw [← h.1]
+            have h16 : u16LEAt src pos < 2 ^ 16 := by
+              unfold u16LEAt; simp only [hfit, ↓reduceDIte]
+              have h0 : (src[pos]'(by omega)).toNat < 256 := (src[pos]'(by omega)).toBitVec.isLt
+              have h1 : (src[pos + 1]'(by omega)).toNat < 256 := (src[pos + 1]'(by omega)).toBitVec.isLt
+              omega
+            rw [int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+          · simp [hfit] at h
+        · simp only [hf] at h
+          change (if pos + 4 ≤ src.size then
+            (Int64.ofInt (Int.ofNat (u32LEAt src pos)), true) else ((0 : I64), false)) = (fcs, true) at h
+          by_cases hfit : pos + 4 ≤ src.size
+          · simp only [hfit, ↓reduceIte, Prod.mk.injEq] at h
+            rw [← h.1]
+            have h32 : u32LEAt src pos < 2 ^ 32 := by
+              unfold u32LEAt; simp only [hfit, ↓reduceDIte]
+              have h0 : (src[pos]'(by omega)).toNat < 256 := (src[pos]'(by omega)).toBitVec.isLt
+              have h1 : (src[pos + 1]'(by omega)).toNat < 256 := (src[pos + 1]'(by omega)).toBitVec.isLt
+              have h2 : (src[pos + 2]'(by omega)).toNat < 256 := (src[pos + 2]'(by omega)).toBitVec.isLt
+              have h3 : (src[pos + 3]'(by omega)).toNat < 256 := (src[pos + 3]'(by omega)).toBitVec.isLt
+              omega
+            rw [int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+          · simp [hfit] at h
+        · simp only [hf] at h
+          change (if pos + 8 ≤ src.size then
+            if u64LEAt src pos > i64MaxInt.toNat then ((0 : I64), false)
+            else (Int64.ofInt (Int.ofNat (u64LEAt src pos)), true)
+            else ((0 : I64), false)) = (fcs, true) at h
+          by_cases hfit : pos + 8 ≤ src.size
+          · simp only [hfit, ↓reduceIte] at h
+            by_cases hov : u64LEAt src pos > i64MaxInt.toNat
+            · simp [hov] at h
+            · simp only [hov, ↓reduceIte, Prod.mk.injEq] at h
+              rw [← h.1, int64_toInt_ofInt_nat (by omega)]; omega
+          · simp [hfit] at h
+
+theorem zstd_frame_content_size_exact_and_nonneg_safety :
     (∀ (src : OdinSlice U8),
       src.size ≤ i64MaxInt.toNat →
       zstd_frame_content_size src = .ok (zstdFcsSpec src)) ∧
-    -- Concrete vectors for all 4 fcs_flag modes (0..3) + error cases + bit-63 signed wraparound
+    -- Universal non-negativity invariant: any accepted frame content size is non-negative (`0 ≤ fcs`)
+    (∀ (src : OdinSlice U8) (fcs : I64),
+      src.size ≤ i64MaxInt.toNat →
+      zstd_frame_content_size src = .ok (fcs, true) →
+      0 ≤ fcs.toInt) ∧
+    -- Concrete vectors for all 4 fcs_flag modes + error cases + bit-63 rejected + reserved bit 3 rejected
     zstd_frame_content_size #[0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x2A] = .ok ((42 : I64), true) ∧
     zstd_frame_content_size #[0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x2A] = .ok ((0 : I64), false) ∧
     zstd_frame_content_size #[0x28, 0xB5, 0x2F, 0xFD, 0x60, 0x01, 0x00] = .ok ((257 : I64), true) ∧
     zstd_frame_content_size #[0x28, 0xB5, 0x2F, 0xFD, 0xA0, 0x78, 0x56, 0x34, 0x12] = .ok ((0x12345678 : I64), true) ∧
     zstd_frame_content_size #[0x28, 0xB5, 0x2F, 0xFD, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80] =
-      .ok (Int64.ofInt i64MinInt, true) := by
-  refine ⟨?_, by decide, by decide, by decide, by decide, by decide⟩
-  intro src hmax
-  unfold zstd_frame_content_size zstdFcsSpec
-  rw [sliceLen_of_le src hmax, result_bind_ok]
-  by_cases h6 : src.size < 6
-  · have hlt : Int64.ofInt (Int.ofNat src.size) < (6 : I64) := by
-      rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax]
-      have : (6 : I64).toInt = 6 := rfl; omega
-    simp only [hlt, ↓reduceIte, h6, ↓reduceDIte, result_pure]
-  · have hnlt : ¬ (Int64.ofInt (Int.ofNat src.size) < (6 : I64)) := by
-      rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax]
-      have : (6 : I64).toInt = 6 := rfl; omega
-    simp only [hnlt, ↓reduceIte, h6, ↓reduceDIte, result_bind_ok]
-    have hsub0 : sliceSub src (0 : I64) (Int64.ofInt (Int.ofNat src.size)) = .ok (src.extract 0 src.size) :=
-      sliceSub_ofNat src (lo := 0) (hi := src.size) (by omega) (Nat.le_refl _) hmax
-    rw [hsub0, result_bind_ok, sliceLoadU32LE_extract0 src (by omega), result_bind_ok]
-    have hmagic_lt : u32LEAt src 0 < 2 ^ 32 := by
-      unfold u32LEAt; simp only [show 0 + 4 ≤ src.size by omega, ↓reduceDIte, Nat.zero_add]
-      have h0 : (src[0]'(by omega)).toNat < 256 := (src[0]'(by omega)).toBitVec.isLt
-      have h1 : (src[1]'(by omega)).toNat < 256 := (src[1]'(by omega)).toBitVec.isLt
-      have h2 : (src[2]'(by omega)).toNat < 256 := (src[2]'(by omega)).toBitVec.isLt
-      have h3 : (src[3]'(by omega)).toNat < 256 := (src[3]'(by omega)).toBitVec.isLt
-      omega
-    have hmagic_iff : (UInt32.ofNat (u32LEAt src 0) != (4247762216 : U32)) =
-        (u32LEAt src 0 != 0xFD2FB528) := by
-      by_cases hm : u32LEAt src 0 = 0xFD2FB528
-      · rw [hm]; decide
-      · have hne : UInt32.ofNat (u32LEAt src 0) ≠ (4247762216 : U32) := by
-          intro heq
-          have := congrArg UInt32.toNat heq
-          rw [UInt32.toNat_ofNat', Nat.mod_eq_of_lt hmagic_lt] at this
-          have : (4247762216 : U32).toNat = 0xFD2FB528 := rfl
-          omega
-        rw [bne_iff_ne.mpr hne, bne_iff_ne.mpr hm]
-    rw [hmagic_iff]
-    by_cases hmag : (u32LEAt src 0 != 0xFD2FB528) = true
-    · simp [hmag, result_pure]
-    · simp only [hmag, Bool.false_eq_true, ↓reduceIte]
-      -- sliceGet src 4
-      unfold sliceGet
-      have h4_ti : (4 : I64).toInt = 4 := rfl
-      have h4_nn : ¬ ((4 : I64).toInt < 0) := by decide
-      have h4_n : (4 : I64).toInt.toNat = 4 := rfl
-      have h4_lt : 4 < src.size := by omega
-      simp only [h4_nn, ↓reduceDIte, h4_n, h4_lt, result_bind_ok]
-      let fhd := src[4]'(by omega)
-      have hfhd_lt : fhd.toNat < 256 := fhd.toBitVec.isLt
-      unfold u8Shr
-      have h6_ok : ¬ ((6 : U8).toNat >= 8) := by decide
-      have h5_ok : ¬ ((5 : U8).toNat >= 8) := by decide
-      simp only [h6_ok, h5_ok, ↓reduceIte, result_bind_ok]
-      have hss_eq : (((fhd >>> (5 : U8)) &&& (1 : U8)) != (0 : U8)) = ((fhd.toNat / 32) % 2 != 0) := by
-        have h1 := u8_shr5_and1 fhd
-        by_cases hz : (fhd.toNat / 32) % 2 = 0
-        · have : ((fhd >>> (5 : U8)) &&& (1 : U8)) = (0 : U8) := by
-            apply UInt8.toNat_inj.mp; rw [h1, hz]; rfl
-          simp [this, hz]
-        · have hne : ((fhd >>> (5 : U8)) &&& (1 : U8)) ≠ (0 : U8) := by
-            intro heq; have := congrArg UInt8.toNat heq; rw [h1] at this
-            have : (0 : U8).toNat = 0 := rfl; omega
-          rw [bne_iff_ne.mpr hne, bne_iff_ne.mpr hz]
-      dsimp only [fhd] at hss_eq
-      rw [hss_eq]
-      -- dict_sizes lookup
-      unfold fixedGet u8ToU64
-      have hdict_nat : (fhd &&& (3 : U8)).toUInt64.toNat = fhd.toNat % 4 := by
-        rw [UInt8.toNat_toUInt64, u8_and3]
-      have hdict_lt : (fhd &&& (3 : U8)).toUInt64.toNat < 4 := by rw [hdict_nat]; omega
-      dsimp only [fhd] at hdict_nat hdict_lt
-      simp only [hdict_lt, ↓reduceDIte, result_bind_ok]
-      have hdict_val : (#v[(0 : I64), (1 : I64), (2 : I64), (4 : I64)])[(src[4]'(by omega) &&& (3 : U8)).toUInt64.toNat]'hdict_lt =
-          Int64.ofInt (Int.ofNat (zstdDictFieldSize ((src[4]'(by omega)).toNat % 4))) := by
-        have hcases : (src[4]'(by omega)).toNat % 4 = 0 ∨ (src[4]'(by omega)).toNat % 4 = 1 ∨
-            (src[4]'(by omega)).toNat % 4 = 2 ∨ (src[4]'(by omega)).toNat % 4 = 3 := by omega
-        rcases hcases with h | h | h | h
-        · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
-        · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
-        · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
-        · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
-      rw [hdict_val]
-      let singleSeg := ((fhd.toNat / 32) % 2 != 0)
-      let posNat := 5 + (if singleSeg then 0 else 1) + zstdDictFieldSize (fhd.toNat % 4)
-      have hpos_le10 : posNat ≤ 10 := by
-        have hds : zstdDictFieldSize (fhd.toNat % 4) ≤ 4 := by
-          unfold zstdDictFieldSize; split <;> omega
-        have hss : (if singleSeg then 0 else 1) ≤ 1 := by split <;> omega
+      .ok ((0 : I64), false) ∧
+    zstd_frame_content_size #[0x28, 0xB5, 0x2F, 0xFD, 0x28, 0x2A] = .ok ((0 : I64), false) := by
+  have hExact : ∀ (src : OdinSlice U8),
+      src.size ≤ i64MaxInt.toNat →
+      zstd_frame_content_size src = .ok (zstdFcsSpec src) := by
+    intro src hmax
+    unfold zstd_frame_content_size zstdFcsSpec
+    rw [sliceLen_of_le src hmax, result_bind_ok]
+    by_cases h6 : src.size < 6
+    · have hlt : Int64.ofInt (Int.ofNat src.size) < (6 : I64) := by
+        rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax]
+        have : (6 : I64).toInt = 6 := rfl; omega
+      simp only [hlt, ↓reduceIte, h6, ↓reduceDIte, result_pure]
+    · have hnlt : ¬ (Int64.ofInt (Int.ofNat src.size) < (6 : I64)) := by
+        rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax]
+        have : (6 : I64).toInt = 6 := rfl; omega
+      simp only [hnlt, ↓reduceIte, h6, ↓reduceDIte, result_bind_ok]
+      have hsub0 : sliceSub src (0 : I64) (Int64.ofInt (Int.ofNat src.size)) = .ok (src.extract 0 src.size) :=
+        sliceSub_ofNat src (lo := 0) (hi := src.size) (by omega) (Nat.le_refl _) hmax
+      rw [hsub0, result_bind_ok, sliceLoadU32LE_extract0 src (by omega), result_bind_ok]
+      have hmagic_lt : u32LEAt src 0 < 2 ^ 32 := by
+        unfold u32LEAt; simp only [show 0 + 4 ≤ src.size by omega, ↓reduceDIte, Nat.zero_add]
+        have h0 : (src[0]'(by omega)).toNat < 256 := (src[0]'(by omega)).toBitVec.isLt
+        have h1 : (src[1]'(by omega)).toNat < 256 := (src[1]'(by omega)).toBitVec.isLt
+        have h2 : (src[2]'(by omega)).toNat < 256 := (src[2]'(by omega)).toBitVec.isLt
+        have h3 : (src[3]'(by omega)).toNat < 256 := (src[3]'(by omega)).toBitVec.isLt
         omega
-      have hpos_eq : ((5 : I64) + (if singleSeg then (0 : I64) else (1 : I64))) +
-          Int64.ofInt (Int.ofNat (zstdDictFieldSize (fhd.toNat % 4))) =
-          Int64.ofInt (Int.ofNat posNat) := by
-        have hss_i64 : (if singleSeg then (0 : I64) else (1 : I64)) =
-            Int64.ofInt (Int.ofNat (if singleSeg then 0 else 1)) := by
-          cases singleSeg <;> rfl
-        rw [hss_i64, show (5 : I64) = Int64.ofInt (Int.ofNat 5) from rfl,
-            int64_add_ofNat (by rw [i64MaxInt_toNat]; omega),
-            int64_add_ofNat (by rw [i64MaxInt_toNat]; omega)]
-      dsimp only [fhd, singleSeg, posNat] at hpos_eq
-      rw [hpos_eq]
-      have hfcs_nat : ((fhd >>> (6 : U8)) &&& (3 : U8)).toNat = fhd.toNat / 64 := u8_shr6_and3 fhd
-      have hfcs_cases : fhd.toNat / 64 = 0 ∨ fhd.toNat / 64 = 1 ∨ fhd.toNat / 64 = 2 ∨ fhd.toNat / 64 = 3 := by omega
-      rcases hfcs_cases with hf0 | hf1 | hf2 | hf3
-      · -- fcs_flag = 0
-        have heq0 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (0 : U8) := by
-          apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf0]; rfl
-        dsimp only [fhd] at heq0 hf0
-        simp only [heq0, beq_self_eq_true, ↓reduceIte, hf0]
-        by_cases hss : singleSeg = true
-        · have hadd1 : Int64.ofInt (Int.ofNat posNat) + (1 : I64) = Int64.ofInt (Int.ofNat (posNat + 1)) :=
-            int64_add_ofNat (a := posNat) (b := 1) (by rw [i64MaxInt_toNat]; omega)
-          dsimp only [posNat, singleSeg, fhd] at hadd1
-          rw [hadd1]
-          have hss' : ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true := hss
-          by_cases hfit : posNat + 1 ≤ src.size
-          · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 1)) > Int64.ofInt (Int.ofNat src.size)) := by
-              intro h
-              have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 1)) := h
-              rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                  int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
-            have hcond : singleSeg = true ∧ posNat + 1 ≤ src.size := ⟨hss, hfit⟩
-            have hti := int64_toInt_ofInt_nat (n := posNat) (by rw [i64MaxInt_toNat]; omega)
-            have hlt : posNat < src.size := by omega
-            dsimp only [posNat, singleSeg, fhd] at hngt hcond hti hlt
-            simp only [hss', Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure] at hngt hcond hti hlt ⊢
-            have hnn : ¬ (((5 + 0 + zstdDictFieldSize ((src[4]'(by omega)).toNat % 4) : Nat) : Int) < 0) := by omega
-            simp only [hngt, decide_false, Bool.false_eq_true, ↓reduceIte, hcond, ↓reduceDIte,
-              hti, hnn, Int.toNat_natCast, hlt, result_bind_ok, result_pure]
-            rfl
-          · have hgt : Int64.ofInt (Int.ofNat (posNat + 1)) > Int64.ofInt (Int.ofNat src.size) := by
-              show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 1))
-              rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                  int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
-            have hcond : ¬ (singleSeg = true ∧ posNat + 1 ≤ src.size) := by omega
-            dsimp only [posNat, singleSeg, fhd] at hgt hcond
-            simp only [hss', Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure] at hgt hcond ⊢
-            simp only [hgt, decide_true, ↓reduceIte, hcond, ↓reduceDIte, result_bind_ok, result_pure]
-        · have hcond : ¬ (singleSeg = true ∧ posNat + 1 ≤ src.size) := fun h => hss h.1
-          have hss_f : singleSeg = false := Bool.eq_false_iff.mpr hss
-          dsimp only [posNat, singleSeg, fhd] at hss_f hcond
-          simp [hss_f, hcond, result_pure, result_bind_ok]
-      · -- fcs_flag = 1
-        have heq1 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (1 : U8) := by
-          apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf1]; rfl
-        dsimp only [fhd] at heq1 hf1
-        simp only [heq1, beq_self_eq_true, ↓reduceIte, hf1]
-        have hne10 : ((1 : U8) == (0 : U8)) = false := rfl
-        simp only [hne10, Bool.false_eq_true, ↓reduceIte]
-        have hadd2 : Int64.ofInt (Int.ofNat posNat) + (2 : I64) = Int64.ofInt (Int.ofNat (posNat + 2)) :=
-          int64_add_ofNat (a := posNat) (b := 2) (by rw [i64MaxInt_toNat]; omega)
-        dsimp only [posNat, singleSeg, fhd] at hadd2
-        rw [hadd2]
-        by_cases hfit : posNat + 2 ≤ src.size
-        · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 2)) > Int64.ofInt (Int.ofNat src.size)) := by
-            intro h
-            have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 2)) := h
-            rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
-          have hsub := sliceSub_ofNat src (lo := posNat) (hi := src.size) (by omega) (Nat.le_refl _) hmax
-          have hld := sliceLoadU16LE_extract0 src hfit
-          have h16_lt : u16LEAt src posNat < 2 ^ 16 := by
-            unfold u16LEAt; simp only [hfit, ↓reduceDIte]
-            have h0 : (src[posNat]'(by omega)).toNat < 256 := (src[posNat]'(by omega)).toBitVec.isLt
-            have h1 : (src[posNat + 1]'(by omega)).toNat < 256 := (src[posNat + 1]'(by omega)).toBitVec.isLt
+      have hmagic_iff : (UInt32.ofNat (u32LEAt src 0) != (4247762216 : U32)) =
+          (u32LEAt src 0 != 0xFD2FB528) := by
+        by_cases hm : u32LEAt src 0 = 0xFD2FB528
+        · rw [hm]; decide
+        · have hne : UInt32.ofNat (u32LEAt src 0) ≠ (4247762216 : U32) := by
+            intro heq
+            have := congrArg UInt32.toNat heq
+            rw [UInt32.toNat_ofNat', Nat.mod_eq_of_lt hmagic_lt] at this
+            have : (4247762216 : U32).toNat = 0xFD2FB528 := rfl
             omega
-          have hu16 : (UInt16.ofNat (u16LEAt src posNat)).toNat = u16LEAt src posNat := by
-            rw [UInt16.toNat_ofNat', Nat.mod_eq_of_lt h16_lt]
-          have hadd256 : Int64.ofInt (Int.ofNat (u16LEAt src posNat)) + (256 : I64) =
-              Int64.ofInt (Int.ofNat (u16LEAt src posNat + 256)) :=
-            int64_add_ofNat (a := u16LEAt src posNat) (b := 256) (by rw [i64MaxInt_toNat]; omega)
-          dsimp only [posNat, singleSeg, fhd] at hngt hfit hsub hld hu16 hadd256
-          simp only [result_bind_ok, hngt, ↓reduceIte, hfit]
-          rw [hsub, result_bind_ok, hld, result_bind_ok, result_pure, Result.ok.injEq, Prod.mk.injEq]
-          refine ⟨?_, rfl⟩
-          unfold u16ToI64
-          rw [hu16]
-          exact hadd256
-        · have hgt : Int64.ofInt (Int.ofNat (posNat + 2)) > Int64.ofInt (Int.ofNat src.size) := by
-            show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 2))
-            rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
-          dsimp only [posNat, singleSeg, fhd] at hgt hfit
-          simp only [result_bind_ok, hgt, ↓reduceIte, hfit, result_pure]
-      · -- fcs_flag = 2
-        have heq2 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (2 : U8) := by
-          apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf2]; rfl
-        dsimp only [fhd] at heq2 hf2
-        simp only [heq2, beq_self_eq_true, ↓reduceIte, hf2]
-        have hne20 : ((2 : U8) == (0 : U8)) = false := rfl
-        have hne21 : ((2 : U8) == (1 : U8)) = false := rfl
-        simp only [hne20, hne21, Bool.false_eq_true, ↓reduceIte]
-        have hadd4 : Int64.ofInt (Int.ofNat posNat) + (4 : I64) = Int64.ofInt (Int.ofNat (posNat + 4)) :=
-          int64_add_ofNat (a := posNat) (b := 4) (by rw [i64MaxInt_toNat]; omega)
-        dsimp only [posNat, singleSeg, fhd] at hadd4
-        rw [hadd4]
-        by_cases hfit : posNat + 4 ≤ src.size
-        · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 4)) > Int64.ofInt (Int.ofNat src.size)) := by
-            intro h
-            have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 4)) := h
-            rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
-          have hsub := sliceSub_ofNat src (lo := posNat) (hi := src.size) (by omega) (Nat.le_refl _) hmax
-          have hld := sliceLoadU32LE_extract0 src hfit
-          have h32_lt : u32LEAt src posNat < 2 ^ 32 := by
-            unfold u32LEAt; simp only [hfit, ↓reduceDIte]
-            have h0 : (src[posNat]'(by omega)).toNat < 256 := (src[posNat]'(by omega)).toBitVec.isLt
-            have h1 : (src[posNat + 1]'(by omega)).toNat < 256 := (src[posNat + 1]'(by omega)).toBitVec.isLt
-            have h2 : (src[posNat + 2]'(by omega)).toNat < 256 := (src[posNat + 2]'(by omega)).toBitVec.isLt
-            have h3 : (src[posNat + 3]'(by omega)).toNat < 256 := (src[posNat + 3]'(by omega)).toBitVec.isLt
+          rw [bne_iff_ne.mpr hne, bne_iff_ne.mpr hm]
+      rw [hmagic_iff]
+      by_cases hmag : (u32LEAt src 0 != 0xFD2FB528) = true
+      · simp [hmag, result_pure]
+      · simp only [hmag, Bool.false_eq_true, ↓reduceIte]
+        -- sliceGet src 4
+        unfold sliceGet
+        have h4_nn : ¬ ((4 : I64).toInt < 0) := by decide
+        have h4_n : (4 : I64).toInt.toNat = 4 := rfl
+        have h4_lt : 4 < src.size := by omega
+        simp only [h4_nn, ↓reduceDIte, h4_n, h4_lt, result_bind_ok]
+        let fhd := src[4]'(by omega)
+        have hfhd_lt : fhd.toNat < 256 := fhd.toBitVec.isLt
+        rw [u8_and8_ne0]
+        by_cases hres : ((src[4]'(by omega)).toNat / 8 % 2 != 0) = true
+        · simp [hres, result_pure]
+        · simp only [hres, Bool.false_eq_true, ↓reduceIte]
+          unfold u8Shr
+          have h6_ok : ¬ ((6 : U8).toNat >= 8) := by decide
+          have h5_ok : ¬ ((5 : U8).toNat >= 8) := by decide
+          simp only [h6_ok, h5_ok, ↓reduceIte, result_bind_ok]
+          have hss_eq : (((fhd >>> (5 : U8)) &&& (1 : U8)) != (0 : U8)) = ((fhd.toNat / 32) % 2 != 0) := by
+            have h1 := u8_shr5_and1 fhd
+            by_cases hz : (fhd.toNat / 32) % 2 = 0
+            · have : ((fhd >>> (5 : U8)) &&& (1 : U8)) = (0 : U8) := by
+                apply UInt8.toNat_inj.mp; rw [h1, hz]; rfl
+              simp [this, hz]
+            · have hne : ((fhd >>> (5 : U8)) &&& (1 : U8)) ≠ (0 : U8) := by
+                intro heq; have := congrArg UInt8.toNat heq; rw [h1] at this
+                have : (0 : U8).toNat = 0 := rfl; omega
+              rw [bne_iff_ne.mpr hne, bne_iff_ne.mpr hz]
+          dsimp only [fhd] at hss_eq
+          rw [hss_eq]
+          -- dict_sizes lookup
+          unfold fixedGet u8ToU64
+          have hdict_nat : (fhd &&& (3 : U8)).toUInt64.toNat = fhd.toNat % 4 := by
+            rw [UInt8.toNat_toUInt64, u8_and3]
+          have hdict_lt : (fhd &&& (3 : U8)).toUInt64.toNat < 4 := by rw [hdict_nat]; omega
+          dsimp only [fhd] at hdict_nat hdict_lt
+          simp only [hdict_lt, ↓reduceDIte, result_bind_ok]
+          have hdict_val : (#v[(0 : I64), (1 : I64), (2 : I64), (4 : I64)])[(src[4]'(by omega) &&& (3 : U8)).toUInt64.toNat]'hdict_lt =
+              Int64.ofInt (Int.ofNat (zstdDictFieldSize ((src[4]'(by omega)).toNat % 4))) := by
+            have hcases : (src[4]'(by omega)).toNat % 4 = 0 ∨ (src[4]'(by omega)).toNat % 4 = 1 ∨
+                (src[4]'(by omega)).toNat % 4 = 2 ∨ (src[4]'(by omega)).toNat % 4 = 3 := by omega
+            rcases hcases with h | h | h | h
+            · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
+            · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
+            · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
+            · simp only [hdict_nat, h, zstdDictFieldSize]; rfl
+          rw [hdict_val]
+          let singleSeg := ((fhd.toNat / 32) % 2 != 0)
+          let posNat := 5 + (if singleSeg then 0 else 1) + zstdDictFieldSize (fhd.toNat % 4)
+          have hpos_le10 : posNat ≤ 10 := by
+            have hds : zstdDictFieldSize (fhd.toNat % 4) ≤ 4 := by
+              unfold zstdDictFieldSize; split <;> omega
+            have hss : (if singleSeg then 0 else 1) ≤ 1 := by split <;> omega
             omega
-          have hu32 : (UInt32.ofNat (u32LEAt src posNat)).toNat = u32LEAt src posNat := by
-            rw [UInt32.toNat_ofNat', Nat.mod_eq_of_lt h32_lt]
-          dsimp only [posNat, singleSeg, fhd] at hngt hfit hsub hld hu32
-          simp only [result_bind_ok, hngt, ↓reduceIte, hfit]
-          rw [hsub, result_bind_ok, hld, result_bind_ok, result_pure, Result.ok.injEq, Prod.mk.injEq]
-          refine ⟨?_, rfl⟩
-          unfold u32ToI64
-          rw [hu32]
-          rfl
-        · have hgt : Int64.ofInt (Int.ofNat (posNat + 4)) > Int64.ofInt (Int.ofNat src.size) := by
-            show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 4))
-            rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
-          dsimp only [posNat, singleSeg, fhd] at hgt hfit
-          simp only [result_bind_ok, hgt, ↓reduceIte, hfit, result_pure]
-      · -- fcs_flag = 3
-        have heq3 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (3 : U8) := by
-          apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf3]; rfl
-        dsimp only [fhd] at heq3 hf3
-        simp only [heq3, beq_self_eq_true, ↓reduceIte, hf3]
-        have hne30 : ((3 : U8) == (0 : U8)) = false := rfl
-        have hne31 : ((3 : U8) == (1 : U8)) = false := rfl
-        have hne32 : ((3 : U8) == (2 : U8)) = false := rfl
-        simp only [hne30, hne31, hne32, Bool.false_eq_true, ↓reduceIte]
-        have hadd8 : Int64.ofInt (Int.ofNat posNat) + (8 : I64) = Int64.ofInt (Int.ofNat (posNat + 8)) :=
-          int64_add_ofNat (a := posNat) (b := 8) (by rw [i64MaxInt_toNat]; omega)
-        dsimp only [posNat, singleSeg, fhd] at hadd8
-        rw [hadd8]
-        by_cases hfit : posNat + 8 ≤ src.size
-        · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 8)) > Int64.ofInt (Int.ofNat src.size)) := by
-            intro h
-            have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 8)) := h
-            rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
-          have hsub := sliceSub_ofNat src (lo := posNat) (hi := src.size) (by omega) (Nat.le_refl _) hmax
-          have hld := sliceLoadU64LE_extract0 src hfit
-          dsimp only [posNat, singleSeg, fhd] at hngt hfit hsub hld
-          simp only [result_bind_ok, hngt, ↓reduceIte, hfit]
-          rw [hsub, result_bind_ok, hld, result_bind_ok, result_pure]
-        · have hgt : Int64.ofInt (Int.ofNat (posNat + 8)) > Int64.ofInt (Int.ofNat src.size) := by
-            show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 8))
-            rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
-                int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
-          dsimp only [posNat, singleSeg, fhd] at hgt hfit
-          simp only [result_bind_ok, hgt, ↓reduceIte, hfit, result_pure]
+          have hpos_eq : ((5 : I64) + (if singleSeg then (0 : I64) else (1 : I64))) +
+              Int64.ofInt (Int.ofNat (zstdDictFieldSize (fhd.toNat % 4))) =
+              Int64.ofInt (Int.ofNat posNat) := by
+            have hss_i64 : (if singleSeg then (0 : I64) else (1 : I64)) =
+                Int64.ofInt (Int.ofNat (if singleSeg then 0 else 1)) := by
+              cases singleSeg <;> rfl
+            rw [hss_i64, show (5 : I64) = Int64.ofInt (Int.ofNat 5) from rfl,
+                int64_add_ofNat (by rw [i64MaxInt_toNat]; omega),
+                int64_add_ofNat (by rw [i64MaxInt_toNat]; omega)]
+          dsimp only [fhd, singleSeg, posNat] at hpos_eq
+          rw [hpos_eq]
+          have hfcs_nat : ((fhd >>> (6 : U8)) &&& (3 : U8)).toNat = fhd.toNat / 64 := u8_shr6_and3 fhd
+          have hfcs_cases : fhd.toNat / 64 = 0 ∨ fhd.toNat / 64 = 1 ∨ fhd.toNat / 64 = 2 ∨ fhd.toNat / 64 = 3 := by omega
+          rcases hfcs_cases with hf0 | hf1 | hf2 | hf3
+          · -- fcs_flag = 0
+            have heq0 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (0 : U8) := by
+              apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf0]; rfl
+            dsimp only [fhd] at heq0 hf0
+            simp only [heq0, beq_self_eq_true, ↓reduceIte, hf0]
+            by_cases hss : singleSeg = true
+            · have hadd1 : Int64.ofInt (Int.ofNat posNat) + (1 : I64) = Int64.ofInt (Int.ofNat (posNat + 1)) :=
+                int64_add_ofNat (a := posNat) (b := 1) (by rw [i64MaxInt_toNat]; omega)
+              dsimp only [posNat, singleSeg, fhd] at hadd1
+              rw [hadd1]
+              have hss' : ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true := hss
+              by_cases hfit : posNat + 1 ≤ src.size
+              · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 1)) > Int64.ofInt (Int.ofNat src.size)) := by
+                  intro h
+                  have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 1)) := h
+                  rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                      int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
+                have hcond : singleSeg = true ∧ posNat + 1 ≤ src.size := ⟨hss, hfit⟩
+                have hti := int64_toInt_ofInt_nat (n := posNat) (by rw [i64MaxInt_toNat]; omega)
+                have hlt : posNat < src.size := by omega
+                dsimp only [posNat, singleSeg, fhd] at hngt hcond hti hlt
+                simp only [hss', Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure] at hngt hcond hti hlt ⊢
+                have hnn : ¬ (((5 + 0 + zstdDictFieldSize ((src[4]'(by omega)).toNat % 4) : Nat) : Int) < 0) := by omega
+                simp only [hngt, decide_false, Bool.false_eq_true, ↓reduceIte, hcond, ↓reduceDIte,
+                  hti, hnn, Int.toNat_natCast, hlt, result_bind_ok, result_pure]
+                rfl
+              · have hgt : Int64.ofInt (Int.ofNat (posNat + 1)) > Int64.ofInt (Int.ofNat src.size) := by
+                  show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 1))
+                  rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                      int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+                have hcond : ¬ (singleSeg = true ∧ posNat + 1 ≤ src.size) := by omega
+                dsimp only [posNat, singleSeg, fhd] at hgt hcond
+                simp only [hss', Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure] at hgt hcond ⊢
+                simp only [hgt, decide_true, ↓reduceIte, hcond, ↓reduceDIte, result_bind_ok, result_pure]
+            · have hcond : ¬ (singleSeg = true ∧ posNat + 1 ≤ src.size) := fun h => hss h.1
+              have hss_f : singleSeg = false := Bool.eq_false_iff.mpr hss
+              dsimp only [posNat, singleSeg, fhd] at hss_f hcond
+              simp [hss_f, hcond, result_pure, result_bind_ok]
+          · -- fcs_flag = 1
+            have heq1 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (1 : U8) := by
+              apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf1]; rfl
+            dsimp only [fhd] at heq1 hf1
+            simp only [heq1, beq_self_eq_true, ↓reduceIte, hf1]
+            have hne10 : ((1 : U8) == (0 : U8)) = false := rfl
+            simp only [hne10, Bool.false_eq_true, ↓reduceIte]
+            have hadd2 : Int64.ofInt (Int.ofNat posNat) + (2 : I64) = Int64.ofInt (Int.ofNat (posNat + 2)) :=
+              int64_add_ofNat (a := posNat) (b := 2) (by rw [i64MaxInt_toNat]; omega)
+            dsimp only [posNat, singleSeg, fhd] at hadd2
+            rw [hadd2]
+            by_cases hfit : posNat + 2 ≤ src.size
+            · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 2)) > Int64.ofInt (Int.ofNat src.size)) := by
+                intro h
+                have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 2)) := h
+                rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                    int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
+              have hsub := sliceSub_ofNat src (lo := posNat) (hi := src.size) (by omega) (Nat.le_refl _) hmax
+              have hld := sliceLoadU16LE_extract0 src hfit
+              have h16_lt : u16LEAt src posNat < 2 ^ 16 := by
+                unfold u16LEAt; simp only [hfit, ↓reduceDIte]
+                have h0 : (src[posNat]'(by omega)).toNat < 256 := (src[posNat]'(by omega)).toBitVec.isLt
+                have h1 : (src[posNat + 1]'(by omega)).toNat < 256 := (src[posNat + 1]'(by omega)).toBitVec.isLt
+                omega
+              have hu16 : (UInt16.ofNat (u16LEAt src posNat)).toNat = u16LEAt src posNat := by
+                rw [UInt16.toNat_ofNat', Nat.mod_eq_of_lt h16_lt]
+              have hadd256 : Int64.ofInt (Int.ofNat (u16LEAt src posNat)) + (256 : I64) =
+                  Int64.ofInt (Int.ofNat (u16LEAt src posNat + 256)) :=
+                int64_add_ofNat (a := u16LEAt src posNat) (b := 256) (by rw [i64MaxInt_toNat]; omega)
+              dsimp only [posNat, singleSeg, fhd] at hngt hfit hsub hld hu16 hadd256
+              simp only [result_bind_ok, hngt, ↓reduceIte, hfit]
+              rw [hsub, result_bind_ok, hld, result_bind_ok, result_pure, Result.ok.injEq, Prod.mk.injEq]
+              refine ⟨?_, rfl⟩
+              unfold u16ToI64
+              rw [hu16]
+              exact hadd256
+            · have hgt : Int64.ofInt (Int.ofNat (posNat + 2)) > Int64.ofInt (Int.ofNat src.size) := by
+                show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 2))
+                rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                    int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+              dsimp only [posNat, singleSeg, fhd] at hgt hfit
+              simp only [result_bind_ok, hgt, ↓reduceIte, hfit, result_pure]
+          · -- fcs_flag = 2
+            have heq2 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (2 : U8) := by
+              apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf2]; rfl
+            dsimp only [fhd] at heq2 hf2
+            simp only [heq2, beq_self_eq_true, ↓reduceIte, hf2]
+            have hne20 : ((2 : U8) == (0 : U8)) = false := rfl
+            have hne21 : ((2 : U8) == (1 : U8)) = false := rfl
+            simp only [hne20, hne21, Bool.false_eq_true, ↓reduceIte]
+            have hadd4 : Int64.ofInt (Int.ofNat posNat) + (4 : I64) = Int64.ofInt (Int.ofNat (posNat + 4)) :=
+              int64_add_ofNat (a := posNat) (b := 4) (by rw [i64MaxInt_toNat]; omega)
+            dsimp only [posNat, singleSeg, fhd] at hadd4
+            rw [hadd4]
+            by_cases hfit : posNat + 4 ≤ src.size
+            · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 4)) > Int64.ofInt (Int.ofNat src.size)) := by
+                intro h
+                have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 4)) := h
+                rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                    int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
+              have hsub := sliceSub_ofNat src (lo := posNat) (hi := src.size) (by omega) (Nat.le_refl _) hmax
+              have hld := sliceLoadU32LE_extract0 src hfit
+              have h32_lt : u32LEAt src posNat < 2 ^ 32 := by
+                unfold u32LEAt; simp only [hfit, ↓reduceDIte]
+                have h0 : (src[posNat]'(by omega)).toNat < 256 := (src[posNat]'(by omega)).toBitVec.isLt
+                have h1 : (src[posNat + 1]'(by omega)).toNat < 256 := (src[posNat + 1]'(by omega)).toBitVec.isLt
+                have h2 : (src[posNat + 2]'(by omega)).toNat < 256 := (src[posNat + 2]'(by omega)).toBitVec.isLt
+                have h3 : (src[posNat + 3]'(by omega)).toNat < 256 := (src[posNat + 3]'(by omega)).toBitVec.isLt
+                omega
+              have hu32 : (UInt32.ofNat (u32LEAt src posNat)).toNat = u32LEAt src posNat := by
+                rw [UInt32.toNat_ofNat', Nat.mod_eq_of_lt h32_lt]
+              dsimp only [posNat, singleSeg, fhd] at hngt hfit hsub hld hu32
+              simp only [result_bind_ok, hngt, ↓reduceIte, hfit]
+              rw [hsub, result_bind_ok, hld, result_bind_ok, result_pure, Result.ok.injEq, Prod.mk.injEq]
+              refine ⟨?_, rfl⟩
+              unfold u32ToI64
+              rw [hu32]
+              rfl
+            · have hgt : Int64.ofInt (Int.ofNat (posNat + 4)) > Int64.ofInt (Int.ofNat src.size) := by
+                show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 4))
+                rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                    int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+              dsimp only [posNat, singleSeg, fhd] at hgt hfit
+              simp only [result_bind_ok, hgt, ↓reduceIte, hfit, result_pure]
+          · -- fcs_flag = 3
+            have heq3 : ((fhd >>> (6 : U8)) &&& (3 : U8)) = (3 : U8) := by
+              apply UInt8.toNat_inj.mp; rw [hfcs_nat, hf3]; rfl
+            dsimp only [fhd] at heq3 hf3
+            simp only [heq3, beq_self_eq_true, ↓reduceIte, hf3]
+            have hne30 : ((3 : U8) == (0 : U8)) = false := rfl
+            have hne31 : ((3 : U8) == (1 : U8)) = false := rfl
+            have hne32 : ((3 : U8) == (2 : U8)) = false := rfl
+            simp only [hne30, hne31, hne32, Bool.false_eq_true, ↓reduceIte]
+            have hadd8 : Int64.ofInt (Int.ofNat posNat) + (8 : I64) = Int64.ofInt (Int.ofNat (posNat + 8)) :=
+              int64_add_ofNat (a := posNat) (b := 8) (by rw [i64MaxInt_toNat]; omega)
+            dsimp only [posNat, singleSeg, fhd] at hadd8
+            rw [hadd8]
+            by_cases hfit : posNat + 8 ≤ src.size
+            · have hngt : ¬ (Int64.ofInt (Int.ofNat (posNat + 8)) > Int64.ofInt (Int.ofNat src.size)) := by
+                intro h
+                have h' : Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 8)) := h
+                rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                    int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)] at h'; omega
+              have hsub := sliceSub_ofNat src (lo := posNat) (hi := src.size) (by omega) (Nat.le_refl _) hmax
+              have hld := sliceLoadU64LE_extract0 src hfit
+              have h64_lt := u64LEAt_lt src posNat
+              have hu64 : (UInt64.ofNat (u64LEAt src posNat)).toNat = u64LEAt src posNat := by
+                rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt h64_lt]
+              have hmax64 : (i64ToU64 (Int64.ofInt i64MaxInt)).toNat = i64MaxInt.toNat := by decide
+              dsimp only [posNat, singleSeg, fhd] at hngt hfit hsub hld hu64
+              simp only [result_bind_ok, hngt, ↓reduceIte, hfit]
+              rw [hsub, result_bind_ok, hld, result_bind_ok]
+              by_cases hov63 : u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                  zstdDictFieldSize ((src[4]'(by omega)).toNat % 4)) > i64MaxInt.toNat
+              · have hgt63 : UInt64.ofNat (u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                    zstdDictFieldSize ((src[4]'(by omega)).toNat % 4))) > i64ToU64 (Int64.ofInt i64MaxInt) := by
+                  show i64ToU64 (Int64.ofInt i64MaxInt) < _
+                  rw [UInt64.lt_iff_toNat_lt, hmax64, hu64]; exact hov63
+                simp only [hgt63, hov63, ↓reduceIte, result_pure]
+              · have hngt63 : ¬ (UInt64.ofNat (u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                    zstdDictFieldSize ((src[4]'(by omega)).toNat % 4))) > i64ToU64 (Int64.ofInt i64MaxInt)) := by
+                  intro h; have h' : i64ToU64 (Int64.ofInt i64MaxInt) < _ := h
+                  rw [UInt64.lt_iff_toNat_lt, hmax64, hu64] at h'; exact hov63 h'
+                simp only [hngt63, hov63, ↓reduceIte, result_pure, Result.ok.injEq, Prod.mk.injEq, and_true]
+                apply Int64.toInt_inj.mp
+                unfold u64ToI64
+                have hle63 : u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                    zstdDictFieldSize ((src[4]'(by omega)).toNat % 4)) ≤ i64MaxInt.toNat := by omega
+                rw [int64_toInt_ofInt_nat hle63]
+                have hlt263 : (UInt64.ofNat (u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                    zstdDictFieldSize ((src[4]'(by omega)).toNat % 4)))).toBitVec.toNat < 2 ^ 63 := by
+                  change (UInt64.ofNat _).toNat < 2 ^ 63
+                  rw [hu64]; rw [i64MaxInt_toNat] at hle63; omega
+                have hbv := BitVec.toInt_eq_toNat_cond (UInt64.ofNat (u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                    zstdDictFieldSize ((src[4]'(by omega)).toNat % 4)))).toBitVec
+                have h2lt : 2 * (UInt64.ofNat (u64LEAt src (5 + (if ((src[4]'(by omega)).toNat / 32 % 2 != 0) = true then 0 else 1) +
+                    zstdDictFieldSize ((src[4]'(by omega)).toNat % 4)))).toBitVec.toNat < 2 ^ 64 := by omega
+                rw [ite_eq_left_iff.mpr (fun hn => absurd h2lt hn)] at hbv
+                change (UInt64.ofNat _).toBitVec.toInt = _
+                rw [hbv]; change ((UInt64.ofNat _).toNat : Int) = _; rw [hu64]
+            · have hgt : Int64.ofInt (Int.ofNat (posNat + 8)) > Int64.ofInt (Int.ofNat src.size) := by
+                show Int64.ofInt (Int.ofNat src.size) < Int64.ofInt (Int.ofNat (posNat + 8))
+                rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax,
+                    int64_toInt_ofInt_nat (by rw [i64MaxInt_toNat]; omega)]; omega
+              dsimp only [posNat, singleSeg, fhd] at hgt hfit
+              simp only [result_bind_ok, hgt, ↓reduceIte, hfit, result_pure]
+  refine ⟨hExact, ?_, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  intro src fcs hmax hok
+  rw [hExact src hmax, Result.ok.injEq] at hok
+  exact zstdFcsSpec_nonneg src fcs hok
 
 end TinyQueryVerified.Stage28AvroProof
