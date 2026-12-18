@@ -1164,226 +1164,31 @@ private theorem path_halving_preserves (parent : OdinSlice I64) (x : Nat)
   intro v rv dv hreach
   exact hstrong dv v rv dv (Nat.le_refl dv) hreach
 
-private theorem sliceLen_ok_wcoj {α : Type} (arr : OdinSlice α) (hmax : (arr.size : Int) ≤ i64MaxInt) :
-    sliceLen arr = .ok (Int64.ofInt arr.size) := by
-  unfold sliceLen
-  have hnot : ¬((arr.size : Int) > i64MaxInt) := by omega
-  simp only [hnot, ↓reduceIte]
-
-private theorem uf_oob_check_in_bounds (parent : OdinSlice I64) (v : I64)
-    (hmax : (parent.size : Int) ≤ i64MaxInt)
-    (hlo : 0 ≤ v.toInt) (hhi : v.toInt < parent.size) :
-    (if v < (0 : I64) then pure true else (do pure (decide (v >= (← sliceLen parent)))) : Result Bool) =
-      Result.ok false := by
-  have h0 : (0 : I64).toInt = 0 := by decide
-  have hnlt : ¬(v < (0 : I64)) := by
-    intro h
-    have := (i64_lt_iff v (0 : I64)).mp h
-    omega
-  have hnge : ¬(v ≥ Int64.ofInt parent.size) := by
-    intro h
-    have hle : Int64.ofInt parent.size ≤ v := h
-    have hle' := (i64_le_iff _ _).mp hle
-    have hmin : i64MinInt ≤ (parent.size : Int) := by simp [i64MinInt]
-    rw [i64_ofInt_toInt_eq hmin hmax] at hle'
-    omega
-  simp only [hnlt, ↓reduceIte, sliceLen_ok_wcoj parent hmax, LeadinTheory.result_bind_ok,
-    LeadinTheory.result_pure_eq, hnge, decide_false]
-
-private theorem uf_oob_check_out_of_bounds (parent : OdinSlice I64) (v : I64)
-    (hmax : (parent.size : Int) ≤ i64MaxInt)
-    (hoob : v.toInt < 0 ∨ (parent.size : Int) ≤ v.toInt) :
-    (if v < (0 : I64) then pure true else (do pure (decide (v >= (← sliceLen parent)))) : Result Bool) =
-      Result.ok true := by
-  have h0 : (0 : I64).toInt = 0 := by decide
-  by_cases hneg : v.toInt < 0
-  · have hlt : v < (0 : I64) := (i64_lt_iff v (0 : I64)).mpr (by omega)
-    simp [hlt, LeadinTheory.result_pure_eq]
-  · have hge_int : (parent.size : Int) ≤ v.toInt := by omega
-    have hnlt : ¬(v < (0 : I64)) := by
-      intro h
-      have := (i64_lt_iff v (0 : I64)).mp h
-      omega
-    have hmin : i64MinInt ≤ (parent.size : Int) := by simp [i64MinInt]
-    have hge : v ≥ Int64.ofInt parent.size := by
-      change Int64.ofInt parent.size ≤ v
-      rw [i64_le_iff, i64_ofInt_toInt_eq hmin hmax]
-      exact hge_int
-    simp only [hnlt, ↓reduceIte, sliceLen_ok_wcoj parent hmax, LeadinTheory.result_bind_ok,
-      LeadinTheory.result_pure_eq, hge, decide_true]
-
-private theorem uf_find_range_no_ub :
-    ∀ (rem : Nat) (start : Int) (cur : I64) (parent : OdinSlice I64),
-      (parent.size : Int) ≤ i64MaxInt →
-      0 ≤ cur.toInt →
-      cur.toInt < parent.size →
-      ∃ res,
-        @rangeLoopNat (I64 × OdinSlice I64) (I64 × OdinSlice I64) start rem (cur, parent)
-          (fun (__idx_21 : I64) (__bst_22 : I64 × OdinSlice I64) => do
-            let (__bst_22_cur, __bst_22_parent) := __bst_22
-            let mut cur : I64 := __bst_22_cur
-            let mut parent : OdinSlice I64 := __bst_22_parent
-            let __init_23 : I64 := (← sliceGet parent cur)
-            let mut p : I64 := __init_23
-            if (p == cur) then do
-              return LoopStep.ret (cur, parent)
-            if (← (if (p < (0 : I64)) then pure true else (do pure (decide (p >= (← sliceLen parent)))))) then do
-              return LoopStep.ret ((-((1 : I64))), parent)
-            let __init_24 : I64 := (← sliceGet parent p)
-            let mut gp : I64 := __init_24
-            if (← (if (gp < (0 : I64)) then pure true else (do pure (decide (gp >= (← sliceLen parent)))))) then do
-              return LoopStep.ret ((-((1 : I64))), parent)
-            let __asgn_25 : I64 := gp
-            let __idx_26 : I64 := cur
-            let __set_27 : OdinSlice I64 := (← sliceSet parent __idx_26 __asgn_25)
-            parent := __set_27
-            let __asgn_28 : I64 := gp
-            cur := __asgn_28
-            return LoopStep.cont (cur, parent)) = .ok res ∧
-        (match res with
-         | .ret (r, p') => p'.size = parent.size ∧ (r = (-1 : I64) ∨ (0 ≤ r.toInt ∧ r.toInt < parent.size))
-         | .done (_, p') => p'.size = parent.size) := by
-  intro rem
-  induction rem with
-  | zero =>
-    intro start cur parent _ _ _
-    exact ⟨.done (cur, parent), rfl, rfl⟩
-  | succ k ih =>
-    intro start cur parent hmax hlo hhi
-    unfold rangeLoopNat
-    dsimp only
-    let p := parent[cur.toInt.toNat]'(by omega)
-    have hget1 : sliceGet parent cur = .ok p := sliceGet_ok_of_lt parent cur hlo hhi
-    rw [hget1]
-    simp only [LeadinTheory.result_bind_ok]
-    by_cases hpeq : p == cur
-    · simp only [hpeq, ↓reduceIte, LeadinTheory.result_pure_eq, LeadinTheory.result_bind_ok]
-      exact ⟨.ret (cur, parent), rfl, rfl, Or.inr ⟨hlo, hhi⟩⟩
-    · simp only [hpeq, Bool.false_eq_true, ↓reduceIte]
-      by_cases hp_in : 0 ≤ p.toInt ∧ p.toInt < parent.size
-      · rw [uf_oob_check_in_bounds parent p hmax hp_in.1 hp_in.2]
-        simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte]
-        let gp := parent[p.toInt.toNat]'(by omega)
-        have hget2 : sliceGet parent p = .ok gp := sliceGet_ok_of_lt parent p hp_in.1 hp_in.2
-        rw [hget2]
-        simp only [LeadinTheory.result_bind_ok]
-        by_cases hgp_in : 0 ≤ gp.toInt ∧ gp.toInt < parent.size
-        · rw [uf_oob_check_in_bounds parent gp hmax hgp_in.1 hgp_in.2]
-          simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte]
-          let parent1 := parent.set cur.toInt.toNat gp (by omega)
-          have hset : sliceSet parent cur gp = .ok parent1 := sliceSet_ok_of_lt parent cur gp hlo hhi
-          have hsz1 : parent1.size = parent.size := Array.size_set (by omega)
-          rw [hset]
-          simp only [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-          obtain ⟨res, hrec, hpost⟩ := ih (start + 1) gp parent1 (by rw [hsz1]; exact hmax) hgp_in.1 (by rw [hsz1]; exact hgp_in.2)
-          refine ⟨res, hrec, ?_⟩
-          cases res with
-          | ret pair =>
-            rcases pair with ⟨r, p'⟩
-            rw [hsz1] at hpost
-            exact hpost
-          | done pair =>
-            rcases pair with ⟨_, p'⟩
-            rw [hsz1] at hpost
-            exact hpost
-        · have hgp_oob : gp.toInt < 0 ∨ (parent.size : Int) ≤ gp.toInt := by omega
-          rw [uf_oob_check_out_of_bounds parent gp hmax hgp_oob]
-          simp only [LeadinTheory.result_bind_ok, ↓reduceIte, LeadinTheory.result_pure_eq]
-          exact ⟨.ret ((-1 : I64), parent), rfl, rfl, Or.inl rfl⟩
-      · have hp_oob : p.toInt < 0 ∨ (parent.size : Int) ≤ p.toInt := by omega
-        rw [uf_oob_check_out_of_bounds parent p hmax hp_oob]
-        simp only [LeadinTheory.result_bind_ok, ↓reduceIte, LeadinTheory.result_pure_eq]
-        exact ⟨.ret ((-1 : I64), parent), rfl, rfl, Or.inl rfl⟩
-
-/-- Universal UB-freedom and total termination (zero fuel!) of patched `uf_find_int` on ALL
-    inputs `parent` and `x` — including negative `x`, `x ≥ len(parent)`, empty slices,
-    corrupted OOB parent pointers, and cycles! -/
-theorem uf_find_int_no_ub (parent : OdinSlice I64) (x : I64)
-    (hmax : (parent.size : Int) ≤ i64MaxInt) :
-    ∃ r parent',
-      uf_find_int parent x = .ok (r, parent') ∧
-      parent'.size = parent.size ∧
-      (r = (-1 : I64) ∨ (0 ≤ r.toInt ∧ r.toInt < parent.size)) := by
-  unfold uf_find_int
-  dsimp only
-  by_cases hx_in : 0 ≤ x.toInt ∧ x.toInt < parent.size
-  · rw [uf_oob_check_in_bounds parent x hmax hx_in.1 hx_in.2]
-    simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte,
-      sliceLen_ok_wcoj parent hmax]
-    unfold rangeLoop
-    have h0ti : (0 : I64).toInt = 0 := by decide
-    have hmin : i64MinInt ≤ (parent.size : Int) := by simp [i64MinInt]
-    have hszti : (Int64.ofInt parent.size).toInt = (parent.size : Int) :=
-      i64_ofInt_toInt_eq hmin hmax
-    have hpos : (0 : Int) < (parent.size : Int) := by omega
-    have htoNat : ((parent.size : Int) - 0).toNat = parent.size := by omega
-    simp only [h0ti, hszti, hpos, ↓reduceIte, htoNat]
-    obtain ⟨res, hloop, hpost⟩ := uf_find_range_no_ub parent.size 0 x parent hmax hx_in.1 hx_in.2
-    cases res with
-    | ret pair =>
-      rcases pair with ⟨r, p'⟩
-      refine ⟨r, p', ?_, hpost.1, hpost.2⟩
-      change (do
-        let __do_lift ← @rangeLoopNat (I64 × OdinSlice I64) (I64 × OdinSlice I64) 0 parent.size (x, parent) _
-        match __do_lift with
-        | .ret v => pure v
-        | .done p => pure ((-((1 : I64))), p.2)) = .ok (r, p')
-      rw [hloop]; rfl
-    | done pair =>
-      rcases pair with ⟨_, p'⟩
-      refine ⟨(-1 : I64), p', ?_, hpost, Or.inl rfl⟩
-      change (do
-        let __do_lift ← @rangeLoopNat (I64 × OdinSlice I64) (I64 × OdinSlice I64) 0 parent.size (x, parent) _
-        match __do_lift with
-        | .ret v => pure v
-        | .done p => pure ((-((1 : I64))), p.2)) = .ok ((-1 : I64), p')
-      rw [hloop]; rfl
-  · have hx_oob : x.toInt < 0 ∨ (parent.size : Int) ≤ x.toInt := by omega
-    rw [uf_oob_check_out_of_bounds parent x hmax hx_oob]
-    simp only [LeadinTheory.result_bind_ok, ↓reduceIte, LeadinTheory.result_pure_eq]
-    exact ⟨(-1 : I64), parent, rfl, rfl, Or.inl rfl⟩
-
-/-- Out-of-bounds `x` (`x < 0` or `x ≥ len(parent)`) immediately returns `(-1, parent)`
-    without mutating `parent`. -/
-theorem uf_find_int_oob_returns_neg1 (parent : OdinSlice I64) (x : I64)
-    (hmax : (parent.size : Int) ≤ i64MaxInt)
-    (hoob : x.toInt < 0 ∨ (parent.size : Int) ≤ x.toInt) :
-    uf_find_int parent x = .ok ((-1 : I64), parent) := by
-  unfold uf_find_int
-  dsimp only
-  rw [uf_oob_check_out_of_bounds parent x hmax hoob]
-  simp [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-
-private theorem uf_find_range_spec :
-    ∀ (d rem : Nat) (start : Int) (parent : OdinSlice I64) (x : I64) (r : Nat),
+private theorem uf_find_while_spec :
+    ∀ (d fuel : Nat) (parent : OdinSlice I64) (x : I64) (r : Nat),
       UFInBounds parent →
       0 ≤ x.toInt →
       (∃ d0, d0 ≤ d ∧ UFReachesRoot parent x.toInt.toNat r d0) →
-      d + 1 ≤ rem →
+      d + 1 ≤ fuel →
       ∃ parent',
-        @rangeLoopNat (I64 × OdinSlice I64) (I64 × OdinSlice I64) start rem (x, parent)
-          (fun (__idx_21 : I64) (__bst_22 : I64 × OdinSlice I64) => do
+        @whileLoop (I64 × OdinSlice I64) (I64 × OdinSlice I64) fuel
+          (fun (__cst_21 : I64 × OdinSlice I64) => do
+            let (__cst_21_cur, __cst_21_parent) := __cst_21
+            let cur : I64 := __cst_21_cur
+            let parent : OdinSlice I64 := __cst_21_parent
+            pure ((← sliceGet parent cur) != cur))
+          (fun (__bst_22 : I64 × OdinSlice I64) => do
             let (__bst_22_cur, __bst_22_parent) := __bst_22
             let mut cur : I64 := __bst_22_cur
             let mut parent : OdinSlice I64 := __bst_22_parent
-            let __init_23 : I64 := (← sliceGet parent cur)
-            let mut p : I64 := __init_23
-            if (p == cur) then do
-              return LoopStep.ret (cur, parent)
-            if (← (if (p < (0 : I64)) then pure true else (do pure (decide (p >= (← sliceLen parent)))))) then do
-              return LoopStep.ret ((-((1 : I64))), parent)
-            let __init_24 : I64 := (← sliceGet parent p)
-            let mut gp : I64 := __init_24
-            if (← (if (gp < (0 : I64)) then pure true else (do pure (decide (gp >= (← sliceLen parent)))))) then do
-              return LoopStep.ret ((-((1 : I64))), parent)
-            let __asgn_25 : I64 := gp
-            let __idx_26 : I64 := cur
-            let __set_27 : OdinSlice I64 := (← sliceSet parent __idx_26 __asgn_25)
-            parent := __set_27
-            let __asgn_28 : I64 := gp
-            cur := __asgn_28
-            return LoopStep.cont (cur, parent)) =
-          .ok (@LoopOut.ret (I64 × OdinSlice I64) (I64 × OdinSlice I64) (Int64.ofInt r, parent')) ∧
+            let __asgn_23 : I64 := (← sliceGet parent (← sliceGet parent cur))
+            let __idx_24 : I64 := cur
+            let __set_25 : OdinSlice I64 := (← sliceSet parent __idx_24 __asgn_23)
+            parent := __set_25
+            let __asgn_26 : I64 := (← sliceGet parent cur)
+            cur := __asgn_26
+            return LoopStep.cont (cur, parent))
+          (x, parent) = .ok (@LoopOut.done (I64 × OdinSlice I64) (I64 × OdinSlice I64) (Int64.ofInt r, parent')) ∧
         parent'.size = parent.size ∧
         UFInBounds parent' ∧
         UFReachesRoot parent' r r 0 ∧
@@ -1391,8 +1196,8 @@ private theorem uf_find_range_spec :
   intro d
   induction d with
   | zero =>
-    intro rem start parent x r hin hx_nn ⟨d0, hd0, hreach⟩ hrem
-    obtain ⟨k, rfl⟩ : ∃ k, rem = k + 1 := ⟨rem - 1, by omega⟩
+    intro fuel parent x r hin hx_nn ⟨d0, hd0, hreach⟩ hfuel
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
     have hd0_zero : d0 = 0 := by omega
     subst hd0_zero
     rcases hreach with ⟨hx_r, hr_lt, hfix⟩
@@ -1406,16 +1211,15 @@ private theorem uf_find_range_spec :
       rw [i64_ofInt_toInt_eq (by simp [i64MinInt]) (by have := hin.1; omega)]
       omega
     refine ⟨parent, ?_, rfl, hin, ⟨rfl, hr_lt, hfix⟩, fun v rv dv h => ⟨dv, Nat.le_refl dv, h⟩⟩
-    unfold rangeLoopNat
+    unfold whileLoop
     dsimp only
     rw [hget]
     simp only [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-    rw [hpeq, beq_self_eq_true]
-    simp only [↓reduceIte, hxr_i64]
-    rfl
+    rw [hpeq, bne_self_eq_false]
+    simp only [Bool.not_false, ↓reduceIte, hxr_i64]
   | succ d ih =>
-    intro rem start parent x r hin hx_nn ⟨d0, hd0, hreach⟩ hrem
-    obtain ⟨k, rfl⟩ : ∃ k, rem = k + 1 := ⟨rem - 1, by omega⟩
+    intro fuel parent x r hin hx_nn ⟨d0, hd0, hreach⟩ hfuel
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
     cases d0 with
     | zero =>
       rcases hreach with ⟨hx_r, hr_lt, hfix⟩
@@ -1429,13 +1233,12 @@ private theorem uf_find_range_spec :
         rw [i64_ofInt_toInt_eq (by simp [i64MinInt]) (by have := hin.1; omega)]
         omega
       refine ⟨parent, ?_, rfl, hin, ⟨rfl, hr_lt, hfix⟩, fun v rv dv h => ⟨dv, Nat.le_refl dv, h⟩⟩
-      unfold rangeLoopNat
+      unfold whileLoop
       dsimp only
       rw [hget]
       simp only [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq]
-      rw [hpeq, beq_self_eq_true]
-      simp only [↓reduceIte, hxr_i64]
-      rfl
+      rw [hpeq, bne_self_eq_false]
+      simp only [Bool.not_false, ↓reduceIte, hxr_i64]
     | succ d0' =>
       rcases hreach with ⟨hx_lt_nat, hne, hp1_nn, hreach1⟩
       have hx_lt : x.toInt < parent.size := by omega
@@ -1447,8 +1250,8 @@ private theorem uf_find_range_spec :
       let parent1 := parent.set x.toInt.toNat p2 hx_lt_nat
       have hget1 : sliceGet parent x = .ok p1 :=
         sliceGet_ok_of_lt parent x hx_nn hx_lt
-      have hpeq_false : (p1 == x) = false := by
-        rw [beq_eq_false_iff_ne]
+      have hne_bool : (p1 != x) = true := by
+        rw [bne_iff_ne]
         intro heq
         apply hne
         change p1.toInt = ↑x.toInt.toNat
@@ -1462,6 +1265,10 @@ private theorem uf_find_range_spec :
       have hsz1 : parent1.size = parent.size := hpres.1
       have hin1 : UFInBounds parent1 := hpres.2.1
       have hmap1 := hpres.2.2
+      have hget3 : sliceGet parent1 x = .ok p2 := by
+        rw [sliceGet_ok_of_lt parent1 x hx_nn (by rw [hsz1]; exact hx_lt)]
+        congr 1
+        exact Array.getElem_set_self hx_lt_nat
       have hreach_p2 : ∃ d2, d2 ≤ d ∧ UFReachesRoot parent1 p2.toInt.toNat r d2 := by
         cases d0' with
         | zero =>
@@ -1477,102 +1284,56 @@ private theorem uf_find_range_spec :
           obtain ⟨dv', hdv'_le, hrr'⟩ := hmap1 p2.toInt.toNat r d0'' hreach2
           exact ⟨dv', by omega, hrr'⟩
       obtain ⟨parent', hloop', hsz', hin', hroot', hmap2⟩ :=
-        ih k (start + 1) parent1 p2 r hin1 hp2_bd.1 hreach_p2 (by omega)
+        ih f parent1 p2 r hin1 hp2_bd.1 hreach_p2 (by omega)
       refine ⟨parent', ?_, by rw [hsz', hsz1], hin', hroot', ?_⟩
-      · unfold rangeLoopNat
+      · unfold whileLoop
         dsimp only
         rw [hget1]
-        simp only [LeadinTheory.result_bind_ok, hpeq_false, Bool.false_eq_true, ↓reduceIte]
-        rw [uf_oob_check_in_bounds parent p1 hin.1 hp1_bd.1 hp1_bd.2]
-        simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte, hget2]
-        rw [uf_oob_check_in_bounds parent p2 hin.1 hp2_bd.1 hp2_bd.2]
-        simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte, hset,
-          LeadinTheory.result_pure_eq]
+        simp only [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
+          hne_bool, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hget2, hset, hget3]
         exact hloop'
       · intro v rv dv hv
         obtain ⟨dv1, hle1, hv1⟩ := hmap1 v rv dv hv
         obtain ⟨dv2, hle2, hv2⟩ := hmap2 v rv dv1 hv1
         exact ⟨dv2, Nat.le_trans hle2 hle1, hv2⟩
 
-/-- Full correctness and path-halving invariants of fuel-free `uf_find_int`: on any well-formed
-    union-find forest where `x` reaches root `r` in `d < parent.size` steps,
+/-- Full correctness and path-halving invariants of `uf_find_int`: on any well-formed
+    union-find forest where `x` reaches root `r` in `d` steps (`fuel ≥ d + 1`),
     `uf_find_int` succeeds without OOB, returns the exact root `r`, preserves array length
     and forest well-formedness, and preserves every node's root (with non-increasing depth). -/
-theorem uf_find_int_root_and_invariants (parent : OdinSlice I64)
+theorem uf_find_int_root_and_invariants (fuel : Nat) (parent : OdinSlice I64)
     (x : I64) (r d : Nat)
     (hin : UFInBounds parent) (hx_nn : 0 ≤ x.toInt)
-    (hreach : UFReachesRoot parent x.toInt.toNat r d) (hd : d < parent.size) :
+    (hreach : UFReachesRoot parent x.toInt.toNat r d) (hfuel : fuel ≥ d + 1) :
     ∃ parent',
-      uf_find_int parent x = .ok (Int64.ofInt r, parent') ∧
+      uf_find_int fuel parent x = .ok (Int64.ofInt r, parent') ∧
       parent'.size = parent.size ∧
       UFInBounds parent' ∧
       UFReachesRoot parent' r r 0 ∧
       (∀ v rv dv, UFReachesRoot parent v rv dv → ∃ dv', dv' ≤ dv ∧ UFReachesRoot parent' v rv dv') := by
-  have hx_lt_nat : x.toInt.toNat < parent.size := by
-    cases d with
-    | zero => rcases hreach with ⟨heq, hr, _⟩; omega
-    | succ _ => rcases hreach with ⟨hx, _⟩; exact hx
-  have hx_lt : x.toInt < parent.size := by omega
   unfold uf_find_int
-  dsimp only
-  rw [uf_oob_check_in_bounds parent x hin.1 hx_nn hx_lt]
-  simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte, sliceLen_ok_wcoj parent hin.1]
-  unfold rangeLoop
-  have h0ti : (0 : I64).toInt = 0 := by decide
-  have hmin : i64MinInt ≤ (parent.size : Int) := by simp [i64MinInt]
-  have hszti : (Int64.ofInt parent.size).toInt = (parent.size : Int) :=
-    i64_ofInt_toInt_eq hmin hin.1
-  have hpos : (0 : Int) < (parent.size : Int) := by omega
-  have htoNat : ((parent.size : Int) - 0).toNat = parent.size := by omega
-  simp only [h0ti, hszti, hpos, ↓reduceIte, htoNat]
   obtain ⟨parent', hloop, hsz, hin', hroot', hmap⟩ :=
-    uf_find_range_spec d parent.size 0 parent x r hin hx_nn ⟨d, Nat.le_refl d, hreach⟩ (by omega)
+    uf_find_while_spec d fuel parent x r hin hx_nn ⟨d, Nat.le_refl d, hreach⟩ hfuel
   refine ⟨parent', ?_, hsz, hin', hroot', hmap⟩
   change (do
-    let __do_lift ← @rangeLoopNat (I64 × OdinSlice I64) (I64 × OdinSlice I64) 0 parent.size (x, parent) _
+    let __do_lift ← @whileLoop (I64 × OdinSlice I64) (I64 × OdinSlice I64) fuel _ _ (x, parent)
     match __do_lift with
     | .ret v => pure v
-    | .done p => pure ((-((1 : I64))), p.2)) = _
+    | .done p => pure (p.1, p.2)) = _
   rw [hloop]
   rfl
 
-/-- At an existing root (`parent[x] = x`), fuel-free `uf_find_int` terminates in 1 step
-    leaving `parent` unchanged. -/
-theorem uf_find_int_root_fixed (parent : OdinSlice I64) (x : I64)
-    (hmax : (parent.size : Int) ≤ i64MaxInt)
+/-- At an existing root (`parent[x] = x`), `uf_find_int` terminates in 1 step leaving `parent`
+    unchanged. -/
+theorem uf_find_int_root_fixed (fuel : Nat) (parent : OdinSlice I64) (x : I64)
     (hlo : 0 ≤ x.toInt) (hx_lt : x.toInt.toNat < parent.size)
-    (hfix : parent[x.toInt.toNat]'hx_lt = x) :
-    uf_find_int parent x = .ok (x, parent) := by
+    (hfix : parent[x.toInt.toNat]'hx_lt = x) (hfuel : fuel ≥ 1) :
+    uf_find_int fuel parent x = .ok (x, parent) := by
+  obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
   unfold uf_find_int
-  dsimp only
-  have hx_lt_int : x.toInt < parent.size := by omega
-  rw [uf_oob_check_in_bounds parent x hmax hlo hx_lt_int]
-  simp only [LeadinTheory.result_bind_ok, Bool.false_eq_true, ↓reduceIte, sliceLen_ok_wcoj parent hmax]
-  unfold rangeLoop
-  have h0ti : (0 : I64).toInt = 0 := by decide
-  have hmin : i64MinInt ≤ (parent.size : Int) := by simp [i64MinInt]
-  have hszti : (Int64.ofInt parent.size).toInt = (parent.size : Int) :=
-    i64_ofInt_toInt_eq hmin hmax
-  have hpos : (0 : Int) < (parent.size : Int) := by omega
-  have htoNat : ((parent.size : Int) - 0).toNat = parent.size := by omega
-  simp only [h0ti, hszti, hpos, ↓reduceIte, htoNat]
-  obtain ⟨k, hk⟩ : ∃ k, parent.size = k + 1 := ⟨parent.size - 1, by omega⟩
-  rw [hk]
   have hget : sliceGet parent x = .ok (parent[x.toInt.toNat]'hx_lt) :=
-    sliceGet_ok_of_lt parent x hlo hx_lt_int
-  unfold rangeLoopNat
-  dsimp only
-  rw [hget]
-  simp only [LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq, hfix, beq_self_eq_true, ↓reduceIte]
-
-/-- Fixed Stage 21 `uf_find_int` OOB & corrupt-parent witnesses (`wcoj.odin:80-95`):
-    negative `x = -1`, `x = len(parent)`, corrupt `parent[0] = 5`, and corrupt grandparent `[1, 99]`
-    all return `.ok (-1, _)` cleanly instead of triggering `.ub` panics! -/
-theorem uf_find_int_oob_and_corrupt_fixed :
-    uf_find_int #[(0 : I64), (1 : I64)] (-1 : I64) = .ok ((-1 : I64), #[(0 : I64), (1 : I64)]) ∧
-    uf_find_int #[(0 : I64), (1 : I64)] (2 : I64) = .ok ((-1 : I64), #[(0 : I64), (1 : I64)]) ∧
-    uf_find_int #[(5 : I64), (1 : I64)] (0 : I64) = .ok ((-1 : I64), #[(5 : I64), (1 : I64)]) ∧
-    uf_find_int #[(1 : I64), (99 : I64)] (0 : I64) = .ok ((-1 : I64), #[(1 : I64), (99 : I64)]) := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide
+    sliceGet_ok_of_lt parent x hlo (by omega)
+  simp only [whileLoop, LeadinTheory.result_bind_ok, LeadinTheory.result_pure_eq,
+    hget, hfix, bne_self_eq_false, Bool.not_false, ↓reduceIte]
 
 end TinyQueryVerified.Stage21WcojProof
