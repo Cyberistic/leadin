@@ -30,6 +30,7 @@ abbrev I32 := Int32
 abbrev I64 := Int64
 abbrev OdinInt := Int64
 abbrev OdinUint := UInt64
+abbrev OdinFloat32 := UInt32
 abbrev OdinFloat64 := Float
 abbrev OdinBool := Bool
 abbrev OdinSlice (α : Type u) := Array α
@@ -143,10 +144,12 @@ def odinClampI64 (x lo hi : Int64) : Int64 :=
 def odinAbsI64 (x : Int64) : Int64 := if x < 0 then -x else x
 
 def odinFloatIsNaN (f : Float) : Bool := f.isNaN
+def odinFloatCeil (f : Float) : Float := f.ceil
 
 def i64ToF64 (x : Int64) : Float := Float.ofInt x.toInt
 def u64ToF64 (x : UInt64) : Float := Float.ofNat x.toNat
 def u64BitsToF64 (x : UInt64) : Float := Float.ofBits x
+def f64ToU64Bits (x : Float) : UInt64 := Float.toBits x
 def f64ToI64 (x : Float) : Int64 := Float.toInt64 x
 def i64ToU64 (x : Int64) : UInt64 := x.toUInt64
 def u64ToI64 (x : UInt64) : Int64 := x.toInt64
@@ -173,6 +176,7 @@ def u32ToU8 (x : UInt32) : UInt8 := x.toUInt8
 def i64ToI8 (x : Int64) : Int8 := x.toInt8
 def i8ToU8 (x : Int8) : UInt8 := x.toUInt8
 def i8ToI64 (x : Int8) : Int64 := x.toInt64
+def i8ToU64 (x : Int8) : UInt64 := i64ToU64 (i8ToI64 x)
 def u8ToI8 (x : UInt8) : Int8 := x.toInt8
 def boolToI64 (b : Bool) : Int64 := if b then 1 else 0
 def boolToU8 (b : Bool) : UInt8 := if b then 1 else 0
@@ -278,6 +282,14 @@ def fixedSetI64 {n : Nat} (a : Vector α n) (idx : Int64) (val : α) : Result (V
     let k := idx.toInt.toNat
     if h : k < n then .ok (a.set k val h)
     else .ub "fixed array index out of bounds (i64)"
+
+def odinMakeSlice (n : Int64) (defaultVal : α) : Result (OdinSlice α) :=
+  if n < (0 : Int64) then .ub "make: negative length"
+  else .ok (Array.replicate n.toInt.toNat defaultVal)
+
+def arrayToFixed {α : Type} (n : Nat) (a : Array α) : Result (Vector α n) :=
+  if h : a.size = n then .ok ⟨a, h⟩
+  else .ub "fixed array slice writeback length mismatch"
 
 def derefMut {α : Type u} (p : Option α) : Result α :=
   match p with
@@ -508,6 +520,18 @@ def sliceStoreU32LE (s : Array UInt8) (off : Int64) (v : UInt32) : Result (Array
       let s1 := s0.set (n + 1) ((v >>> 8) &&& 0xFF).toUInt8 (by simp [s0]; omega)
       let s2 := s1.set (n + 2) ((v >>> 16) &&& 0xFF).toUInt8 (by simp [s1, s0]; omega)
       let s3 := s2.set (n + 3) ((v >>> 24) &&& 0xFF).toUInt8 (by simp [s2, s1, s0]; omega)
+      .ok s3
+    else .ub "slice index out of bounds"
+
+def sliceStoreU32BE (s : Array UInt8) (off : Int64) (v : UInt32) : Result (Array UInt8) :=
+  if off.toInt < 0 then .ub "slice index negative"
+  else
+    let n := off.toInt.toNat
+    if h : n + 4 ≤ s.size then
+      let s0 := s.set n ((v >>> 24) &&& 0xFF).toUInt8 (by omega)
+      let s1 := s0.set (n + 1) ((v >>> 16) &&& 0xFF).toUInt8 (by simp [s0]; omega)
+      let s2 := s1.set (n + 2) ((v >>> 8) &&& 0xFF).toUInt8 (by simp [s1, s0]; omega)
+      let s3 := s2.set (n + 3) (v &&& 0xFF).toUInt8 (by simp [s2, s1, s0]; omega)
       .ok s3
     else .ub "slice index out of bounds"
 
@@ -897,6 +921,18 @@ def u64ToI32 (x : UInt64) : Int32 := x.toUInt32.toInt32
 def odinStringHasPrefix (s p : OdinString) : Bool :=
   s.size >= p.size && s.extract 0 p.size == p
 
+def odinCStringLenAux (s : Array UInt8) (i : Nat) : Nat → Nat
+  | 0 => i
+  | rem + 1 =>
+    if h : i < s.size then
+      if s[i] == (0 : UInt8) then i else odinCStringLenAux s (i + 1) rem
+    else i
+
+def odinCStringToString (c : Option OdinString) : OdinString :=
+  match c with
+  | none => #[]
+  | some bs => bs.extract 0 (odinCStringLenAux bs 0 bs.size)
+
 def odinStringContainsAny (s chars : OdinString) : Result Bool :=
   if chars.any (fun b => b >= (128 : UInt8)) then
     .ub "strings.contains_any: non-ASCII chars unsupported"
@@ -1067,6 +1103,8 @@ def i64ToU128 (x : Int64) : U128 := U128.ofInt x.toInt
 def u128ToI64 (x : U128) : Int64 := Int64.ofInt (Int.ofNat x.toNat)
 def u64ToU128 (x : UInt64) : U128 := U128.ofNat x.toNat
 def u128ToU64 (x : U128) : UInt64 := UInt64.ofNat x.toNat
+
+def u128ToU8 (x : U128) : UInt8 := UInt8.ofNat x.toNat
 def i128ToU128 (x : I128) : U128 := ⟨x.toBitVec⟩
 def u128ToI128 (x : U128) : I128 := ⟨x.toBitVec⟩
 def u32ToU128 (x : UInt32) : U128 := U128.ofNat x.toNat
@@ -1299,5 +1337,301 @@ def odinEntityPercentDecode (s : OdinString) : Result (OdinString × OdinBool ×
     .ub "entity.percent_decode: string length overflows i64"
   else
     .ok (odinEntityPercentDecodeLoop s 0 #[] false s.size)
+
+-- Stage 28: `core:strconv.parse_int` (1-arg, core/strconv/strconv.odin:193-257),
+-- `core:math.{floor_div,floor_divmod}` (core/math/math.odin:1079-1117),
+-- `core:time/datetime` pure types/procs (core/time/datetime/{constants,datetime,validation}.odin),
+-- and `core:fmt` `%02d`/`%04d`/`%c` formatters.
+
+def odinStrconvParseIntMaybePrefixed (s : OdinString) : Result (Int64 × Bool) :=
+  if s.size == 0 then
+    .ok ((0 : Int64), false)
+  else
+    let (neg, idx0) : Bool × Nat :=
+      if h : 1 < s.size then
+        if s[0] == (45 : UInt8) then (true, 1)
+        else if s[0] == (43 : UInt8) then (false, 1)
+        else (false, 0)
+      else (false, 0)
+    let (base, idx1) : Int × Nat :=
+      if h : idx0 + 2 < s.size then
+        if s[idx0]'(by omega) == (48 : UInt8) then
+          let p := s[idx0 + 1]'(by omega)
+          if p == (98 : UInt8) then (2, idx0 + 2)
+          else if p == (111 : UInt8) then (8, idx0 + 2)
+          else if p == (100 : UInt8) then (10, idx0 + 2)
+          else if p == (122 : UInt8) then (12, idx0 + 2)
+          else if p == (120 : UInt8) then (16, idx0 + 2)
+          else (10, idx0)
+        else (10, idx0)
+      else (10, idx0)
+    .ok (odinParseIntLoop s base neg idx1 0 0 (s.size - idx1))
+
+def odinMathFloorDivmod (x y : I64) : Result (I64 × I64) :=
+  if y == (0 : I64) then
+    .ub "math.floor_divmod: division by zero"
+  else if x.toInt == i64MinInt && y.toInt == -1 then
+    .ub "math.floor_divmod: i64.min / -1 overflow"
+  else
+    let a := Int.tdiv x.toInt y.toInt
+    let r := Int.tmod x.toInt y.toInt
+    if (r > 0 && y.toInt < 0) || (r < 0 && y.toInt > 0) then
+      .ok (Int64.ofInt (a - 1), Int64.ofInt (r + y.toInt))
+    else
+      .ok (Int64.ofInt a, Int64.ofInt r)
+
+def odinMathFloorDiv (x y : I64) : Result I64 := do
+  let (q, _) ← odinMathFloorDivmod x y
+  return q
+
+structure OdinDatetimeDate where
+  year : I64 := (0 : I64)
+  month : I8 := (0 : I8)
+  day : I8 := (0 : I8)
+  deriving DecidableEq, Repr, Inhabited
+
+inductive OdinDatetimeTZDateKind where
+  | No_Leap
+  | Leap
+  | Month_Week_Day
+  deriving DecidableEq, Repr, Inhabited
+
+structure OdinDatetimeTZTransitionDate where
+  type : OdinDatetimeTZDateKind := OdinDatetimeTZDateKind.No_Leap
+  month : U8 := (0 : U8)
+  week : U8 := (0 : U8)
+  day : U16 := (0 : U16)
+  time : I64 := (0 : I64)
+  deriving DecidableEq, Repr, Inhabited
+
+structure OdinDatetimeTZRRule where
+  has_dst : OdinBool := false
+  std_name : OdinString := (#[] : OdinString)
+  std_offset : I64 := (0 : I64)
+  std_date : OdinDatetimeTZTransitionDate := default
+  dst_name : OdinString := (#[] : OdinString)
+  dst_offset : I64 := (0 : I64)
+  dst_date : OdinDatetimeTZTransitionDate := default
+  deriving DecidableEq, Repr, Inhabited
+
+def odinDatetimeIsLeapYearI64 (y : I64) : OdinBool :=
+  odinDatetimeIsLeapYear y.toInt
+
+def odinDatetimeDayOfWeek (ord : I64) : I8 :=
+  Int8.ofInt (Int.fmod ord.toInt 7)
+
+def odinDatetimeLastDayOfMonth (year : I64) (month : I8) : Result (I8 × I64) :=
+  let y := year.toInt
+  let m := month.toInt
+  if y < -25252734927766552 || y > 25252734927766552 then
+    .ok ((0 : I8), (1 : I64))
+  else if m < 1 || m > 12 then
+    .ok ((0 : I8), (2 : I64))
+  else
+    let dim := if m == 2 && odinDatetimeIsLeapYear y then 29 else odinDatetimeMonthDays m
+    .ok (Int8.ofInt dim, (0 : I64))
+
+def odinDatetimeUnsafeDateToOrdinal (date : OdinDatetimeDate) : I64 :=
+  let ym1 : I64 := date.year - (1 : I64)
+  let m64 : I64 := i8ToI64 date.month
+  let d64 : I64 := i8ToI64 date.day
+  let ord0 : I64 :=
+    (365 : I64) * ym1
+    + Int64.ofInt (Int.fdiv ym1.toInt 4)
+    - Int64.ofInt (Int.fdiv ym1.toInt 100)
+    + Int64.ofInt (Int.fdiv ym1.toInt 400)
+    + Int64.ofInt (Int.fdiv (((367 : I64) * m64 - (362 : I64)).toInt) 12)
+  let corr : I64 :=
+    if date.month <= (2 : I8) then (0 : I64)
+    else if odinDatetimeIsLeapYear date.year.toInt then (-1 : I64)
+    else (-2 : I64)
+  ord0 + corr + d64
+
+def odinDatetimeUnsafeOrdinalToDate (ordinal : I64) : OdinDatetimeDate :=
+  let d0 : I64 := ordinal - (1 : I64)
+  let n400 : I64 := Int64.ofInt (Int.fdiv d0.toInt 146097)
+  let d1 : Int := Int.fmod d0.toInt 146097
+  let n100 : I64 := Int64.ofInt (Int.fdiv d1 36524)
+  let d2 : Int := Int.fmod d1 36524
+  let n4 : I64 := Int64.ofInt (Int.fdiv d2 1461)
+  let d3 : Int := Int.fmod d2 1461
+  let n1 : I64 := Int64.ofInt (Int.fdiv d3 365)
+  let yBase : I64 := (400 : I64) * n400 + (100 : I64) * n100 + (4 : I64) * n4 + n1
+  let year : I64 := if n100 == (4 : I64) || n1 == (4 : I64) then yBase else yBase + (1 : I64)
+  let jan1 : I64 := odinDatetimeUnsafeDateToOrdinal { year := year, month := (1 : I8), day := (1 : I8) }
+  let mar1 : I64 := odinDatetimeUnsafeDateToOrdinal { year := year, month := (3 : I8), day := (1 : I8) }
+  let priorDays : I64 := ordinal - jan1
+  let corr : I64 :=
+    if ordinal < mar1 then (0 : I64)
+    else if odinDatetimeIsLeapYear year.toInt then (1 : I64)
+    else (2 : I64)
+  let month : I8 := i64ToI8 (Int64.ofInt (Int.fdiv (((12 : I64) * (priorDays + corr) + (373 : I64)).toInt) 367))
+  let day : I8 := i64ToI8 (ordinal - odinDatetimeUnsafeDateToOrdinal { year := year, month := month, day := (1 : I8) } + (1 : I64))
+  { year := year, month := month, day := day }
+
+def odinFormatI64ZeroPad (w : Nat) (x : I64) : OdinString :=
+  let v := x.toInt
+  let digits := odinFormatNatDigits v.natAbs [] 20
+  if v < 0 then
+    let pad := if w > digits.length + 1 then List.replicate (w - (digits.length + 1)) (48 : UInt8) else []
+    ((45 : UInt8) :: (pad ++ digits)).toArray
+  else
+    let pad := if w > digits.length then List.replicate (w - digits.length) (48 : UInt8) else []
+    (pad ++ digits).toArray
+
+def odinFormatCharU8 (b : U8) : OdinString :=
+  if b < (128 : U8) then #[b]
+  else #[UInt8.ofNat (0xC0 + b.toNat / 64), UInt8.ofNat (0x80 + b.toNat % 64)]
+
+-- Stage 28 Track 3 minimal stdlib primitives:
+-- 1. `math.is_inf(x, sign)` (`core/math/math.odin:1690-1699`) and
+--    Odin IEEE-754 `minNum`/`maxNum` 2-arg `min`/`max` on `f64`.
+def odinFloatIsInf (f : Float) (sign : Int64) : Bool :=
+  if sign > (0 : Int64) then f.isInf && f > 0.0
+  else if sign < (0 : Int64) then f.isInf && f < 0.0
+  else f.isInf
+
+def odinMinF64 (a b : Float) : Float :=
+  if a.isNaN then b
+  else if b.isNaN then a
+  else if a < b then a
+  else if b < a then b
+  else if (a.toBits >>> (63 : UInt64)) == (1 : UInt64) then a else b
+
+def odinMaxF64 (a b : Float) : Float :=
+  if a.isNaN then b
+  else if b.isNaN then a
+  else if a > b then a
+  else if b > a then b
+  else if (a.toBits >>> (63 : UInt64)) == (0 : UInt64) then a else b
+
+-- 2. Bit-exact IEEE-754 binary32 -> binary64 widening (`f64(f32)`).
+def f32BitsToF64Bits (u : UInt32) : UInt64 :=
+  let sign : UInt64 := (u >>> (31 : UInt32)).toUInt64 <<< (63 : UInt64)
+  let exp  : UInt64 := ((u >>> (23 : UInt32)) &&& (0xFF : UInt32)).toUInt64
+  let frac : UInt64 := (u &&& (0x7FFFFF : UInt32)).toUInt64
+  if exp == (0 : UInt64) then
+    if frac == (0 : UInt64) then sign
+    else
+      let lz : UInt64 := (u32Clz (u &&& (0x7FFFFF : UInt32))).toUInt64
+      let shift : UInt64 := lz - (8 : UInt64)
+      let normFrac : UInt64 := (frac <<< shift) &&& (0x7FFFFF : UInt64)
+      let newExp : UInt64 := (897 : UInt64) - shift
+      sign ||| (newExp <<< (52 : UInt64)) ||| (normFrac <<< (29 : UInt64))
+  else if exp == (0xFF : UInt64) then
+    if frac == (0 : UInt64) then sign ||| ((0x7FF : UInt64) <<< (52 : UInt64))
+    else sign ||| ((0x7FF : UInt64) <<< (52 : UInt64)) ||| ((1 : UInt64) <<< (51 : UInt64)) ||| (frac <<< (29 : UInt64))
+  else
+    let newExp : UInt64 := exp + (896 : UInt64)
+    sign ||| (newExp <<< (52 : UInt64)) ||| (frac <<< (29 : UInt64))
+
+def f32ToF64 (u : OdinFloat32) : OdinFloat64 :=
+  Float.ofBits (f32BitsToF64Bits u)
+
+-- 3. `core:encoding/endian` checked little-endian put/get (`core/encoding/endian/endian.odin:70-163`).
+def endianPutU32LE (b : OdinSlice U8) (v : U32) : OdinSlice U8 × OdinBool :=
+  if h : 4 ≤ b.size then
+    let b0 := b.set 0 (v &&& 0xFF).toUInt8 (by omega)
+    let b1 := b0.set 1 ((v >>> 8) &&& 0xFF).toUInt8 (by simp [b0]; omega)
+    let b2 := b1.set 2 ((v >>> 16) &&& 0xFF).toUInt8 (by simp [b1, b0]; omega)
+    let b3 := b2.set 3 ((v >>> 24) &&& 0xFF).toUInt8 (by simp [b2, b1, b0]; omega)
+    (b3, true)
+  else (b, false)
+
+def endianPutU64LE (b : OdinSlice U8) (v : U64) : OdinSlice U8 × OdinBool :=
+  if h : 8 ≤ b.size then
+    let b0 := b.set 0 (v &&& 0xFF).toUInt8 (by omega)
+    let b1 := b0.set 1 ((v >>> 8) &&& 0xFF).toUInt8 (by simp [b0]; omega)
+    let b2 := b1.set 2 ((v >>> 16) &&& 0xFF).toUInt8 (by simp [b1, b0]; omega)
+    let b3 := b2.set 3 ((v >>> 24) &&& 0xFF).toUInt8 (by simp [b2, b1, b0]; omega)
+    let b4 := b3.set 4 ((v >>> 32) &&& 0xFF).toUInt8 (by simp [b3, b2, b1, b0]; omega)
+    let b5 := b4.set 5 ((v >>> 40) &&& 0xFF).toUInt8 (by simp [b4, b3, b2, b1, b0]; omega)
+    let b6 := b5.set 6 ((v >>> 48) &&& 0xFF).toUInt8 (by simp [b5, b4, b3, b2, b1, b0]; omega)
+    let b7 := b6.set 7 ((v >>> 56) &&& 0xFF).toUInt8 (by simp [b6, b5, b4, b3, b2, b1, b0]; omega)
+    (b7, true)
+  else (b, false)
+
+def endianPutI32LE (b : OdinSlice U8) (v : I32) : OdinSlice U8 × OdinBool :=
+  endianPutU32LE b v.toUInt32
+
+def endianPutI64LE (b : OdinSlice U8) (v : I64) : OdinSlice U8 × OdinBool :=
+  endianPutU64LE b v.toUInt64
+
+def endianPutF64LE (b : OdinSlice U8) (v : OdinFloat64) : OdinSlice U8 × OdinBool :=
+  endianPutU64LE b v.toBits
+
+def endianGetU32LE (b : OdinSlice U8) : U32 × OdinBool :=
+  if h : 4 ≤ b.size then
+    let b0 := b[0]'(by omega)
+    let b1 := b[1]'(by omega)
+    let b2 := b[2]'(by omega)
+    let b3 := b[3]'(by omega)
+    (UInt32.ofNat (b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216), true)
+  else ((0 : U32), false)
+
+def endianGetU64LE (b : OdinSlice U8) : U64 × OdinBool :=
+  if h : 8 ≤ b.size then
+    let b0 := b[0]'(by omega)
+    let b1 := b[1]'(by omega)
+    let b2 := b[2]'(by omega)
+    let b3 := b[3]'(by omega)
+    let b4 := b[4]'(by omega)
+    let b5 := b[5]'(by omega)
+    let b6 := b[6]'(by omega)
+    let b7 := b[7]'(by omega)
+    (UInt64.ofNat (
+      b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216 +
+      b4.toNat * 4294967296 + b5.toNat * 1099511627776 +
+      b6.toNat * 281474976710656 + b7.toNat * 72057594037927936), true)
+  else ((0 : U64), false)
+
+def endianGetI32LE (b : OdinSlice U8) : I32 × OdinBool :=
+  let (u, ok) := endianGetU32LE b
+  (u.toInt32, ok)
+
+def endianGetI64LE (b : OdinSlice U8) : I64 × OdinBool :=
+  let (u, ok) := endianGetU64LE b
+  (u.toInt64, ok)
+
+def endianGetF32LE (b : OdinSlice U8) : OdinFloat32 × OdinBool :=
+  endianGetU32LE b
+
+def endianGetF64LE (b : OdinSlice U8) : OdinFloat64 × OdinBool :=
+  let (u, ok) := endianGetU64LE b
+  (Float.ofBits u, ok)
+
+-- 4. `slice.reinterpret([]byte, []f32)` and byte-exact `copy(slice.reinterpret([]byte, out), src)`.
+def sliceReinterpretF32ToBytesAux (v : OdinSlice OdinFloat32) (i : Nat) (acc : OdinSlice U8) : Nat → OdinSlice U8
+  | 0 => acc
+  | rem + 1 =>
+    if h : i < v.size then
+      let u := v[i]'h
+      let acc' := (((acc.push (u &&& 0xFF).toUInt8).push ((u >>> 8) &&& 0xFF).toUInt8).push ((u >>> 16) &&& 0xFF).toUInt8).push ((u >>> 24) &&& 0xFF).toUInt8
+      sliceReinterpretF32ToBytesAux v (i + 1) acc' rem
+    else acc
+
+def sliceReinterpretF32ToBytes (v : OdinSlice OdinFloat32) : OdinSlice U8 :=
+  sliceReinterpretF32ToBytesAux v 0 #[] v.size
+
+def sliceBytesToF32Aux (b : OdinSlice U8) (i : Nat) (acc : OdinSlice OdinFloat32) : Nat → OdinSlice OdinFloat32
+  | 0 => acc
+  | rem + 1 =>
+    if h : 4 * i + 3 < b.size then
+      let b0 := b[4 * i]'(by omega)
+      let b1 := b[4 * i + 1]'(by omega)
+      let b2 := b[4 * i + 2]'(by omega)
+      let b3 := b[4 * i + 3]'(by omega)
+      let u := UInt32.ofNat (b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216)
+      sliceBytesToF32Aux b (i + 1) (acc.push u) rem
+    else acc
+
+def sliceBytesToF32 (b : OdinSlice U8) : OdinSlice OdinFloat32 :=
+  sliceBytesToF32Aux b 0 #[] (b.size / 4)
+
+def sliceCopyIntoF32Reinterpret (out : OdinSlice OdinFloat32) (src : OdinSlice U8) : Result (OdinSlice OdinFloat32) := do
+  let raw := sliceReinterpretF32ToBytes out
+  let rawLen ← sliceLen raw
+  let updated ← sliceCopyInto raw (0 : I64) rawLen src
+  pure (sliceBytesToF32 updated)
 
 end LeadinTrusted

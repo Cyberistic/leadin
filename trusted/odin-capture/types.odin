@@ -49,11 +49,14 @@ Type_Kind :: enum {
 	U64,
 	I128,
 	U128,
+	F32,
 	F64,
 	STRING,
+	CSTRING,
 	STRING_BUILDER,
 	ENUM,
 	STRUCT,
+	UNION,
 	ARRAY,
 	SLICE,
 	PTR,
@@ -79,6 +82,7 @@ Odin_Type :: struct {
 	nullable:     bool,
 	readonly_dyn: bool,
 	is_dyn:       bool,
+	is_recursive: bool,
 }
 
 Enum_Info :: struct {
@@ -90,6 +94,7 @@ Enum_Info :: struct {
 	backing_type: Odin_Type,
 	variant_vals: []i64,
 	backed_err:   string,
+	ast_type:     ^ast.Enum_Type,
 }
 
 Struct_Field :: struct {
@@ -104,9 +109,27 @@ Struct_Info :: struct {
 	fields:         []Struct_Field,
 	has_f64:        bool,
 	has_opaque:     bool,
-	is_heap_struct: bool,
-	ast_type:       ^ast.Struct_Type,
+	is_heap_struct:     bool,
+	is_recursive:       bool,
+	self_ref_field_idx: int,
+	ast_type:           ^ast.Struct_Type,
 	resolved:       bool,
+}
+
+Union_Variant :: struct {
+	ctor_name: string,
+	type:      Odin_Type,
+}
+
+Union_Info :: struct {
+	pkg:        string,
+	odin_name:  string,
+	lean_name:  string,
+	variants:   []Union_Variant,
+	has_f64:    bool,
+	has_opaque: bool,
+	ast_type:   ^ast.Union_Type,
+	resolved:   bool,
 }
 
 Const_Info :: struct {
@@ -200,6 +223,7 @@ Proc_Info :: struct {
 	named_ret_names:    []string,
 	named_ret_types:    []Odin_Type,
 	needs_fuel:         bool,
+	is_self_recursive:  bool,
 	uses_heap:          bool,
 	mutates_heap:       bool,
 	uses_stack_alloc:   bool,
@@ -241,10 +265,16 @@ Sym_Key :: struct {
 	name: string,
 }
 
+Struct_Field_Key :: struct {
+	struct_key: Sym_Key,
+	field:      string,
+}
+
 Local_Info :: struct {
-	type:      Odin_Type,
-	is_mut:    bool,
-	lean_name: string,
+	type:        Odin_Type,
+	is_mut:      bool,
+	lean_name:   string,
+	owned_slice: bool,
 }
 
 Capture_Ctx :: struct {
@@ -255,6 +285,7 @@ Capture_Ctx :: struct {
 	sources:               [dynamic]Parsed_Source,
 	enums:                 map[Sym_Key]^Enum_Info,
 	structs:               map[Sym_Key]^Struct_Info,
+	unions:                map[Sym_Key]^Union_Info,
 	consts:                map[Sym_Key]^Const_Info,
 	type_defs:             map[Sym_Key]^ast.Expr,
 	ro_arrays:             map[Sym_Key]^Ro_Array_Info,
@@ -263,8 +294,10 @@ Capture_Ctx :: struct {
 	ro_string_globals:         map[Sym_Key]^Ro_String_Global_Info,
 	aliases:                   map[Sym_Key]Alias_Info,
 	procs:                     map[Sym_Key]^Proc_Info,
+	proc_groups:               map[Sym_Key]^ast.Proc_Group,
 	ordered_enums:             [dynamic]^Enum_Info,
 	ordered_structs:           [dynamic]^Struct_Info,
+	ordered_unions:            [dynamic]^Union_Info,
 	ordered_consts:            [dynamic]^Const_Info,
 	ordered_ro_arrays:         [dynamic]^Ro_Array_Info,
 	ordered_enum_tables:       [dynamic]^Enum_Table_Info,
@@ -273,6 +306,8 @@ Capture_Ctx :: struct {
 	visited_enums:             map[Sym_Key]bool,
 	visiting_structs:          map[Sym_Key]bool,
 	visited_structs:           map[Sym_Key]bool,
+	visiting_unions:           map[Sym_Key]bool,
+	visited_unions:            map[Sym_Key]bool,
 	visited_consts:            map[Sym_Key]bool,
 	visited_ro_arrays:         map[Sym_Key]bool,
 	visited_ro_structs:        map[Sym_Key]bool,
@@ -286,6 +321,7 @@ Capture_Ctx :: struct {
 	mono_deferred:         map[string]string,
 	mono_bools:            map[string]bool,
 	inline_specs:          [dynamic]string,
+	reachable_read_fields: map[Struct_Field_Key]bool,
 	tmp_counter:           int,
 }
 
@@ -336,8 +372,10 @@ builtin_type_by_name :: proc(name: string) -> (Odin_Type, bool) {
 	switch name {
 	case "bool":   return Odin_Type{kind = .BOOL}, true
 	case "rune":   return Odin_Type{kind = .I32}, true
-	case "f64":    return Odin_Type{kind = .F64}, true
-	case "string": return Odin_Type{kind = .STRING}, true
+	case "f32":     return Odin_Type{kind = .F32}, true
+	case "f64":     return Odin_Type{kind = .F64}, true
+	case "string":  return Odin_Type{kind = .STRING}, true
+	case "cstring": return Odin_Type{kind = .CSTRING}, true
 	}
 	return Odin_Type{}, false
 }
@@ -351,7 +389,7 @@ is_int_kind :: proc(k: Type_Kind) -> bool {
 types_equal :: proc(a, b: Odin_Type) -> bool {
 	if a.kind != b.kind { return false }
 	switch a.kind {
-	case .ENUM, .STRUCT:
+	case .ENUM, .STRUCT, .UNION:
 		return a.name == b.name
 	case .HEAP_STRUCT_PTR:
 		return a.name == b.name && a.nullable == b.nullable
@@ -367,7 +405,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 			if !types_equal(a.elems[i], b.elems[i]) { return false }
 		}
 		return true
-	case .INVALID, .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .F64, .STRING, .STRING_BUILDER, .RAWPTR, .HEAP_BYTE_SLICE, .HEAP_I64_SLICE, .SEP_HEAP, .OPAQUE:
+	case .INVALID, .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .F32, .F64, .STRING, .CSTRING, .STRING_BUILDER, .RAWPTR, .HEAP_BYTE_SLICE, .HEAP_I64_SLICE, .SEP_HEAP, .OPAQUE:
 		return true
 	}
 	return false
@@ -388,6 +426,15 @@ type_contains_kind :: proc(ctx: ^Capture_Ctx, t: Odin_Type, target: Type_Kind) -
 		}
 		if !ok { return false }
 		return target == .F64 ? sinfo.has_f64 : sinfo.has_opaque
+	case .UNION:
+		uinfo, ok := ctx.unions[Sym_Key{pkg = t.pkg, name = t.name}]
+		if !ok {
+			for u in ctx.ordered_unions {
+				if u.lean_name == t.name { uinfo = u; ok = true; break }
+			}
+		}
+		if !ok { return false }
+		return target == .F64 ? uinfo.has_f64 : uinfo.has_opaque
 	case .TUPLE:
 		for e in t.elems {
 			if type_contains_kind(ctx, e, target) { return true }
@@ -412,6 +459,9 @@ find_struct_info :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Struct_Info, bool
 	for sinfo in ctx.ordered_structs {
 		if sinfo.lean_name == t.name { return sinfo, true }
 	}
+	for _, sinfo in ctx.structs {
+		if sinfo.resolved && sinfo.lean_name == t.name { return sinfo, true }
+	}
 	return nil, false
 }
 
@@ -419,6 +469,9 @@ find_struct_info :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Struct_Info, bool
 find_enum_by_lean :: proc(ctx: ^Capture_Ctx, lean_name: string) -> (^Enum_Info, bool) {
 	for e in ctx.ordered_enums {
 		if e.lean_name == lean_name { return e, true }
+	}
+	for _, e in ctx.enums {
+		if e.lean_name == lean_name && len(e.variants) > 0 { return e, true }
 	}
 	return nil, false
 }

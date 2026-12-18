@@ -2,6 +2,7 @@ package neg_guards
 
 import "core:encoding/endian"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // Shared small helpers
@@ -370,4 +371,234 @@ good_for_post_continue :: proc(n: i64) -> i64 {
 		acc += i
 	}
 	return acc
+}
+
+// 15. Stage 28 guards: make([]T, n), delete(local_slice), Proc_Group, fixed-array arr[:] mut writeback
+bad_make_dyn :: proc() -> int {
+	v := make([dynamic]u8, 4)
+	return len(v)
+}
+
+bad_make_bad_alloc :: proc(x: int) -> []u8 {
+	return make([]u8, 4, x)
+}
+
+bad_make_opaque_elem :: proc() -> int {
+	s := make([]OpaqueBox, 4)
+	return len(s)
+}
+
+bad_delete_slice_in_if :: proc(flag: bool) -> int {
+	out := make([]u8, 4)
+	if flag {
+		delete(out)
+	}
+	return len(out)
+}
+
+bad_delete_slice_use_after :: proc() -> []u8 {
+	out := make([]u8, 4)
+	delete(out)
+	return out
+}
+
+bad_delete_slice_alias_return :: proc() -> []u8 {
+	out := make([]u8, 4)
+	alias := out
+	delete(out)
+	return alias
+}
+
+bad_delete_param_slice :: proc(s: []u8) -> int {
+	delete(s)
+	return 0
+}
+
+pg_i64_a :: proc(x: i64) -> i64 { return x + 1 }
+pg_i64_b :: proc(x: i64) -> i64 { return x + 2 }
+pg_ambig :: proc{pg_i64_a, pg_i64_b}
+
+bad_proc_group_ambig :: proc(x: i64) -> i64 {
+	return pg_ambig(x)
+}
+
+bad_proc_group_nomatch :: proc(x: bool) -> i64 {
+	return pg_ambig(x)
+}
+
+mut_write_u8_slice :: proc(buf: []u8, v: u8) -> int {
+	if len(buf) > 0 { buf[0] = v }
+	return 1
+}
+
+bad_mut_fixed_partial_slice :: proc(v: u8) -> u8 {
+	arr: [4]u8
+	_ = mut_write_u8_slice(arr[:2], v)
+	return arr[0]
+}
+
+bad_mut_fixed_alias :: proc() -> u8 {
+	arr: [4]u8
+	_ = mut_write_u8_slice(arr[:], arr[0])
+	return arr[0]
+}
+
+// 16. Stage 28 fmt.aprintf %02d/%04d/%c fail-closed guards
+bad_aprintf_percent_d :: proc(x: i64) -> string {
+	return fmt.aprintf("%d", x)
+}
+
+bad_aprintf_percent_03d :: proc(x: i64) -> string {
+	return fmt.aprintf("%03d", x)
+}
+
+bad_aprintf_mixed :: proc(x: i64, y: i64) -> string {
+	return fmt.aprintf("%02d-{1}", x, y)
+}
+
+bad_aprintf_bad_char_type :: proc(x: i64) -> string {
+	return fmt.aprintf("%c", x)
+}
+
+bad_aprintf_bad_pad_type :: proc(s: string) -> string {
+	return fmt.aprintf("%02d", s)
+}
+
+bad_aprintf_bad_named_arg :: proc(x: i64) -> string {
+	return fmt.aprintf("%02d", x, foo = context.allocator)
+}
+
+bad_aprintf_pos_alloc :: proc(x: i64) -> string {
+	return fmt.aprintf("%02d", x, context.allocator)
+}
+
+bad_aprintf_char_int_lit :: proc() -> string {
+	return fmt.aprintf("%c", 300)
+}
+
+// 17. Stage 28 Track 3 fail-closed guards: endian .Big, f32 ops, union #no_nil, slice.reinterpret, shadowed size_of
+NoNilUnion :: union #no_nil {
+	i64,
+	f64,
+}
+
+bad_endian_put_big :: proc(v: i32) -> []u8 {
+	b := make([]u8, 4)
+	endian.put_i32(b, .Big, v)
+	return b
+}
+
+bad_endian_get_big :: proc(b: []u8) -> (i32, bool) {
+	return endian.get_i32(b, .Big)
+}
+
+bad_f32_arith :: proc(a, b: f32) -> f32 {
+	return a + b
+}
+
+bad_f32_cmp :: proc(a, b: f32) -> bool {
+	return a == b
+}
+
+bad_union_no_nil :: proc(v: i64) -> NoNilUnion {
+	return v
+}
+
+bad_reinterpret_u16 :: proc(v: []f32) -> []u16 {
+	return slice.reinterpret([]u16, v)
+}
+
+// 18. Stage 28 Track 4 guards: contains_rune, opaque rawptr/proc, expr size_of, recursive struct/proc, transmute(u64)
+CallbackFn :: #type proc(x: i64) -> i64
+
+HasOpaqueHandles :: struct {
+	tag: i64,
+	ptr: rawptr,
+	cb:  CallbackFn,
+}
+
+PackedPair :: struct #packed {
+	a: u8,
+	b: i64,
+}
+
+RecNode :: struct {
+	val:  i64,
+	next: ^RecNode,
+}
+
+bad_contains_rune_dynamic :: proc(s: string, r: rune) -> bool {
+	return strings.contains_rune(s, r)
+}
+
+bad_contains_rune_non_ascii :: proc(s: string) -> bool {
+	return strings.contains_rune(s, '\u00e9')
+}
+
+bad_read_opaque_rawptr :: proc(h: HasOpaqueHandles) -> bool {
+	return h.ptr != nil
+}
+
+bad_read_opaque_proc :: proc(h: HasOpaqueHandles) -> bool {
+	return h.cb != nil
+}
+
+bad_expr_sizeof_packed :: proc() -> i64 {
+	return size_of(PackedPair)
+}
+
+bad_expr_sizeof_opaque :: proc() -> i64 {
+	return size_of(HasOpaqueHandles)
+}
+
+bad_expr_sizeof_slice :: proc() -> i64 {
+	return size_of([]u8)
+}
+
+bad_mut_recursive_struct :: proc(n: ^RecNode) -> i64 {
+	if n == nil { return 0 }
+	if n.next != nil { n.val = 1 }
+	return n.val
+}
+
+bad_construct_recursive_struct :: proc(n: ^RecNode) -> RecNode {
+	if n != nil && n.next != nil { return RecNode{val = 1} }
+	return RecNode{val = 0}
+}
+
+bad_mut_self_recursive :: proc(x: ^i64) -> i64 {
+	if x == nil || x^ <= 0 { return 0 }
+	x^ -= 1
+	return bad_mut_self_recursive(x)
+}
+
+bad_transmute_i64_to_u64 :: proc(x: i64) -> u64 {
+	return transmute(u64)x
+}
+
+BinRecNode :: struct {
+	val:   i64,
+	left:  ^BinRecNode,
+	right: ^BinRecNode,
+}
+
+bad_multi_self_ref_struct :: proc(n: ^BinRecNode) -> i64 {
+	if n == nil { return 0 }
+	if n.left != nil { return n.left.val }
+	if n.right != nil { return n.right.val }
+	return n.val
+}
+
+bad_sizeof_shadowed :: proc(byte: i64) -> int {
+	return size_of(byte)
+}
+
+bad_sizeof_callee_shadowed :: proc(size_of: i64) -> int {
+	return size_of(i64)
+}
+
+bad_rec_ptr_mut_alias :: proc(s: ^RecNode, p: ^i64) -> i64 {
+	if s == nil || p == nil { return 0 }
+	if s.next != nil { p^ = 99 }
+	return s.val
 }

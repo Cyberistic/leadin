@@ -125,18 +125,35 @@ translate_block_stmts :: proc(
 	is_proc_body: bool = false,
 ) -> string {
 	for s, si in stmts {
-		if is_proc_body && loop_depth == 0 {
-			if base_var, field_name, dok := is_pure_dyn_delete_stmt(ctx, pinfo, locals, s); dok {
-				is_named_ret := false
-				for rn in pinfo.named_ret_names {
-					if rn == base_var { is_named_ret = true; break }
-				}
+		if base_var, field_name, is_owned_slice, dok := is_pure_dyn_delete_stmt(ctx, pinfo, locals, s); dok {
+			is_named_ret := false
+			for rn in pinfo.named_ret_names {
+				if rn == base_var { is_named_ret = true; break }
+			}
+			if is_proc_body && loop_depth == 0 && !is_owned_slice {
 				if !is_named_ret &&
 				   !stmts_ref_dyn_target(stmts[si + 1:], base_var, field_name) &&
 				   !stmts_ref_dyn_target(pinfo.defers[:], base_var, field_name) {
 					continue
 				}
 				return pos_err(s.pos, "delete of dynamic array followed by subsequent use is unsupported (fail-closed)")
+			}
+			if is_owned_slice && !is_named_ret && len(pinfo.defers) == 0 && pinfo.mut_param_name == "" && !pinfo.mutates_heap && si + 1 < len(stmts) {
+				if ret, is_ret := stmts[si + 1].derived.(^ast.Return_Stmt); is_ret && !stmt_refs_dyn_target(ret, base_var, "") {
+					all_safe := true
+					for rv in ret.results {
+						if !is_non_aliasing_return_expr(locals, rv) {
+							all_safe = false
+							break
+						}
+					}
+					if all_safe {
+						continue
+					}
+				}
+			}
+			if is_owned_slice {
+				return pos_err(s.pos, "delete of local slice is only supported immediately before a non-aliasing return (fail-closed)")
 			}
 		}
 		if err := translate_stmt(ctx, pinfo, locals, s, indent, loop_depth, loop_mut_vars, sb); err != "" {
@@ -206,8 +223,11 @@ translate_stmt :: proc(
 				return pos_err(stmt.pos, "bare return requires named return values")
 			}
 		} else if len(s.results) == 1 {
-			expr_lean, _, err := hoist_mut_expr(ctx, pinfo, locals, s.results[0], pinfo.orig_ret_type, indent, sb)
+			expr_lean, expr_t, err := hoist_mut_expr(ctx, pinfo, locals, s.results[0], pinfo.orig_ret_type, indent, sb)
 			if err != "" { return err }
+			expr_lean, expr_t, err = maybe_wrap_union(ctx, pinfo.orig_ret_type, expr_lean, expr_t, s.results[0].pos)
+			if err != "" { return err }
+			_ = expr_t
 			if pinfo.uses_stack_alloc && pinfo.stack_slots > 0 {
 				rtmp := next_tmp(ctx, "ret")
 				write_indent(sb, indent)
@@ -227,8 +247,11 @@ translate_stmt :: proc(
 			}
 			parts := make([]string, len(s.results))
 			for r, i in s.results {
-				el, _, err := hoist_mut_expr(ctx, pinfo, locals, r, pinfo.orig_ret_type.elems[i], indent, sb)
+				el, et, err := hoist_mut_expr(ctx, pinfo, locals, r, pinfo.orig_ret_type.elems[i], indent, sb)
 				if err != "" { return err }
+				el, et, err = maybe_wrap_union(ctx, pinfo.orig_ret_type.elems[i], el, et, r.pos)
+				if err != "" { return err }
+				_ = et
 				parts[i] = el
 			}
 			ret_val = fmt.tprintf("(%s)", strings.join(parts, ", "))
@@ -279,7 +302,7 @@ translate_stmt :: proc(
 		if is_builder_destroy_stmt(locals, s.stmt) {
 			return ""
 		}
-		if _, _, dok := is_pure_dyn_delete_stmt(ctx, pinfo, locals, s.stmt); dok {
+		if _, _, is_owned_slice, dok := is_pure_dyn_delete_stmt(ctx, pinfo, locals, s.stmt); dok && !is_owned_slice {
 			return ""
 		}
 		append(&pinfo.defers, s.stmt)
@@ -461,8 +484,15 @@ translate_expr_stmt :: proc(
 			if pid.name == "strings" && (sel.field.name == "write_byte" || sel.field.name == "write_string" || sel.field.name == "write_bytes" || sel.field.name == "write_i64") {
 				return translate_strings_write_stmt(ctx, pinfo, locals, call, sel.field.name, indent, sb)
 			}
-			if pid.name == "endian" && (sel.field.name == "unchecked_put_u64le" || sel.field.name == "unchecked_put_u32le") {
+			if pid.name == "endian" && (sel.field.name == "unchecked_put_u64le" || sel.field.name == "unchecked_put_u32le" || sel.field.name == "unchecked_put_u32be") {
 				return translate_endian_put_stmt(ctx, pinfo, locals, call, sel.field.name, es.pos, indent, sb)
+			}
+		}
+	}
+	if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok && len(call.args) == 3 {
+		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && pid.name == "endian" {
+			if sel.field.name == "put_i32" || sel.field.name == "put_i64" || sel.field.name == "put_f64" {
+				return translate_endian_checked_put_stmt(ctx, pinfo, locals, call, sel.field.name, es.pos, indent, sb)
 			}
 		}
 	}
@@ -742,6 +772,10 @@ translate_local_decl :: proc(
 			}
 			rl, rt, rerr := hoist_mut_expr(ctx, pinfo, locals, vd.values[i], expected, indent, sb)
 			if rerr != "" { return rerr }
+			if explicit_t.kind == .UNION {
+				rl, rt, rerr = maybe_wrap_union(ctx, explicit_t, rl, rt, vd.values[i].pos)
+				if rerr != "" { return rerr }
+			}
 			rhs_lean = rl
 			rhs_t = rt
 		}
@@ -767,7 +801,7 @@ translate_local_decl :: proc(
 			ln := alloc_mut_local_lean_name(ctx, pinfo, locals, id.name)
 			write_indent(sb, indent)
 			fmt.sbprintf(sb, "let mut %s : %s := %s\n", ln, lean_type_name(types[i]), tmps[i])
-			locals[id.name] = Local_Info{type = types[i], is_mut = true, lean_name = ln}
+			locals[id.name] = Local_Info{type = types[i], is_mut = true, lean_name = ln, owned_slice = is_make_slice_call(vd.values[i])}
 		}
 	}
 	return ""
@@ -858,6 +892,14 @@ update_place_frames :: proc(
 			fmt.sbprintf(sb, "let %s : %s := %s\n", upd, lean_type_name(cur_t), shift_s)
 			return upd, ""
 		}
+		if op == .Quo_Eq {
+			div_s, derr := emit_div_op(cur_t, false, cur_expr, rhs_val, pos)
+			if derr != "" { return "", derr }
+			upd := next_tmp(ctx, "upd")
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "let %s : %s := %s\n", upd, lean_type_name(cur_t), div_s)
+			return upd, ""
+		}
 		op_s, op_ok := compound_assign_op_str(op)
 		if !op_ok {
 			return "", pos_err(pos, "unsupported compound assignment operator")
@@ -886,6 +928,9 @@ update_place_frames :: proc(
 		if cur_t.kind != .PTR || cur_t.elem == nil {
 			return "", pos_err(pos, "dereference assignment on non-pointer type")
 		}
+		if cur_t.elem.kind == .STRUCT && cur_t.elem.is_recursive {
+			return "", pos_err(pos, "mutation through recursive struct pointer '%s' is unsupported (fail-closed)", cur_t.elem.name)
+		}
 		dtmp := next_tmp(ctx, "deref")
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "let %s : %s := (← derefMut (%s))\n", dtmp, lean_type_name(cur_t.elem^), cur_expr)
@@ -900,6 +945,9 @@ update_place_frames :: proc(
 		sinfo, sok := find_struct_info(ctx, cur_t)
 		if !sok {
 			return "", pos_err(pos, "missing struct info for field '%s'", fr.field)
+		}
+		if sinfo.is_recursive {
+			return "", pos_err(pos, "mutation of recursive struct '%s' is unsupported (fail-closed)", sinfo.odin_name)
 		}
 		fld_t := Odin_Type{}
 		found := false
@@ -1081,7 +1129,7 @@ translate_assign_stmt :: proc(
 			}
 		}
 	}
-	if asgn.op.kind != .Eq && asgn.op.kind != .Shl_Eq && asgn.op.kind != .Shr_Eq {
+	if asgn.op.kind != .Eq && asgn.op.kind != .Shl_Eq && asgn.op.kind != .Shr_Eq && asgn.op.kind != .Quo_Eq {
 		if _, ok := compound_assign_op_str(asgn.op.kind); !ok {
 			return pos_err(asgn.pos, "unsupported assignment operator '%s'", asgn.op.text)
 		}
@@ -1293,6 +1341,10 @@ translate_assign_stmt :: proc(
 			if uerr != "" { return uerr }
 			write_indent(sb, indent)
 			fmt.sbprintf(sb, "%s := %s\n", rl_name, new_root)
+			if len(frames) == 0 && li.owned_slice && !is_make_slice_call(asgn.rhs[i]) {
+				li.owned_slice = false
+				locals[root_name] = li
+			}
 		}
 	}
 	return ""

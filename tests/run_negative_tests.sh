@@ -578,4 +578,92 @@ if ! awk '
 fi
 echo "PASS [pos_for_post_continue]: captured cleanly with post-update before LoopStep.cont"
 
+# 15. Stage 28 guards: make([]T, n), delete(local_slice), Proc_Group, fixed-array arr[:] mut writeback
+expect_capture_reject "neg_make_dyn" "bad_make_dyn" \
+  "make() only supports plain slice types []T (fail-closed)"
+expect_capture_reject "neg_make_bad_alloc" "bad_make_bad_alloc" \
+  "make() allocator argument must be context.allocator, context.temp_allocator, or an erased allocator parameter (fail-closed)"
+expect_capture_reject "neg_make_opaque_elem" "bad_make_opaque_elem" \
+  "unsupported element type in make([]T, n) (fail-closed)"
+expect_capture_reject "neg_delete_slice_in_if" "bad_delete_slice_in_if" \
+  "delete of local slice is only supported immediately before a non-aliasing return (fail-closed)"
+expect_capture_reject "neg_delete_slice_use_after" "bad_delete_slice_use_after" \
+  "delete of local slice is only supported immediately before a non-aliasing return (fail-closed)"
+expect_capture_reject "neg_delete_slice_alias_return" "bad_delete_slice_alias_return" \
+  "delete of local slice is only supported immediately before a non-aliasing return (fail-closed)"
+expect_capture_reject "neg_delete_param_slice" "bad_delete_param_slice" \
+  "unsupported expression statement call"
+expect_capture_reject "neg_proc_group_ambig" "bad_proc_group_ambig" \
+  "ambiguous overload in proc group 'pg_ambig' (fail-closed)"
+expect_capture_reject "neg_proc_group_nomatch" "bad_proc_group_nomatch" \
+  "no matching overload in proc group 'pg_ambig' (fail-closed)"
+expect_capture_reject "neg_mut_fixed_partial_slice" "bad_mut_fixed_partial_slice" \
+  "argument to mutating procedure 'mut_write_u8_slice' must be a mutable local variable or full local fixed-array slice arr[:]"
+expect_capture_reject "neg_mut_fixed_alias" "bad_mut_fixed_alias" \
+  "aliasing fixed-array slice 'arr[:]' in mutating call to 'mut_write_u8_slice' is unsupported (fail-closed)"
+
+# 16. Stage 28 fmt.aprintf %02d/%04d/%c fail-closed guards
+expect_capture_reject "neg_aprintf_percent_d" "bad_aprintf_percent_d" \
+  "fmt.tprintf '%' format verbs are unsupported (fail-closed)"
+expect_capture_reject "neg_aprintf_percent_03d" "bad_aprintf_percent_03d" \
+  "fmt.tprintf '%' format verbs are unsupported (fail-closed)"
+expect_capture_reject "neg_aprintf_mixed" "bad_aprintf_mixed" \
+  "fmt.tprintf '%' format verbs are unsupported (fail-closed)"
+expect_capture_reject "neg_aprintf_bad_char_type" "bad_aprintf_bad_char_type" \
+  "fmt.tprintf '%c' requires a u8/byte argument (fail-closed)"
+expect_capture_reject "neg_aprintf_bad_pad_type" "bad_aprintf_bad_pad_type" \
+  "fmt.tprintf '%02d' requires an i64/i8 argument (fail-closed)"
+expect_capture_reject "neg_aprintf_bad_named_arg" "bad_aprintf_bad_named_arg" \
+  "fmt.tprintf has unreferenced arguments (fail-closed)"
+expect_capture_reject "neg_aprintf_pos_alloc" "bad_aprintf_pos_alloc" \
+  "fmt.tprintf has unreferenced arguments (fail-closed)"
+expect_capture_reject "neg_aprintf_char_int_lit" "bad_aprintf_char_int_lit" \
+  "fmt.tprintf '%c' requires a u8/byte argument (fail-closed)"
+
+# 17. Stage 28 Track 3 fail-closed guards: endian .Big, f32 ops, union #no_nil, slice.reinterpret
+expect_capture_reject "neg_endian_put_big" "bad_endian_put_big" \
+  "endian.put_i32 only supports .Little byte order (fail-closed)"
+expect_capture_reject "neg_endian_get_big" "bad_endian_get_big" \
+  "endian.get_i32 only supports .Little byte order (fail-closed)"
+expect_capture_reject "neg_f32_arith" "bad_f32_arith" \
+  "arithmetic/bitwise ops on f32 are unsupported (fail-closed)"
+expect_capture_reject "neg_f32_cmp" "bad_f32_cmp" \
+  "comparison on F32 is unsupported (fail-closed)"
+expect_capture_reject "neg_union_no_nil" "bad_union_no_nil" \
+  "union 'NoNilUnion' with #no_nil tag is unsupported (fail-closed)"
+expect_capture_reject "neg_reinterpret_u16" "bad_reinterpret_u16" \
+  "slice.reinterpret only supports []byte/[]u8 destination type (fail-closed)"
+
+# 18. Stage 28 Track 4 guards: contains_rune, opaque rawptr/proc, expr size_of, recursive struct/proc, transmute(u64)
+expect_capture_reject "neg_contains_rune_dynamic" "bad_contains_rune_dynamic" \
+  "strings.contains_rune only supports ASCII rune literals (fail-closed)"
+expect_capture_reject "neg_contains_rune_non_ascii" "bad_contains_rune_non_ascii" \
+  "strings.contains_rune only supports ASCII rune literals"
+expect_capture_reject "neg_read_opaque_rawptr" "bad_read_opaque_rawptr" \
+  "cannot read opaque field 'HasOpaqueHandles.ptr'"
+expect_capture_reject "neg_read_opaque_proc" "bad_read_opaque_proc" \
+  "cannot read opaque field 'HasOpaqueHandles.cb'"
+expect_capture_reject "neg_expr_sizeof_packed" "bad_expr_sizeof_packed" \
+  "size_of unsupported type 'PackedPair' (fail-closed)"
+expect_capture_reject "neg_expr_sizeof_opaque" "bad_expr_sizeof_opaque" \
+  "size_of on opaque/recursive/heap struct 'HasOpaqueHandles' is unsupported (fail-closed)"
+expect_capture_reject "neg_expr_sizeof_slice" "bad_expr_sizeof_slice" \
+  "size_of only supports scalar, string, enum, and plain struct type names (fail-closed)"
+expect_capture_reject "neg_mut_recursive_struct" "bad_mut_recursive_struct" \
+  "cannot assign to immutable"
+expect_capture_reject "neg_construct_recursive_struct" "bad_construct_recursive_struct" \
+  "constructing recursive struct 'RecNode' literal is unsupported (fail-closed)"
+expect_capture_reject "neg_mut_self_recursive" "bad_mut_self_recursive" \
+  "recursive procedure 'bad_mut_self_recursive' with mutable/heap/void signature is unsupported (fail-closed)"
+expect_capture_reject "neg_transmute_i64_to_u64" "bad_transmute_i64_to_u64" \
+  "unsupported transmute from I64 to u64"
+expect_capture_reject "neg_multi_self_ref_struct" "bad_multi_self_ref_struct" \
+  "self-recursive struct 'BinRecNode' with >1 read self-pointer fields is unsupported (fail-closed)"
+expect_capture_reject "neg_sizeof_shadowed" "bad_sizeof_shadowed" \
+  "size_of on shadowed local/parameter 'byte' is unsupported (fail-closed)"
+expect_capture_reject "neg_sizeof_callee_shadowed" "bad_sizeof_callee_shadowed" \
+  "shadowed size_of identifier is unsupported (fail-closed)"
+expect_capture_reject "neg_rec_ptr_mut_alias" "bad_rec_ptr_mut_alias" \
+  "recursive struct pointer parameter with mutable pointer/slice parameter is unsupported (aliasing fail-closed)"
+
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

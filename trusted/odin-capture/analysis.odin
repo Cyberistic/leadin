@@ -237,7 +237,7 @@ validate_mut_slice_off_stmt :: proc(stmt: ^ast.Stmt, name: string) -> string {
 		if call, ok := ast.unparen_expr(s.expr).derived.(^ast.Call_Expr); ok && len(call.args) == 2 {
 			if sel, sok := ast.unparen_expr(call.expr).derived.(^ast.Selector_Expr); sok {
 				if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && pid.name == "endian" &&
-				   (sel.field.name == "unchecked_put_u64le" || sel.field.name == "unchecked_put_u32le") {
+				   (sel.field.name == "unchecked_put_u64le" || sel.field.name == "unchecked_put_u32le" || sel.field.name == "unchecked_put_u32be") {
 					if sl, is_sl := ast.unparen_expr(call.args[0]).derived.(^ast.Slice_Expr); is_sl && sl.interval.kind == .Colon {
 						if sid, id_ok := ast.unparen_expr(sl.expr).derived.(^ast.Ident); id_ok && sid.name == name {
 							if node_refs_ident(sl.low, name) || node_refs_ident(sl.high, name) || node_refs_ident(call.args[1], name) {
@@ -279,6 +279,12 @@ copy_dst_root_name :: proc(expr: ^ast.Expr) -> (string, bool) {
 	e := ast.unparen_expr(expr)
 	if sl, ok := e.derived.(^ast.Slice_Expr); ok {
 		e = ast.unparen_expr(sl.expr)
+	} else if call, cok := e.derived.(^ast.Call_Expr); cok && len(call.args) == 2 {
+		if sel, sok := ast.unparen_expr(call.expr).derived.(^ast.Selector_Expr); sok && sel.field.name == "reinterpret" {
+			if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && pid.name == "slice" {
+				e = ast.unparen_expr(call.args[1])
+			}
+		}
 	}
 	if id, ok := e.derived.(^ast.Ident); ok {
 		return id.name, true
@@ -346,7 +352,7 @@ scan_stmt_mutated :: proc(ctx: ^Capture_Ctx, stmt: ^ast.Stmt, params: []Proc_Par
 				}
 			} else if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok {
 				if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok {
-					if pid.name == "endian" && (sel.field.name == "unchecked_put_u32le" || sel.field.name == "unchecked_put_u64le") {
+					if pid.name == "endian" && (sel.field.name == "unchecked_put_u32le" || sel.field.name == "unchecked_put_u32be" || sel.field.name == "unchecked_put_u64le" || sel.field.name == "put_i32" || sel.field.name == "put_i64" || sel.field.name == "put_f64") {
 						if root_name, rok := copy_dst_root_name(call.args[0]); rok && is_slice_param(params, root_name) && !shadowed[root_name] {
 							append_mutated_slice(mutated, root_name)
 						}
@@ -606,36 +612,68 @@ is_pure_dyn_delete_stmt :: proc(
 	pinfo: ^Proc_Info,
 	locals: ^map[string]Local_Info,
 	stmt: ^ast.Stmt,
-) -> (base_var: string, field_name: string, ok: bool) {
-	if ctx.sep_heap || stmt == nil { return "", "", false }
+) -> (base_var: string, field_name: string, is_owned_slice: bool, ok: bool) {
+	if ctx.sep_heap || stmt == nil { return "", "", false, false }
 	es, is_es := stmt.derived.(^ast.Expr_Stmt)
-	if !is_es { return "", "", false }
+	if !is_es { return "", "", false, false }
 	call, is_call := ast.unparen_expr(es.expr).derived.(^ast.Call_Expr)
-	if !is_call || len(call.args) != 1 { return "", "", false }
+	if !is_call || (len(call.args) != 1 && len(call.args) != 2) { return "", "", false, false }
+	if len(call.args) == 2 && !is_erased_alloc_arg(pinfo, call.args[1]) {
+		return "", "", false, false
+	}
 	cid, is_cid := ast.unparen_expr(call.expr).derived.(^ast.Ident)
-	if !is_cid || cid.name != "delete" { return "", "", false }
+	if !is_cid || cid.name != "delete" { return "", "", false, false }
 	arg := ast.unparen_expr(call.args[0])
 	if vid, is_vid := arg.derived.(^ast.Ident); is_vid {
 		li, lok := locals[vid.name]
-		if lok && !is_proc_param(pinfo, vid.name) && li.type.kind == .SLICE && li.type.is_dyn {
-			return vid.name, "", true
+		if lok && !is_proc_param(pinfo, vid.name) && li.type.kind == .SLICE {
+			if li.type.is_dyn {
+				return vid.name, "", false, true
+			}
+			if li.owned_slice {
+				return vid.name, "", true, true
+			}
 		}
-		return "", "", false
+		return "", "", false, false
 	}
 	if sel, is_sel := arg.derived.(^ast.Selector_Expr); is_sel {
 		sid, is_sid := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
-		if !is_sid { return "", "", false }
+		if !is_sid { return "", "", false, false }
 		li, lok := locals[sid.name]
-		if !lok || is_proc_param(pinfo, sid.name) || li.type.kind != .STRUCT { return "", "", false }
+		if !lok || is_proc_param(pinfo, sid.name) || li.type.kind != .STRUCT { return "", "", false, false }
 		sinfo, sok := find_struct_info(ctx, li.type)
-		if !sok { return "", "", false }
+		if !sok { return "", "", false, false }
 		for f in sinfo.fields {
 			if f.name == sel.field.name && f.type.kind == .SLICE && f.type.readonly_dyn {
-				return sid.name, sel.field.name, true
+				return sid.name, sel.field.name, false, true
 			}
 		}
 	}
-	return "", "", false
+	return "", "", false, false
+}
+
+@(private)
+is_non_aliasing_return_expr :: proc(locals: ^map[string]Local_Info, expr: ^ast.Expr) -> bool {
+	if expr == nil { return false }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Basic_Lit, ^ast.Implicit_Selector_Expr:
+		return true
+	case ^ast.Ident:
+		if n.name == "nil" || n.name == "true" || n.name == "false" {
+			return true
+		}
+		if li, lok := locals[n.name]; lok {
+			return is_int_kind(li.type.kind) || li.type.kind == .BOOL || li.type.kind == .F32 || li.type.kind == .F64 || li.type.kind == .ENUM
+		}
+		return false
+	case ^ast.Unary_Expr:
+		if n.op.kind == .Sub || n.op.kind == .Add || n.op.kind == .Not || n.op.kind == .Xor {
+			return is_non_aliasing_return_expr(locals, n.expr)
+		}
+		return false
+	}
+	return false
 }
 
 @(private)

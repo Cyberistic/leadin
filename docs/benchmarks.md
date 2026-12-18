@@ -578,3 +578,38 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Takeaway:** Cutting **`-706` net TCB LOC**, expanding adversarial negative coverage from `36` to **`86/86`** tests, and cutting **`-2,528` net Lean LOC** across TinyQuery keeps the full **91-receipt / 1,004-theorem / 31,558-decl** dual-kernel corpus at **`30.70 s` median** (`1,675.7 MiB` peak RSS, down `204.3 MiB` from Stage 25's `1,880.0 MiB`) and cryptographic CI `./build/leadin audit` at **`67 ms` internal** (`80.1 ms` wall median, within the `2.7 ms` A/B noise floor).
 
+## Stage 28: 100-Receipt / 1,083-Theorem Milestone — Lakehouse (Delta/Avro/Iceberg), Timezones, Geospatial, Embeddings, Algebra Optimizer, Kernel Bounds & Arrow C (100 Receipts, 1,083 Theorems, 35,376 Decls)
+
+Stage 28 expands the dual-kernel verified corpus to **100 receipts** and **1,083 audited theorems** (`+9` new TinyQuery receipts, `+54` captured procs, `+79` theorems, `0 sorry`, `0 custom axioms`, `0 native_decide`, standard Lean axioms `{propext, Classical.choice, Quot.sound}` only, `36/36` `odin-kernel --self-test`, **`126/126`** adversarial negative tests, and `545/545` `tc39/test262` differential assertions), with all 8 live-drifted TinyQuery receipts re-captured & re-verified (`0` dropped theorems) and all **100/100** receipts pinned under a single unified `tcb_sha256=01cec616a7d7`:
+
+- **Unified Stage 28 TCB Extensions (`+1,722/-74` LOC across `trusted/odin-capture/` + `Semantics.lean`, `+40` negative guard tests -> `126/126`):**
+  - Deduplicated pure value-mode `make([]T, n [, alloc])` (`odinMakeSlice`), owned-slice `delete` before non-aliasing return, `Proc_Group` overload dispatch, fixed-array `arr[:]` mut writeback (`arrayToFixed`), `/=` (`Quo_Eq`), `endian.unchecked_put_u32be`, and `u128ToU8`/`i8ToU64`.
+  - `core:time/datetime` pure types/procs (`Date`, `TZ_Date_Kind`, `TZ_Transition_Date`, `TZ_RRule`, `unsafe_date_to_ordinal`, `unsafe_ordinal_to_date`, `day_of_week`, `last_day_of_month`, `is_leap_year`), `math.floor_div[mod]`, 1-arg `strconv.parse_int`, named `allocator = ...` erasure, and `fmt.aprintf` `%02d`/`%04d`/`%c`.
+  - `f32` (`OdinFloat32`) + bit-exact `f32ToF64` widening, `slice.reinterpret([]byte, []f32)` + reinterpreted `copy`, checked little-endian `endian.{put,get}_*`, tagged `union` types, `math.is_inf`, and IEEE-754 `f64` 2-arg `min`/`max`.
+  - `strings.contains_rune` ASCII literals, opaque `rawptr`/`proc` struct fields, `math.ceil`, `transmute(u64)` on `f64`, unified `eval_expr_sizeof` preserving both callee-shadowing (`size_of`) and local/package argument shadowing guards, `cstring`, fuel-bounded self-recursion, and type-scoped `reachable_read_fields` single-self-pointer recursive structs (`inductive` emission with `mk_none`/`mk_some` without false cross-struct field collisions).
+- **9 New Verified TinyQuery Targets (`+79` theorems, `+54` procs):**
+  - **Track 1 — Lakehouse Delta & Avro (`+17` theorems):** `stage28_delta_receipt.json` (`Stage28DeltaProof`, 5 procs, **9 theorems**, `4,450` decls / `2,582` theorems) and `stage28_avro_receipt.json` (`Stage28AvroProof`, 11 procs, **8 theorems**, `4,003` decls / `2,297` theorems).
+  - **Track 2 — Timezones (`+15` theorems):** `stage28_timezones_receipt.json` (`Stage28TimezonesProof`, 10 procs, **15 theorems**, `4,847` decls / `3,096` theorems).
+  - **Track 3 — Iceberg, Geospatial & Embeddings (`+20` theorems):** `stage28_iceberg_receipt.json` (`Stage28IcebergProof`, 6 procs, **8 theorems**, `3,399` decls / `1,707` theorems), `stage28_geospatial_receipt.json` (`Stage28GeospatialProof`, 2 procs, **4 theorems**, `3,115` decls / `1,548` theorems), and `stage28_embeddings_receipt.json` (`Stage28EmbeddingsProof`, 8 procs, **8 theorems**, `4,182` decls / `2,332` theorems).
+  - **Track 4 — Algebra Optimizer, Kernel Bounds/ASOF & Arrow C (`+27` theorems):** `stage28_algebra_opt_receipt.json` (`Stage28AlgebraOptProof`, 5 procs, **10 theorems**, `3,194` decls / `1,666` theorems), `stage28_kernel_bounds_receipt.json` (`Stage28KernelBoundsProof`, 4 procs under `--mono=T=i64`, **10 theorems**, `3,871` decls / `2,145` theorems, 1 `#no_bounds_check` at `kernel.odin:738`), and `stage28_arrow_c_receipt.json` (`Stage28ArrowCProof`, 3 procs, **7 theorems**, `3,346` decls / `1,760` theorems, 1 `#no_bounds_check` at `arrow_c.odin:108`).
+- **Live Source Drift Sync (`8` receipts refreshed cleanly, `0` theorems dropped):** Re-captured and re-verified `stage19_canonical`, `stage20_columns`, `stage23_parse_select`, `stage24_rel_sort`, `stage24_rewrite`, `stage25_join_target`, `stage28_kernel_bounds`, and `stage2_batchkind` against live `/Users/cyberistic/Documents/tinyquery/` alongside all 92 unchanged receipts under unified `tcb_sha256=01cec616a7d7`.
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run process-group RSS cap + wall-clock watchdog, 3 interleaved A/B noise-floor rounds on two identical copies of `./build/leadin` first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-18T17:29:32Z–2026-12-18T17:31:00Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `6,408–6,899 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `3.96–5.92` (gate refuses `> 24.0`) |
+| Watchdog caps | Process-group RSS cap `8,192 MiB`; wall timeout `60 s` (`audit`), `600 s` (`verify-all`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit` copies, sha256 `2cb68b8dd39208ea`) | med A `118.6 ms` (`682.0, 118.2, 118.6`, internal `186, 65, 65 ms`, round 1 cold codesign cache) vs. med B `122.0 ms` (`364.4, 122.0, 117.5`, internal `84, 65, 63 ms`, round 1 cold codesign cache), wall `Δ = -3.4 ms`, peak RSS `44.8 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (310 files preflighted + 100 receipts SHA-256; internal audit `63 ms`, unified `tcb_sha256=01cec616a7d7`) | 119.0 | **119.2** | 121.1 | 44.9 | `119.0, 121.1, 119.2` |
+| `./build/leadin verify-all --jobs=12` (100 receipts, 1,083 theorems, 35,376 union decls; median round: `build=416 ms`, `audit_export=13,774 ms`, `odin_kernel=14,532 ms`, internal `total=28,833 ms`) | 27,940.4 | **28,843.5** | 29,054.5 | 2,901.2 | `28843.5, 29054.5, 27940.4` |
+
+- **Takeaway:** Scaling the dual-kernel corpus past the **100-receipt / 1,083-theorem / 35,376-decl** milestone with **126/126** adversarial negative tests keeps end-to-end Seatbelt `verify-all --jobs=12` at **`28.84 s` median** (`2,901.2 MiB` peak RSS) and cryptographic CI `./build/leadin audit` at **`63 ms` internal** (`119.2 ms` wall median, within the `3.4 ms` A/B noise floor).
+

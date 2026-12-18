@@ -10,6 +10,7 @@ Stdlib_Arg :: enum {
 	NONE,
 	BOOL,
 	U8,
+	I8,
 	I32,
 	U32,
 	I64,
@@ -19,6 +20,7 @@ Stdlib_Arg :: enum {
 	STRING_BUILDER,
 	SLICE_STRING,
 	SLICE_U8,
+	DATETIME_DATE,
 }
 
 @(private)
@@ -30,6 +32,8 @@ Stdlib_Call_Spec :: struct {
 	guard_str:    bool,
 	args:         [3]Stdlib_Arg,
 	ret0:         Type_Kind,
+	ret0_name:    string,    // optional stdlib struct/enum lean name
+	ret0_pkg:     string,    // optional stdlib pkg name
 	ret1:         Type_Kind, // .INVALID => single return value; otherwise 2-tuple (ret0, ret1)
 	ret1_name:    string,    // optional stdlib error tag (e.g. "datetime.Error")
 	lean_fn:      string,    // empty => identity wrapper `(%s)` (or empty builder literal for arity 0)
@@ -44,6 +48,10 @@ STDLIB_CALL_SPECS := [?]Stdlib_Call_Spec{
 	{pkg = "intrinsics", fn = "overflow_mul",   arity = 2, args = {.I64, .I64, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "i64OverflowMul", monadic = true},
 	// math
 	{pkg = "math",       fn = "is_nan",         arity = 1, args = {.F64, .NONE, .NONE}, ret0 = .BOOL, lean_fn = "odinFloatIsNaN"},
+	{pkg = "math",       fn = "floor_div",      arity = 2, args = {.I64, .I64, .NONE},  ret0 = .I64,  lean_fn = "odinMathFloorDiv", monadic = true},
+	{pkg = "math",       fn = "floor_divmod",   arity = 2, args = {.I64, .I64, .NONE},  ret0 = .I64,  ret1 = .I64, lean_fn = "odinMathFloorDivmod", monadic = true},
+	{pkg = "math",       fn = "is_inf",         arity = 2, args = {.F64, .I64, .NONE},  ret0 = .BOOL, lean_fn = "odinFloatIsInf"},
+	{pkg = "math",       fn = "ceil",           arity = 1, args = {.F64, .NONE, .NONE}, ret0 = .F64,  lean_fn = "odinFloatCeil"},
 	// strings
 	{pkg = "strings",    fn = "compare",             arity = 2, args = {.STRING, .STRING, .NONE}, ret0 = .I64, lean_fn = "odinStringCompare"},
 	{pkg = "strings",    fn = "index_byte",          arity = 2, args = {.STRING, .U8, .NONE},     ret0 = .I64, lean_fn = "odinStringIndexByte", monadic = true},
@@ -70,6 +78,7 @@ STDLIB_CALL_SPECS := [?]Stdlib_Call_Spec{
 	// slice
 	{pkg = "slice",      fn = "binary_search",       arity = 2, args = {.SLICE_STRING, .STRING, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "odinSliceBinarySearchString", monadic = true},
 	// strconv
+	{pkg = "strconv",    fn = "parse_int",           arity = 1, args = {.STRING, .NONE, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "odinStrconvParseIntMaybePrefixed", monadic = true},
 	{pkg = "strconv",    fn = "parse_int",           arity = 2, args = {.STRING, .I64, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "odinStrconvParseInt", monadic = true},
 	{pkg = "strconv",    fn = "parse_i64",           arity = 2, args = {.STRING, .I64, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "odinStrconvParseInt", monadic = true},
 	{pkg = "strconv",    fn = "parse_u64",           arity = 1, args = {.STRING, .NONE, .NONE}, ret0 = .U64, ret1 = .BOOL, lean_fn = "odinStrconvParseU64MaybePrefixed", monadic = true},
@@ -77,7 +86,12 @@ STDLIB_CALL_SPECS := [?]Stdlib_Call_Spec{
 	// hex
 	{pkg = "hex",        fn = "decode_sequence",     arity = 1, args = {.STRING, .NONE, .NONE}, ret0 = .U8, ret1 = .BOOL, lean_fn = "odinHexDecodeSequence"},
 	// datetime
-	{pkg = "datetime",   fn = "components_to_ordinal", arity = 3, args = {.I64, .I64, .I64}, ret0 = .I64, ret1 = .I64, ret1_name = "datetime.Error", lean_fn = "odinDatetimeComponentsToOrdinal", monadic = true},
+	{pkg = "datetime",   fn = "components_to_ordinal",  arity = 3, args = {.I64, .I64, .I64},           ret0 = .I64, ret1 = .I64, ret1_name = "datetime.Error", lean_fn = "odinDatetimeComponentsToOrdinal", monadic = true},
+	{pkg = "datetime",   fn = "unsafe_date_to_ordinal", arity = 1, args = {.DATETIME_DATE, .NONE, .NONE}, ret0 = .I64, lean_fn = "odinDatetimeUnsafeDateToOrdinal"},
+	{pkg = "datetime",   fn = "unsafe_ordinal_to_date", arity = 1, args = {.I64, .NONE, .NONE},         ret0 = .STRUCT, ret0_name = "OdinDatetimeDate", ret0_pkg = "datetime", lean_fn = "odinDatetimeUnsafeOrdinalToDate"},
+	{pkg = "datetime",   fn = "day_of_week",            arity = 1, args = {.I64, .NONE, .NONE},         ret0 = .I8,  lean_fn = "odinDatetimeDayOfWeek"},
+	{pkg = "datetime",   fn = "last_day_of_month",      arity = 2, args = {.I64, .I8, .NONE},           ret0 = .I8,  ret1 = .I64, ret1_name = "datetime.Error", lean_fn = "odinDatetimeLastDayOfMonth", monadic = true},
+	{pkg = "datetime",   fn = "is_leap_year",           arity = 1, args = {.I64, .NONE, .NONE},         ret0 = .BOOL, lean_fn = "odinDatetimeIsLeapYearI64"},
 	// bits
 	{pkg = "bits",       fn = "count_ones",          arity = 1, args = {.U64, .NONE, .NONE}, ret0 = .U64, lean_fn = "u64CountOnes"},
 	{pkg = "bits",       fn = "rotate_left32",       arity = 2, args = {.U32, .I64, .NONE},  ret0 = .U32, lean_fn = "u32RotateLeft"},
@@ -92,11 +106,63 @@ STDLIB_CALL_SPECS := [?]Stdlib_Call_Spec{
 }
 
 @(private)
-stdlib_spec_ret_type :: proc(spec: Stdlib_Call_Spec) -> Odin_Type {
-	if spec.ret1 != .INVALID {
-		return make_pair_type(Odin_Type{kind = spec.ret0}, Odin_Type{kind = spec.ret1, name = spec.ret1_name})
+register_stdlib_types :: proc(ctx: ^Capture_Ctx) {
+	// core:time/datetime pure types (backed by LeadinTrusted.Semantics; never re-emitted into *Captured.lean)
+	reg_enum :: proc(ctx: ^Capture_Ctx, pkg, odin_name, lean_name: string, variants: []string) {
+		key := Sym_Key{pkg = pkg, name = odin_name}
+		if _, exists := ctx.enums[key]; exists { return }
+		e := new(Enum_Info)
+		e^ = Enum_Info{pkg = pkg, odin_name = odin_name, lean_name = lean_name, variants = variants}
+		ctx.enums[key] = e
+		ctx.visited_enums[key] = true
 	}
-	return Odin_Type{kind = spec.ret0}
+	reg_struct :: proc(ctx: ^Capture_Ctx, pkg, odin_name, lean_name: string, fields: []Struct_Field) {
+		key := Sym_Key{pkg = pkg, name = odin_name}
+		if _, exists := ctx.structs[key]; exists { return }
+		s := new(Struct_Info)
+		s^ = Struct_Info{pkg = pkg, odin_name = odin_name, lean_name = lean_name, fields = fields, resolved = true}
+		ctx.structs[key] = s
+		ctx.visited_structs[key] = true
+	}
+
+	tz_kind_variants := make([]string, 3)
+	tz_kind_variants[0] = "No_Leap"
+	tz_kind_variants[1] = "Leap"
+	tz_kind_variants[2] = "Month_Week_Day"
+	reg_enum(ctx, "datetime", "TZ_Date_Kind", "OdinDatetimeTZDateKind", tz_kind_variants)
+
+	date_fields := make([]Struct_Field, 3)
+	date_fields[0] = {name = "year",  type = {kind = .I64}}
+	date_fields[1] = {name = "month", type = {kind = .I8}}
+	date_fields[2] = {name = "day",   type = {kind = .I8}}
+	reg_struct(ctx, "datetime", "Date", "OdinDatetimeDate", date_fields)
+
+	td_fields := make([]Struct_Field, 5)
+	td_fields[0] = {name = "type",  type = {kind = .ENUM, name = "OdinDatetimeTZDateKind", pkg = "datetime"}}
+	td_fields[1] = {name = "month", type = {kind = .U8}}
+	td_fields[2] = {name = "week",  type = {kind = .U8}}
+	td_fields[3] = {name = "day",   type = {kind = .U16}}
+	td_fields[4] = {name = "time",  type = {kind = .I64}}
+	reg_struct(ctx, "datetime", "TZ_Transition_Date", "OdinDatetimeTZTransitionDate", td_fields)
+
+	rrule_fields := make([]Struct_Field, 7)
+	rrule_fields[0] = {name = "has_dst",    type = {kind = .BOOL}}
+	rrule_fields[1] = {name = "std_name",   type = {kind = .STRING}}
+	rrule_fields[2] = {name = "std_offset", type = {kind = .I64}}
+	rrule_fields[3] = {name = "std_date",   type = {kind = .STRUCT, name = "OdinDatetimeTZTransitionDate", pkg = "datetime"}}
+	rrule_fields[4] = {name = "dst_name",   type = {kind = .STRING}}
+	rrule_fields[5] = {name = "dst_offset", type = {kind = .I64}}
+	rrule_fields[6] = {name = "dst_date",   type = {kind = .STRUCT, name = "OdinDatetimeTZTransitionDate", pkg = "datetime"}}
+	reg_struct(ctx, "datetime", "TZ_RRule", "OdinDatetimeTZRRule", rrule_fields)
+}
+
+@(private)
+stdlib_spec_ret_type :: proc(spec: Stdlib_Call_Spec) -> Odin_Type {
+	t0 := Odin_Type{kind = spec.ret0, name = spec.ret0_name, pkg = spec.ret0_pkg}
+	if spec.ret1 != .INVALID {
+		return make_pair_type(t0, Odin_Type{kind = spec.ret1, name = spec.ret1_name})
+	}
+	return t0
 }
 
 @(private)
@@ -105,6 +171,7 @@ stdlib_arg_expected_type :: proc(a: Stdlib_Arg) -> Odin_Type {
 	case .NONE:           return Odin_Type{}
 	case .BOOL:           return Odin_Type{kind = .BOOL}
 	case .U8:             return Odin_Type{kind = .U8}
+	case .I8:             return Odin_Type{kind = .I8}
 	case .I32:            return Odin_Type{kind = .I32}
 	case .U32:            return Odin_Type{kind = .U32}
 	case .I64:            return Odin_Type{kind = .I64}
@@ -114,6 +181,7 @@ stdlib_arg_expected_type :: proc(a: Stdlib_Arg) -> Odin_Type {
 	case .STRING_BUILDER: return Odin_Type{kind = .STRING_BUILDER}
 	case .SLICE_STRING:   return make_slice_type(Odin_Type{kind = .STRING})
 	case .SLICE_U8:       return Odin_Type{kind = .SLICE}
+	case .DATETIME_DATE:  return Odin_Type{kind = .STRUCT, name = "OdinDatetimeDate", pkg = "datetime"}
 	}
 	return Odin_Type{}
 }
@@ -124,6 +192,7 @@ stdlib_arg_matches :: proc(a: Stdlib_Arg, t: Odin_Type) -> bool {
 	case .NONE:           return true
 	case .BOOL:           return t.kind == .BOOL
 	case .U8:             return t.kind == .U8
+	case .I8:             return t.kind == .I8
 	case .I32:            return t.kind == .I32
 	case .U32:            return t.kind == .U32
 	case .I64:            return t.kind == .I64
@@ -133,6 +202,7 @@ stdlib_arg_matches :: proc(a: Stdlib_Arg, t: Odin_Type) -> bool {
 	case .STRING_BUILDER: return t.kind == .STRING_BUILDER
 	case .SLICE_STRING:   return t.kind == .SLICE && !t.nullable && t.elem != nil && t.elem.kind == .STRING
 	case .SLICE_U8:       return t.kind == .SLICE && t.elem != nil && t.elem.kind == .U8
+	case .DATETIME_DATE:  return t.kind == .STRUCT && t.name == "OdinDatetimeDate"
 	}
 	return false
 }
@@ -144,7 +214,7 @@ is_builtin_strings_proc :: proc(ctx: ^Capture_Ctx, name: string) -> bool {
 		return !has_extra
 	}
 	switch name {
-	case "fields_iterator", "write_byte", "write_string", "write_bytes", "write_i64":
+	case "fields_iterator", "write_byte", "write_string", "write_bytes", "write_i64", "contains_rune":
 		return true
 	}
 	for spec in STDLIB_CALL_SPECS {
@@ -166,6 +236,9 @@ infer_stdlib_call_type :: proc(
 	// Polymorphic / special-return stdlib functions
 	if pkg == "strings" && fn == "fields_iterator" {
 		return make_pair_type(Odin_Type{kind = .STRING}, Odin_Type{kind = .BOOL}), true
+	}
+	if pkg == "strings" && fn == "contains_rune" {
+		return Odin_Type{kind = .BOOL}, true
 	}
 	if pkg == "fmt" && (fn == "tprintf" || fn == "aprintf") {
 		return Odin_Type{kind = .STRING}, true
@@ -195,6 +268,20 @@ infer_stdlib_call_type :: proc(
 	}
 	if pkg == "endian" && fn == "unchecked_get_u64le" {
 		return Odin_Type{kind = .U64}, true
+	}
+	if pkg == "endian" && len(args) == 2 {
+		switch fn {
+		case "get_i32": return make_pair_type(Odin_Type{kind = .I32}, Odin_Type{kind = .BOOL}), true
+		case "get_i64": return make_pair_type(Odin_Type{kind = .I64}, Odin_Type{kind = .BOOL}), true
+		case "get_f32": return make_pair_type(Odin_Type{kind = .F32}, Odin_Type{kind = .BOOL}), true
+		case "get_f64": return make_pair_type(Odin_Type{kind = .F64}, Odin_Type{kind = .BOOL}), true
+		}
+	}
+	if pkg == "slice" && fn == "reinterpret" && len(args) == 2 {
+		if tt, terr := resolve_type_expr(ctx, pinfo.pkg, args[0]); terr == "" && tt.kind == .SLICE && tt.elem != nil && tt.elem.kind == .U8 {
+			return make_slice_type(Odin_Type{kind = .U8}), true
+		}
+		return Odin_Type{}, false
 	}
 	if pkg == "crypto" && fn == "compare_constant_time" {
 		return Odin_Type{kind = .I64}, true
@@ -330,12 +417,31 @@ translate_stdlib_call :: proc(
 		return "", Odin_Type{}, true, pos_err(n.args[0].pos, "intrinsics.count_leading_zeros only supports u8, u32, u64")
 	}
 	if pkg == "fmt" && (fn == "tprintf" || fn == "aprintf") {
-		s, t, err := translate_fmt_tprintf(ctx, pinfo, locals, n)
+		s, t, err := translate_fmt_tprintf(ctx, pinfo, locals, n, fn == "aprintf")
 		return s, t, true, err
 	}
 	if pkg == "slice" && (fn == "contains" || fn == "linear_search") && len(n.args) == 2 {
 		s, t, err := translate_slice_search(ctx, pinfo, locals, n, fn == "linear_search")
 		return s, t, true, err
+	}
+	if pkg == "strings" && fn == "contains_rune" {
+		if len(n.args) != 2 {
+			return "", Odin_Type{}, true, pos_err(n.pos, "strings.contains_rune expects 2 arguments")
+		}
+		a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .STRING})
+		if e0 != "" { return "", Odin_Type{}, true, e0 }
+		if t0.kind != .STRING {
+			return "", Odin_Type{}, true, pos_err(n.args[0].pos, "strings.contains_rune argument 1 must have type string")
+		}
+		lit, is_lit := ast.unparen_expr(n.args[1]).derived.(^ast.Basic_Lit)
+		if !is_lit || lit.tok.kind != .Rune {
+			return "", Odin_Type{}, true, pos_err(n.args[1].pos, "strings.contains_rune only supports ASCII rune literals (fail-closed)")
+		}
+		ch, cok := parse_rune_byte(lit.tok.text)
+		if !cok || ch >= 128 {
+			return "", Odin_Type{}, true, pos_err(n.args[1].pos, "strings.contains_rune only supports ASCII rune literals < 128 (fail-closed)")
+		}
+		return fmt.tprintf("((%s).contains (%d : U8))", a0, ch), Odin_Type{kind = .BOOL}, true, ""
 	}
 	if pkg == "utf8" && fn == "encode_rune" && len(n.args) == 1 {
 		a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .I32})
@@ -355,6 +461,45 @@ translate_stdlib_call :: proc(
 		if t0.kind == .U32 { return fmt.tprintf("(u32CountTrailingZeros (%s))", a0), Odin_Type{kind = .U32}, true, "" }
 		if t0.kind == .U64 { return fmt.tprintf("(u64CountTrailingZeros (%s))", a0), Odin_Type{kind = .U64}, true, "" }
 		return "", Odin_Type{}, true, pos_err(n.args[0].pos, "bits.count_trailing_zeros argument must have type u32 or u64")
+	}
+	if pkg == "endian" && (fn == "get_i32" || fn == "get_i64" || fn == "get_f32" || fn == "get_f64") {
+		if len(n.args) != 2 {
+			return "", Odin_Type{}, true, pos_err(n.pos, "endian.%s expects 2 arguments", fn)
+		}
+		if !endian_order_is_little(n.args[1]) {
+			return "", Odin_Type{}, true, pos_err(n.args[1].pos, "endian.%s only supports .Little byte order (fail-closed)", fn)
+		}
+		a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], make_slice_type(Odin_Type{kind = .U8}))
+		if e0 != "" { return "", Odin_Type{}, true, e0 }
+		if !(t0.kind == .SLICE && !t0.nullable && t0.elem != nil && t0.elem.kind == .U8) {
+			return "", Odin_Type{}, true, pos_err(n.args[0].pos, "endian.%s first argument must have type []u8", fn)
+		}
+		switch fn {
+		case "get_i32":
+			return fmt.tprintf("(endianGetI32LE (%s))", a0), make_pair_type(Odin_Type{kind = .I32}, Odin_Type{kind = .BOOL}), true, ""
+		case "get_i64":
+			return fmt.tprintf("(endianGetI64LE (%s))", a0), make_pair_type(Odin_Type{kind = .I64}, Odin_Type{kind = .BOOL}), true, ""
+		case "get_f32":
+			return fmt.tprintf("(endianGetF32LE (%s))", a0), make_pair_type(Odin_Type{kind = .F32}, Odin_Type{kind = .BOOL}), true, ""
+		case "get_f64":
+			pinfo.uses_f64 = true
+			return fmt.tprintf("(endianGetF64LE (%s))", a0), make_pair_type(Odin_Type{kind = .F64}, Odin_Type{kind = .BOOL}), true, ""
+		}
+	}
+	if pkg == "slice" && fn == "reinterpret" {
+		if ctx.sep_heap || len(n.args) != 2 {
+			return "", Odin_Type{}, true, pos_err(n.pos, "slice.reinterpret expects 2 arguments in pure value mode (fail-closed)")
+		}
+		tt, terr := resolve_type_expr(ctx, pinfo.pkg, n.args[0])
+		if terr != "" || tt.kind != .SLICE || tt.is_dyn || tt.nullable || tt.elem == nil || tt.elem.kind != .U8 {
+			return "", Odin_Type{}, true, pos_err(n.args[0].pos, "slice.reinterpret only supports []byte/[]u8 destination type (fail-closed)")
+		}
+		vs, vt, verr := translate_expr(ctx, pinfo, locals, n.args[1], make_slice_type(Odin_Type{kind = .F32}))
+		if verr != "" { return "", Odin_Type{}, true, verr }
+		if vt.kind != .SLICE || vt.nullable || vt.elem == nil || vt.elem.kind != .F32 {
+			return "", Odin_Type{}, true, pos_err(n.args[1].pos, "slice.reinterpret([]byte, v) only supports []f32 source slice (fail-closed)")
+		}
+		return fmt.tprintf("(sliceReinterpretF32ToBytes (%s))", vs), make_slice_type(Odin_Type{kind = .U8}), true, ""
 	}
 	if pkg == "endian" && fn == "unchecked_get_u64le" && len(n.args) == 1 {
 		if ctx.sep_heap {
@@ -425,6 +570,9 @@ translate_stdlib_call :: proc(
 		if !arity_ok { continue }
 
 		ret_t := stdlib_spec_ret_type(spec)
+		if spec.ret0 == .F64 || spec.ret1 == .F64 || spec.args[0] == .F64 || spec.args[1] == .F64 || spec.args[2] == .F64 {
+			pinfo.uses_f64 = true
+		}
 		if spec.arity == 0 {
 			return "(#[] : OdinString)", ret_t, true, ""
 		}
@@ -504,6 +652,7 @@ translate_fmt_tprintf :: proc(
 	pinfo: ^Proc_Info,
 	locals: ^map[string]Local_Info,
 	n: ^ast.Call_Expr,
+	allow_alloc_arg: bool,
 ) -> (string, Odin_Type, string) {
 	if len(n.args) < 1 {
 		return "", Odin_Type{}, pos_err(n.pos, "fmt.tprintf requires a format string")
@@ -515,12 +664,23 @@ translate_fmt_tprintf :: proc(
 	parts: [dynamic]string
 	lit_buf: [dynamic]u8
 	num_args := len(n.args) - 1
+	if allow_alloc_arg && num_args > 0 {
+		// fmt.aprintf is variadic (args: ..any, allocator := context.allocator), so ONLY a named `allocator = ...`
+		// binds the allocator parameter; a positional context.allocator is a vararg and must remain fail-closed.
+		if fv, fok := ast.unparen_expr(n.args[len(n.args) - 1]).derived.(^ast.Field_Value); fok {
+			if fid, id_ok := ast.unparen_expr(fv.field).derived.(^ast.Ident); id_ok && fid.name == "allocator" && is_erased_alloc_arg(pinfo, n.args[len(n.args) - 1]) {
+				num_args -= 1
+			}
+		}
+	}
 	ref_count := make([]int, num_args)
 	cached_arg := make([]string, num_args)
 	has_cached := make([]bool, num_args)
 	cached_is_hex16 := make([]bool, num_args)
 	next_arg := 0
 	is_in_order_once := true
+	used_brace := false
+	used_percent := false
 	is_pure_tprintf_arg :: proc(expr: ^ast.Expr) -> bool {
 		e := ast.unparen_expr(expr)
 		#partial switch v in e.derived {
@@ -542,7 +702,56 @@ translate_fmt_tprintf :: proc(
 	for i < len(fmt_bytes) {
 		c := fmt_bytes[i]
 		if c == '%' {
-			return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+			if used_brace {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+			}
+			// Only sequential %02d, %04d (i64/i8), and %c (u8) are modeled; all other % verbs remain fail-closed.
+			verb_pad := 0
+			verb_char := false
+			verb_len := 0
+			if i + 3 < len(fmt_bytes) && fmt_bytes[i + 1] == '0' && fmt_bytes[i + 3] == 'd' &&
+			   (fmt_bytes[i + 2] == '2' || fmt_bytes[i + 2] == '4') {
+				verb_pad = int(fmt_bytes[i + 2] - '0')
+				verb_len = 4
+			} else if i + 1 < len(fmt_bytes) && fmt_bytes[i + 1] == 'c' {
+				verb_char = true
+				verb_len = 2
+			} else {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+			}
+			used_percent = true
+			if next_arg >= num_args {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholder index out of range")
+			}
+			flush_lit(&parts, &lit_buf)
+			aexpr := n.args[1 + next_arg]
+			if verb_char {
+				// Pass empty expected type so untyped integer/rune literals are never coerced to u8 mod 256.
+				arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, aexpr, Odin_Type{})
+				if arg_err != "" { return "", Odin_Type{}, arg_err }
+				if arg_t.kind != .U8 {
+					return "", Odin_Type{}, pos_err(aexpr.pos, "fmt.tprintf '%%c' requires a u8/byte argument (fail-closed)")
+				}
+				append(&parts, fmt.tprintf("(odinFormatCharU8 (%s))", arg_s))
+			} else {
+				arg_expected := Odin_Type{kind = .I64}
+				if inferred, iok := infer_expr_type(ctx, pinfo, locals, aexpr); iok && (inferred.kind == .I64 || inferred.kind == .I8) {
+					arg_expected = inferred
+				}
+				arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, aexpr, arg_expected)
+				if arg_err != "" { return "", Odin_Type{}, arg_err }
+				if arg_t.kind == .I64 {
+					append(&parts, fmt.tprintf("(odinFormatI64ZeroPad %d (%s))", verb_pad, arg_s))
+				} else if arg_t.kind == .I8 {
+					append(&parts, fmt.tprintf("(odinFormatI64ZeroPad %d (i8ToI64 (%s)))", verb_pad, arg_s))
+				} else {
+					return "", Odin_Type{}, pos_err(aexpr.pos, "fmt.tprintf '%%0%dd' requires an i64/i8 argument (fail-closed)", verb_pad)
+				}
+			}
+			ref_count[next_arg] += 1
+			next_arg += 1
+			i += verb_len
+			continue
 		}
 		if c == '}' {
 			if i + 1 < len(fmt_bytes) && fmt_bytes[i + 1] == '}' {
@@ -558,6 +767,10 @@ translate_fmt_tprintf :: proc(
 				i += 2
 				continue
 			}
+			if used_percent {
+				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+			}
+			used_brace = true
 			j := i + 1
 			idx := 0
 			digits := 0
@@ -654,6 +867,41 @@ translate_copy_call :: proc(
 	dst_expr := call.args[0]
 	src_expr := call.args[1]
 	dst_un := ast.unparen_expr(dst_expr)
+	// Special form: `copy(slice.reinterpret([]byte, out), src)` where `out` is a mutable `[]f32` local.
+	if rcall, is_rcall := dst_un.derived.(^ast.Call_Expr); is_rcall && len(rcall.args) == 2 {
+		if rsel, rsok := ast.unparen_expr(rcall.expr).derived.(^ast.Selector_Expr); rsok && rsel.field.name == "reinterpret" {
+			if rpid, rpok := ast.unparen_expr(rsel.expr).derived.(^ast.Ident); rpok && rpid.name == "slice" {
+				if ctx.sep_heap {
+					return pos_err(dst_expr.pos, "copy(slice.reinterpret(...), ...) is only supported in pure value mode")
+				}
+				tt, terr := resolve_type_expr(ctx, pinfo.pkg, rcall.args[0])
+				if terr != "" || tt.kind != .SLICE || tt.is_dyn || tt.nullable || tt.elem == nil || tt.elem.kind != .U8 {
+					return pos_err(rcall.args[0].pos, "copy(slice.reinterpret(...)) only supports []byte/[]u8 target view (fail-closed)")
+				}
+				oid, o_ok := ast.unparen_expr(rcall.args[1]).derived.(^ast.Ident)
+				if !o_ok {
+					return pos_err(rcall.args[1].pos, "copy(slice.reinterpret([]byte, out)) destination must be a mutable []f32 local")
+				}
+				li, lok := locals[oid.name]
+				if !lok || !li.is_mut || li.type.kind != .SLICE || li.type.nullable || li.type.elem == nil || li.type.elem.kind != .F32 {
+					return pos_err(rcall.args[1].pos, "copy(slice.reinterpret([]byte, out)) destination must be a mutable []f32 local")
+				}
+				inferred, iok := infer_expr_type(ctx, pinfo, locals, src_expr)
+				if !iok || !is_slice_u8_or_string(inferred) {
+					return pos_err(src_expr.pos, "copy(slice.reinterpret([]byte, out), src) requires []u8 or string source")
+				}
+				src_lean, _, serr := translate_expr(ctx, pinfo, locals, src_expr, inferred)
+				if serr != "" { return serr }
+				tmp := next_tmp(ctx, "copy")
+				out_lean := local_lean_name(locals, oid.name)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "let %s : (OdinSlice OdinFloat32) := (← sliceCopyIntoF32Reinterpret (%s) (%s))\n", tmp, out_lean, src_lean)
+				write_indent(sb, indent)
+				fmt.sbprintf(sb, "%s := %s\n", out_lean, tmp)
+				return ""
+			}
+		}
+	}
 	buf_name := ""
 	lo := ""
 	hi := ""
@@ -980,6 +1228,7 @@ translate_endian_put_stmt :: proc(
 	sb: ^strings.Builder,
 ) -> string {
 	is_u64 := fn == "unchecked_put_u64le"
+	is_be := fn == "unchecked_put_u32be"
 	val_t := Odin_Type{kind = is_u64 ? .U64 : .U32}
 	nbytes := is_u64 ? 8 : 4
 	vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[1], val_t)
@@ -1009,7 +1258,7 @@ translate_endian_put_stmt :: proc(
 			if lerr != "" { return lerr }
 			lo = ls
 		}
-		if ctx.sep_heap {
+		if ctx.sep_heap && !is_be {
 			bs, bt, berr := translate_expr(ctx, pinfo, locals, sl.expr, Odin_Type{})
 			if berr == "" && bt.kind == .HEAP_ARR_PTR && bt.elem != nil && bt.elem.kind == .U8 {
 				wfn := is_u64 ? "writeU64LE" : "writeU32LE"
@@ -1029,7 +1278,7 @@ translate_endian_put_stmt :: proc(
 		}
 		if sid, is_sid := ast.unparen_expr(sl.expr).derived.(^ast.Ident); is_sid {
 			if li, lok := locals[sid.name]; lok && li.is_mut && li.type.kind == .SLICE && li.type.elem != nil && li.type.elem.kind == .U8 {
-				sfn := is_u64 ? "sliceStoreU64LE" : "sliceStoreU32LE"
+				sfn := is_u64 ? "sliceStoreU64LE" : (is_be ? "sliceStoreU32BE" : "sliceStoreU32LE")
 				off_expr := lo
 				if sid.name == pinfo.mut_param_name && pinfo.mut_slice_off_var != "" {
 					off_expr = fmt.tprintf("(%s + %s)", pinfo.mut_slice_off_var, lo)
@@ -1045,4 +1294,79 @@ translate_endian_put_stmt :: proc(
 		}
 	}
 	return pos_err(pos, "unsupported endian.%s destination", fn)
+}
+
+@(private)
+endian_order_is_little :: proc(expr: ^ast.Expr) -> bool {
+	e := ast.unparen_expr(expr)
+	if isel, is_isel := e.derived.(^ast.Implicit_Selector_Expr); is_isel {
+		return isel.field.name == "Little"
+	}
+	if sel, is_sel := e.derived.(^ast.Selector_Expr); is_sel && sel.field.name == "Little" {
+		if bid, bok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); bok && bid.name == "Byte_Order" {
+			return true
+		}
+		if bsel, bsok := ast.unparen_expr(sel.expr).derived.(^ast.Selector_Expr); bsok && bsel.field.name == "Byte_Order" {
+			if pid, pok := ast.unparen_expr(bsel.expr).derived.(^ast.Ident); pok && pid.name == "endian" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+@(private)
+translate_endian_checked_put_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	call: ^ast.Call_Expr,
+	fn: string,
+	pos: tokenizer.Pos,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if ctx.sep_heap {
+		return pos_err(pos, "endian.%s is only supported in pure value mode (fail-closed)", fn)
+	}
+	if !endian_order_is_little(call.args[1]) {
+		return pos_err(call.args[1].pos, "endian.%s only supports .Little byte order (fail-closed)", fn)
+	}
+	val_t := Odin_Type{}
+	lean_fn := ""
+	switch fn {
+	case "put_i32":
+		val_t = Odin_Type{kind = .I32}
+		lean_fn = "endianPutI32LE"
+	case "put_i64":
+		val_t = Odin_Type{kind = .I64}
+		lean_fn = "endianPutI64LE"
+	case "put_f64":
+		val_t = Odin_Type{kind = .F64}
+		lean_fn = "endianPutF64LE"
+		pinfo.uses_f64 = true
+	case:
+		return pos_err(pos, "unsupported endian.%s", fn)
+	}
+	vs, vt, verr := translate_expr(ctx, pinfo, locals, call.args[2], val_t)
+	if verr != "" { return verr }
+	if vt.kind != val_t.kind {
+		return pos_err(call.args[2].pos, "endian.%s value type mismatch", fn)
+	}
+	dst_u := ast.unparen_expr(call.args[0])
+	sid, is_sid := dst_u.derived.(^ast.Ident)
+	if !is_sid {
+		return pos_err(call.args[0].pos, "endian.%s destination must be a mutable []u8 local (fail-closed)", fn)
+	}
+	li, lok := locals[sid.name]
+	if !lok || !li.is_mut || li.type.kind != .SLICE || li.type.nullable || li.type.elem == nil || li.type.elem.kind != .U8 {
+		return pos_err(call.args[0].pos, "endian.%s destination '%s' must be a mutable []u8 local", fn, sid.name)
+	}
+	if sid.name == pinfo.mut_param_name && pinfo.mut_slice_off_var != "" {
+		return pos_err(pos, "unsupported use of re-sliced mutable slice '%s' in endian.%s", sid.name, fn)
+	}
+	sl_name := local_lean_name(locals, sid.name)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "%s := (%s (%s) (%s)).1\n", sl_name, lean_fn, sl_name, vs)
+	return ""
 }

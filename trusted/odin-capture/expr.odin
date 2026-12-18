@@ -7,6 +7,159 @@ import "core:strconv"
 import "core:strings"
 
 @(private)
+is_make_slice_call :: proc(expr: ^ast.Expr) -> bool {
+	if expr == nil { return false }
+	call, ok := ast.unparen_expr(expr).derived.(^ast.Call_Expr)
+	if !ok || (len(call.args) != 2 && len(call.args) != 3) { return false }
+	id, id_ok := ast.unparen_expr(call.expr).derived.(^ast.Ident)
+	if !id_ok || id.name != "make" { return false }
+	at, is_arr := ast.unparen_expr(call.args[0]).derived.(^ast.Array_Type)
+	return is_arr && at.len == nil && at.tag == nil
+}
+
+@(private)
+make_slice_elem_ok :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
+	if t.kind == .OPAQUE || type_contains_opaque(ctx, t) || t.is_dyn || t.nullable { return false }
+	#partial switch t.kind {
+	case .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .F32, .F64, .STRING:
+		return true
+	case .ENUM:
+		if einfo, ok := find_enum_by_lean(ctx, t.name); ok {
+			return !einfo.is_backed
+		}
+		return false
+	case .STRUCT, .UNION:
+		return true
+	case .ARRAY:
+		return t.elem != nil && t.arr_len >= 0 && make_slice_elem_ok(ctx, t.elem^)
+	case .SLICE:
+		return t.elem != nil && make_slice_elem_ok(ctx, t.elem^)
+	}
+	return false
+}
+
+@(private)
+resolve_make_slice_call :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	call: ^ast.Call_Expr,
+) -> (Odin_Type, string) {
+	if ctx.sep_heap {
+		return Odin_Type{}, pos_err(call.pos, "make() is unsupported in sep-heap mode (fail-closed)")
+	}
+	if len(call.args) != 2 && len(call.args) != 3 {
+		return Odin_Type{}, pos_err(call.pos, "make() only supports 2- or 3-argument slice form make([]T, n [, alloc]) (fail-closed)")
+	}
+	if len(call.args) == 3 && !is_erased_alloc_arg(pinfo, call.args[2]) {
+		return Odin_Type{}, pos_err(call.args[2].pos, "make() allocator argument must be context.allocator, context.temp_allocator, or an erased allocator parameter (fail-closed)")
+	}
+	at, is_arr := ast.unparen_expr(call.args[0]).derived.(^ast.Array_Type)
+	if !is_arr || at.len != nil || at.tag != nil {
+		return Odin_Type{}, pos_err(call.args[0].pos, "make() only supports plain slice types []T (fail-closed)")
+	}
+	elem_t, eerr := resolve_type_expr(ctx, pinfo.pkg, at.elem)
+	if eerr != "" { return Odin_Type{}, eerr }
+	if !make_slice_elem_ok(ctx, elem_t) {
+		return Odin_Type{}, pos_err(call.args[0].pos, "unsupported element type in make([]T, n) (fail-closed)")
+	}
+	return elem_t, ""
+}
+
+@(private)
+extract_pure_fixed_arr_full_slice :: proc(
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	expr: ^ast.Expr,
+	elem_t: Odin_Type,
+) -> (string, int, bool) {
+	sl, is_sl := ast.unparen_expr(expr).derived.(^ast.Slice_Expr)
+	if !is_sl || sl.interval.kind != .Colon || sl.low != nil || sl.high != nil {
+		return "", 0, false
+	}
+	id, is_id := ast.unparen_expr(sl.expr).derived.(^ast.Ident)
+	if !is_id || is_proc_param(pinfo, id.name) {
+		return "", 0, false
+	}
+	li, lok := locals[id.name]
+	if !lok || !li.is_mut || li.type.kind != .ARRAY || li.type.elem == nil || li.type.arr_len < 0 {
+		return "", 0, false
+	}
+	if !types_equal(li.type.elem^, elem_t) {
+		return "", 0, false
+	}
+	return id.name, li.type.arr_len, true
+}
+
+@(private)
+resolve_proc_group_key :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	gkey: Sym_Key,
+	args: []^ast.Expr,
+	pos: tokenizer.Pos,
+) -> (Sym_Key, bool, string) {
+	pg, ok := ctx.proc_groups[gkey]
+	if !ok { return {}, false, "" }
+	matched_key := Sym_Key{}
+	matches := 0
+	for mexpr in pg.args {
+		mu := ast.unparen_expr(mexpr)
+		mkey := Sym_Key{}
+		if mid, mok := mu.derived.(^ast.Ident); mok {
+			mkey = canonical_key(ctx, Sym_Key{pkg = gkey.pkg, name = mid.name})
+		} else if msel, msok := mu.derived.(^ast.Selector_Expr); msok {
+			mpid, mpok := ast.unparen_expr(msel.expr).derived.(^ast.Ident)
+			if !mpok {
+				return {}, true, pos_err(mexpr.pos, "unsupported proc group member in '%s'", gkey.name)
+			}
+			mpkg := (mpid.name == ctx.primary_pkg_name) ? "" : mpid.name
+			mkey = canonical_key(ctx, Sym_Key{pkg = mpkg, name = msel.field.name})
+		} else {
+			return {}, true, pos_err(mexpr.pos, "unsupported proc group member in '%s'", gkey.name)
+		}
+		mp, mfound := ctx.procs[mkey]
+		if !mfound || mp.lit == nil || mp.lit.type == nil {
+			return {}, true, pos_err(mexpr.pos, "unresolved proc group member '%s' in '%s'", mkey.name, gkey.name)
+		}
+		param_types: [dynamic]Odin_Type
+		param_ok := true
+		if mp.lit.type.params != nil {
+			for pf in mp.lit.type.params.list {
+				if pf.default_value != nil { param_ok = false; break }
+				if _, is_ell := ast.unparen_expr(pf.type).derived.(^ast.Ellipsis); is_ell { param_ok = false; break }
+				pt, perr := resolve_type_expr(ctx, mp.pkg, pf.type)
+				if perr != "" { param_ok = false; break }
+				cnt := max(len(pf.names), 1)
+				for _ in 0 ..< cnt { append(&param_types, pt) }
+			}
+		}
+		if !param_ok || len(param_types) != len(args) {
+			continue
+		}
+		args_match := true
+		for ai in 0 ..< len(args) {
+			at, aok := infer_expr_type(ctx, pinfo, locals, args[ai])
+			if !aok || !types_equal(at, param_types[ai]) {
+				args_match = false
+				break
+			}
+		}
+		if args_match {
+			matched_key = mkey
+			matches += 1
+		}
+	}
+	if matches == 1 {
+		return matched_key, true, ""
+	}
+	if matches == 0 {
+		return {}, true, pos_err(pos, "no matching overload in proc group '%s' (fail-closed)", gkey.name)
+	}
+	return {}, true, pos_err(pos, "ambiguous overload in proc group '%s' (fail-closed)", gkey.name)
+}
+
+@(private)
 try_resolve_mut_user_call :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -42,6 +195,9 @@ try_resolve_mut_user_call :: proc(
 		_, found = ctx.procs[key]
 	}
 	if !found { return nil, call, false, "" }
+	if key == canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = pinfo.odin_name}) {
+		return nil, call, false, ""
+	}
 	if rerr := resolve_proc(ctx, key); rerr != "" { return nil, call, false, rerr }
 	target := ctx.procs[key]
 	if target.mut_param_name == "" && !target.mutates_heap { return nil, call, false, "" }
@@ -63,9 +219,17 @@ is_context_alloc_expr :: proc(expr: ^ast.Expr) -> bool {
 
 @(private)
 is_erased_alloc_arg :: proc(pinfo: ^Proc_Info, expr: ^ast.Expr) -> bool {
-	if is_context_alloc_expr(expr) { return true }
+	e := ast.unparen_expr(expr)
+	if fv, fok := e.derived.(^ast.Field_Value); fok {
+		if fid, id_ok := ast.unparen_expr(fv.field).derived.(^ast.Ident); id_ok && fid.name == "allocator" {
+			e = ast.unparen_expr(fv.value)
+		} else {
+			return false
+		}
+	}
+	if is_context_alloc_expr(e) { return true }
 	if pinfo != nil {
-		if id, iok := ast.unparen_expr(expr).derived.(^ast.Ident); iok {
+		if id, iok := e.derived.(^ast.Ident); iok {
 			for nm in pinfo.erased_alloc_param_names {
 				if nm == id.name { return true }
 			}
@@ -433,6 +597,7 @@ emit_mut_user_call :: proc(
 ) -> (string, string) {
 	mut_arg_name := ""
 	mut_arg_is_addr_local := false
+	mut_arg_fixed_arr_len := -1
 	mut_heap_arr_ptr := ""
 	mut_heap_arr_len := 0
 	if callee.mut_param_name != "" {
@@ -453,6 +618,18 @@ emit_mut_user_call :: proc(
 				mut_arg_is_addr_local = true
 			} else {
 				return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable", callee.odin_name)
+			}
+		} else if !ctx.sep_heap && callee.mut_param_type.kind == .SLICE && callee.mut_param_type.elem != nil {
+			if arr_nm, arr_len, aok := extract_pure_fixed_arr_full_slice(pinfo, locals, arg_expr, callee.mut_param_type.elem^); aok {
+				for other_arg, oi in call.args {
+					if oi != orig_mut_idx && expr_refs_dyn_target(other_arg, arr_nm, "") {
+						return "", pos_err(arg_expr.pos, "aliasing fixed-array slice '%s[:]' in mutating call to '%s' is unsupported (fail-closed)", arr_nm, callee.odin_name)
+					}
+				}
+				mut_arg_name = arr_nm
+				mut_arg_fixed_arr_len = arr_len
+			} else {
+				return "", pos_err(arg_expr.pos, "argument to mutating procedure '%s' must be a mutable local variable or full local fixed-array slice arr[:]", callee.odin_name)
 			}
 		} else if ctx.sep_heap && callee.mut_param_type.kind == .SLICE {
 			if hp, ht, hok := extract_heap_arr_slice_ptr(locals, arg_expr); hok && ht.elem != nil && ht.elem.kind == .U8 {
@@ -504,6 +681,8 @@ emit_mut_user_call :: proc(
 		write_indent(sb, indent)
 		if mut_arg_is_addr_local {
 			fmt.sbprintf(sb, "%s := (← derefMut (%s))\n", local_lean_name(locals, mut_arg_name), val_ref)
+		} else if mut_arg_fixed_arr_len >= 0 {
+			fmt.sbprintf(sb, "%s := (← arrayToFixed %d (%s))\n", local_lean_name(locals, mut_arg_name), mut_arg_fixed_arr_len, val_ref)
 		} else {
 			fmt.sbprintf(sb, "%s := %s\n", local_lean_name(locals, mut_arg_name), val_ref)
 		}
@@ -575,7 +754,7 @@ hoist_mut_expr :: proc(
 	case ^ast.Call_Expr:
 		ce := ast.unparen_expr(n.expr)
 		if id, id_ok := ce.derived.(^ast.Ident); id_ok && len(n.args) == 1 {
-			if bt, bok := builtin_type_by_name(id.name); bok && bt.kind != .STRING && id.name != "rune" {
+			if bt, bok := builtin_type_by_name(id.name); bok && bt.kind != .STRING && bt.kind != .F32 && id.name != "rune" {
 				return hoist_scalar_cast(ctx, pinfo, locals, n.args[0], bt, n.pos, indent, sb)
 			}
 			ekey := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
@@ -766,6 +945,16 @@ translate_global_sym :: proc(
 }
 
 @(private)
+is_shadowed_builtin_ident :: proc(ctx: ^Capture_Ctx, pkg: string, locals: ^map[string]Local_Info, name: string) -> bool {
+	if locals != nil && (name in locals^) { return true }
+	key := canonical_key(ctx, Sym_Key{pkg = pkg, name = name})
+	return (key in ctx.structs) || (key in ctx.enums) || (key in ctx.unions) ||
+		(key in ctx.consts) || (key in ctx.type_defs) || (key in ctx.procs) || (key in ctx.proc_groups) ||
+		(key in ctx.ro_arrays) || (key in ctx.ro_structs) || (key in ctx.enum_tables) ||
+		(key in ctx.ro_string_globals) || (key in ctx.aliases)
+}
+
+@(private)
 infer_expr_type :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -899,7 +1088,17 @@ infer_expr_type :: proc(
 			case "rawptr":
 				if ctx.sep_heap { return Odin_Type{kind = .RAWPTR}, true }
 				return Odin_Type{}, false
-			case "len":         return Odin_Type{kind = .I64}, true
+			case "len": return Odin_Type{kind = .I64}, true
+			case "size_of":
+				if !is_shadowed_builtin_ident(ctx, pinfo.pkg, locals, "size_of") && len(n.args) == 1 {
+					return Odin_Type{kind = .I64}, true
+				}
+				return Odin_Type{}, false
+			case "make":
+				if elem_t, merr := resolve_make_slice_call(ctx, pinfo, n); merr == "" {
+					return make_slice_type(elem_t), true
+				}
+				return Odin_Type{}, false
 			case "min", "max":
 				if len(n.args) == 1 {
 					t, err := resolve_type_expr(ctx, pinfo.pkg, n.args[0])
@@ -928,6 +1127,18 @@ infer_expr_type :: proc(
 				}
 			}
 			key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+			if gkey, is_pg, gerr := resolve_proc_group_key(ctx, pinfo, locals, key, n.args, n.pos); is_pg {
+				if gerr == "" {
+					if err := resolve_proc(ctx, gkey); err == "" {
+						target := ctx.procs[gkey]
+						return target.orig_ret_type.kind != .INVALID ? target.orig_ret_type : target.ret_type, true
+					}
+				}
+				return Odin_Type{}, false
+			}
+			if key == canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = pinfo.odin_name}) {
+				return pinfo.orig_ret_type.kind != .INVALID ? pinfo.orig_ret_type : pinfo.ret_type, true
+			}
 			if target, found := ctx.procs[key]; found {
 				if err := resolve_proc(ctx, key); err == "" {
 					return target.orig_ret_type.kind != .INVALID ? target.orig_ret_type : target.ret_type, true
@@ -948,6 +1159,15 @@ infer_expr_type :: proc(
 				}
 				tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
 				key := canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+				if gkey, is_pg, gerr := resolve_proc_group_key(ctx, pinfo, locals, key, n.args, n.pos); is_pg {
+					if gerr == "" {
+						if err := resolve_proc(ctx, gkey); err == "" {
+							target := ctx.procs[gkey]
+							return target.orig_ret_type.kind != .INVALID ? target.orig_ret_type : target.ret_type, true
+						}
+					}
+					return Odin_Type{}, false
+				}
 				if target, found := ctx.procs[key]; found {
 					if err := resolve_proc(ctx, key); err == "" {
 						return target.orig_ret_type.kind != .INVALID ? target.orig_ret_type : target.ret_type, true
@@ -1013,15 +1233,33 @@ SCALAR_CAST_RULES := [?]Scalar_Cast_Rule{
 	{.U8,   .U32,  "u8ToU32"},   {.U32,  .U8,   "u32ToU8"},
 	{.BOOL, .I64,  "boolToI64"}, {.BOOL, .U8,   "boolToU8"},  {.BOOL, .U64,  "boolToU64"},
 	{.I64,  .I16,  "i64ToI16"},  {.I16,  .I64,  "i16ToI64"},  {.I16,  .U16,  "i16ToU16"},
-	{.I64,  .I8,   "i64ToI8"},   {.I8,   .I64,  "i8ToI64"},
+	{.I64,  .I8,   "i64ToI8"},   {.I8,   .I64,  "i8ToI64"},   {.I8,   .U64,  "i8ToU64"},
 	{.I8,   .U8,   "i8ToU8"},    {.U8,   .I8,   "u8ToI8"},
 	{.I64,  .I128, "i64ToI128"}, {.I128, .I64,  "i128ToI64"},
 	{.U64,  .I128, "u64ToI128"}, {.I128, .U64,  "i128ToU64"}, {.U8,   .I128, "u8ToI128"},
 	{.I64,  .U128, "i64ToU128"}, {.U128, .I64,  "u128ToI64"},
-	{.U64,  .U128, "u64ToU128"}, {.U128, .U64,  "u128ToU64"},
+	{.U64,  .U128, "u64ToU128"}, {.U128, .U64,  "u128ToU64"}, {.U128, .U8,   "u128ToU8"},
 	{.I128, .U128, "i128ToU128"},{.U128, .I128, "u128ToI128"},
 	{.U32,  .U128, "u32ToU128"}, {.U8,   .U128, "u8ToU128"},
 	{.U32,  .I32,  "u32ToI32"},  {.I32,  .U32,  "i32ToU32"},
+	{.F32,  .F64,  "f32ToF64"},
+}
+
+@(private)
+maybe_wrap_union :: proc(ctx: ^Capture_Ctx, expected: Odin_Type, s: string, t: Odin_Type, pos: tokenizer.Pos) -> (string, Odin_Type, string) {
+	if expected.kind != .UNION || types_equal(expected, t) {
+		return s, t, ""
+	}
+	uinfo, ok := find_union_info(ctx, expected)
+	if !ok {
+		return "", Odin_Type{}, pos_err(pos, "unknown union '%s'", expected.name)
+	}
+	for v in uinfo.variants {
+		if types_equal(v.type, t) {
+			return fmt.tprintf("(%s.%s (%s))", uinfo.lean_name, v.ctor_name, s), expected, ""
+		}
+	}
+	return "", Odin_Type{}, pos_err(pos, "type %v is not a variant of union '%s'", t.kind, uinfo.odin_name)
 }
 
 @(private)
@@ -1106,6 +1344,12 @@ translate_expr :: proc(
 			}
 			if expected.kind == .I64 && expected.name == "entity.Percent_Error" {
 				return "(0 : I64)", expected, ""
+			}
+			if expected.kind == .UNION {
+				return fmt.tprintf("(%s.nil)", expected.name), expected, ""
+			}
+			if expected.kind == .CSTRING {
+				return "(none : Option OdinString)", expected, ""
 			}
 			if expected.kind != .PTR {
 				return "", Odin_Type{}, pos_err(expr.pos, "nil literal without pointer type context")
@@ -1240,12 +1484,21 @@ translate_expr :: proc(
 			}
 			return fmt.tprintf("(#[%s] : %s)", strings.join(parts, ", "), lean_type_name(lit_t)), lit_t, ""
 		}
+		if lit_t.kind == .STRING {
+			if len(n.elems) == 0 {
+				return "(#[] : OdinString)", lit_t, ""
+			}
+			return "", Odin_Type{}, pos_err(expr.pos, "non-empty string compound literal is unsupported")
+		}
 		if lit_t.kind != .STRUCT {
 			return "", Odin_Type{}, pos_err(expr.pos, "compound literals are only supported for structs and fixed arrays")
 		}
 		sinfo, sok := find_struct_info(ctx, lit_t)
 		if !sok {
 			return "", Odin_Type{}, pos_err(expr.pos, "missing struct definition for compound literal")
+		}
+		if sinfo.is_recursive {
+			return "", Odin_Type{}, pos_err(expr.pos, "constructing recursive struct '%s' literal is unsupported (fail-closed)", sinfo.odin_name)
 		}
 		if len(n.elems) == 0 {
 			return fmt.tprintf("(%s : %s)", "{}", sinfo.lean_name), lit_t, ""
@@ -1464,6 +1717,9 @@ translate_expr :: proc(
 			if !pok {
 				return "", Odin_Type{}, pos_err(expr.pos, "unsupported string literal %s", n.tok.text)
 			}
+			if expected.kind == .CSTRING {
+				return fmt.tprintf("(some %s : Option OdinString)", bytes_to_lean_odin_string(bytes)), Odin_Type{kind = .CSTRING}, ""
+			}
 			return bytes_to_lean_odin_string(bytes), Odin_Type{kind = .STRING}, ""
 
 		case .Rune:
@@ -1543,6 +1799,17 @@ translate_expr :: proc(
 				}
 				return "", Odin_Type{}, pos_err(expr.pos, "unsupported transmute from %v to f64", from_t.kind)
 			}
+			// transmute(u64)f where f : f64 -> f64ToU64Bits f
+			if to_t.kind == .U64 {
+				inferred, iok := infer_expr_type(ctx, pinfo, locals, n.expr)
+				inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.expr, iok ? inferred : Odin_Type{kind = .F64})
+				if ierr != "" { return "", Odin_Type{}, ierr }
+				if from_t.kind == .F64 {
+					pinfo.uses_f64 = true
+					return fmt.tprintf("(f64ToU64Bits (%s))", inner), to_t, ""
+				}
+				return "", Odin_Type{}, pos_err(expr.pos, "unsupported transmute from %v to u64", from_t.kind)
+			}
 			return "", Odin_Type{}, pos_err(expr.pos, "unsupported transmute to %v", to_t.kind)
 		}
 		if _, is_lit := ast.unparen_expr(n.expr).derived.(^ast.Basic_Lit); is_lit {
@@ -1571,10 +1838,12 @@ translate_expr :: proc(
 		case .Sub:
 			inner, t, err := translate_expr(ctx, pinfo, locals, n.expr, expected)
 			if err != "" { return "", Odin_Type{}, err }
+			if t.kind == .F32 { return "", Odin_Type{}, pos_err(expr.pos, "arithmetic on f32 is unsupported (fail-closed)") }
 			return fmt.tprintf("(-(%s))", inner), t, ""
 		case .Xor:
 			inner, t, err := translate_expr(ctx, pinfo, locals, n.expr, expected)
 			if err != "" { return "", Odin_Type{}, err }
+			if t.kind == .F32 { return "", Odin_Type{}, pos_err(expr.pos, "bitwise ops on f32 are unsupported (fail-closed)") }
 			return fmt.tprintf("(~~~(%s))", inner), t, ""
 		case .And:
 			if ctx.sep_heap {
@@ -1665,7 +1934,7 @@ translate_expr :: proc(
 			if !types_equal(lt, rt) {
 				return "", Odin_Type{}, pos_err(expr.pos, "mismatched comparison operand types")
 			}
-			if lt.kind == .PTR || (lt.kind == .HEAP_STRUCT_PTR && lt.nullable) || (lt.kind == .SLICE && lt.nullable) {
+			if lt.kind == .PTR || lt.kind == .CSTRING || (lt.kind == .HEAP_STRUCT_PTR && lt.nullable) || (lt.kind == .SLICE && lt.nullable) {
 				if n.op.kind != .Cmp_Eq && n.op.kind != .Not_Eq {
 					return "", Odin_Type{}, pos_err(expr.pos, "ordering comparison on pointers is unsupported")
 				}
@@ -1683,6 +1952,9 @@ translate_expr :: proc(
 			}
 			if type_contains_opaque(ctx, lt) || type_contains_opaque(ctx, rt) {
 				return "", Odin_Type{}, pos_err(expr.pos, "comparison on type containing opaque map/dynamic-array field is unsupported")
+			}
+			if lt.kind == .F32 || lt.kind == .UNION {
+				return "", Odin_Type{}, pos_err(expr.pos, "comparison on %v is unsupported (fail-closed)", lt.kind)
 			}
 			if lt.kind == .STRING && (n.op.kind == .Lt || n.op.kind == .Lt_Eq || n.op.kind == .Gt || n.op.kind == .Gt_Eq) {
 				op := ""
@@ -1730,6 +2002,9 @@ translate_expr :: proc(
 			if t.kind == .INVALID {
 				inferred, ok := infer_expr_type(ctx, pinfo, locals, expr)
 				t = ok ? inferred : Odin_Type{kind = .I64}
+			}
+			if t.kind == .F32 {
+				return "", Odin_Type{}, pos_err(expr.pos, "arithmetic/bitwise ops on f32 are unsupported (fail-closed)")
 			}
 			ls, _, lerr := translate_expr(ctx, pinfo, locals, n.left, t)
 			if lerr != "" { return "", Odin_Type{}, lerr }
@@ -1824,8 +2099,11 @@ translate_call_expr :: proc(
 			inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[0])
 			inner, from_t, ierr := translate_expr(ctx, pinfo, locals, n.args[0], iok ? inferred : Odin_Type{})
 			if ierr != "" { return "", Odin_Type{}, ierr }
+			if from_t.kind == .CSTRING {
+				return fmt.tprintf("(odinCStringToString (%s))", inner), Odin_Type{kind = .STRING}, ""
+			}
 			if from_t.kind != .STRING && !(from_t.kind == .SLICE && from_t.elem != nil && from_t.elem^.kind == .U8) {
-				return "", Odin_Type{}, pos_err(n.pos, "string() argument must be a string or []u8")
+				return "", Odin_Type{}, pos_err(n.pos, "string() argument must be a string, cstring, or []u8")
 			}
 			return fmt.tprintf("(%s : OdinString)", inner), Odin_Type{kind = .STRING}, ""
 		}
@@ -1863,6 +2141,31 @@ translate_call_expr :: proc(
 			}
 			return "", Odin_Type{}, pos_err(n.pos, "unsupported len() argument type")
 
+		case "size_of":
+			if is_shadowed_builtin_ident(ctx, pinfo.pkg, locals, "size_of") {
+				return "", Odin_Type{}, pos_err(n.pos, "shadowed size_of identifier is unsupported (fail-closed)")
+			}
+			if len(n.args) != 1 {
+				return "", Odin_Type{}, pos_err(n.pos, "size_of expects exactly 1 type argument (fail-closed)")
+			}
+			sz, _, serr := eval_expr_sizeof(ctx, pinfo.pkg, locals, n.args[0], n.pos)
+			if serr != "" { return "", Odin_Type{}, serr }
+			t := expected.kind != .INVALID && is_int_kind(expected.kind) ? expected : Odin_Type{kind = .I64}
+			return fmt.tprintf("(%d : %s)", sz, lean_type_name(t)), t, ""
+
+		case "make":
+			elem_t, merr := resolve_make_slice_call(ctx, pinfo, n)
+			if merr != "" { return "", Odin_Type{}, merr }
+			ns, nt, nerr := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .I64})
+			if nerr != "" { return "", Odin_Type{}, nerr }
+			if nt.kind != .I64 {
+				casted, cerr := emit_scalar_cast(nt, Odin_Type{kind = .I64}, ns, n.args[1].pos)
+				if cerr != "" { return "", Odin_Type{}, cerr }
+				ns = casted
+			}
+			if type_contains_f64(ctx, elem_t) { pinfo.uses_f64 = true }
+			return fmt.tprintf("(← odinMakeSlice (%s) (%s))", ns, zero_value_lean(elem_t)), make_slice_type(elem_t), ""
+
 		case "max", "min":
 			if len(n.args) == 1 {
 				t, terr := resolve_type_expr(ctx, pinfo.pkg, n.args[0])
@@ -1887,14 +2190,20 @@ translate_call_expr :: proc(
 					if !ok { return "", Odin_Type{}, pos_err(n.pos, "cannot infer min/max operand type") }
 					t = inferred
 				}
-				if t.kind != .I64 {
-					return "", Odin_Type{}, pos_err(n.pos, "2-arg min/max only supported on i64/int")
+				if t.kind != .I64 && t.kind != .F64 {
+					return "", Odin_Type{}, pos_err(n.pos, "2-arg min/max only supported on i64/int and f64")
 				}
 				a0, _, e0 := translate_expr(ctx, pinfo, locals, n.args[0], t)
 				if e0 != "" { return "", Odin_Type{}, e0 }
 				a1, _, e1 := translate_expr(ctx, pinfo, locals, n.args[1], t)
 				if e1 != "" { return "", Odin_Type{}, e1 }
-				fn := id.name == "min" ? "odinMinI64" : "odinMaxI64"
+				fn := ""
+				if t.kind == .F64 {
+					pinfo.uses_f64 = true
+					fn = id.name == "min" ? "odinMinF64" : "odinMaxF64"
+				} else {
+					fn = id.name == "min" ? "odinMinI64" : "odinMaxI64"
+				}
 				return fmt.tprintf("(%s (%s) (%s))", fn, a0, a1), t, ""
 			}
 
@@ -1940,6 +2249,10 @@ translate_call_expr :: proc(
 		}
 
 		callee_key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = id.name})
+		if gkey, is_pg, gerr := resolve_proc_group_key(ctx, pinfo, locals, callee_key, n.args, n.pos); is_pg {
+			if gerr != "" { return "", Odin_Type{}, gerr }
+			callee_key = gkey
+		}
 		if _, found_proc := ctx.procs[callee_key]; !found_proc && len(n.args) == 1 {
 			if _, is_td := ctx.type_defs[callee_key]; is_td {
 				if td_t, td_err := resolve_named_type(ctx, pinfo.pkg, id.name, n.pos); td_err == "" && (is_int_kind(td_t.kind) || td_t.kind == .BOOL) {
@@ -1961,6 +2274,10 @@ translate_call_expr :: proc(
 
 		tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
 		callee_key := canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+		if gkey, is_pg, gerr := resolve_proc_group_key(ctx, pinfo, locals, callee_key, n.args, n.pos); is_pg {
+			if gerr != "" { return "", Odin_Type{}, gerr }
+			callee_key = gkey
+		}
 		if _, found_proc := ctx.procs[callee_key]; !found_proc && len(n.args) == 1 {
 			if _, is_td := ctx.type_defs[callee_key]; is_td {
 				if td_t, td_err := resolve_named_type(ctx, tpkg, sel.field.name, n.pos); td_err == "" && (is_int_kind(td_t.kind) || td_t.kind == .BOOL) {
@@ -1998,6 +2315,91 @@ translate_call_expr :: proc(
 }
 
 @(private)
+sizeof_align_type :: proc(ctx: ^Capture_Ctx, t: Odin_Type, pos: tokenizer.Pos, depth := 0) -> (i64, i64, string) {
+	if depth > 16 {
+		return 0, 0, pos_err(pos, "size_of recursion depth exceeded (fail-closed)")
+	}
+	#partial switch t.kind {
+	case .BOOL, .I8, .U8:        return 1, 1, ""
+	case .I16, .U16:             return 2, 2, ""
+	case .I32, .U32, .F32:       return 4, 4, ""
+	case .I64, .U64, .F64, .CSTRING, .RAWPTR: return 8, 8, ""
+	case .I128, .U128:           return 16, 16, ""
+	case .STRING:                return 16, 8, ""
+	case .ENUM:
+		einfo, ok := find_enum_by_lean(ctx, t.name)
+		if !ok { return 0, 0, pos_err(pos, "size_of: unknown enum '%s'", t.name) }
+		if einfo.ast_type != nil && einfo.ast_type.base_type != nil {
+			bid, bok := ast.unparen_expr(einfo.ast_type.base_type).derived.(^ast.Ident)
+			if !bok { return 0, 0, pos_err(pos, "size_of: unsupported enum base type on '%s'", einfo.odin_name) }
+			sz, sok := sizeof_scalar_name(bid.name)
+			if !sok { return 0, 0, pos_err(pos, "size_of: unsupported enum base type '%s'", bid.name) }
+			return i64(sz), i64(sz), ""
+		}
+		return 8, 8, ""
+	case .STRUCT:
+		sinfo, ok := find_struct_info(ctx, t)
+		if !ok { return 0, 0, pos_err(pos, "size_of: unknown struct '%s'", t.name) }
+		if sinfo.has_opaque || sinfo.is_recursive || sinfo.is_heap_struct || sinfo.ast_type == nil {
+			return 0, 0, pos_err(pos, "size_of on opaque/recursive/heap struct '%s' is unsupported (fail-closed)", sinfo.odin_name)
+		}
+		st := sinfo.ast_type
+		if st.is_packed || st.is_raw_union || st.align != nil || st.min_field_align != nil || st.max_field_align != nil {
+			return 0, 0, pos_err(pos, "size_of on packed/raw_union/custom-aligned struct '%s' is unsupported (fail-closed)", sinfo.odin_name)
+		}
+		off: i64 = 0
+		max_align: i64 = 1
+		for fld in sinfo.fields {
+			fsz, fal, ferr := sizeof_align_type(ctx, fld.type, pos, depth + 1)
+			if ferr != "" { return 0, 0, ferr }
+			off = ((off + fal - 1) / fal) * fal
+			off += fsz
+			if fal > max_align { max_align = fal }
+		}
+		total := ((off + max_align - 1) / max_align) * max_align
+		return total, max_align, ""
+	}
+	return 0, 0, pos_err(pos, "size_of on unsupported type kind %v (fail-closed)", t.kind)
+}
+
+@(private)
+eval_expr_sizeof :: proc(ctx: ^Capture_Ctx, pkg: string, locals: ^map[string]Local_Info, arg: ^ast.Expr, pos: tokenizer.Pos) -> (i64, i64, string) {
+	e := ast.unparen_expr(arg)
+	#partial switch n in e.derived {
+	case ^ast.Ident:
+		if locals != nil && (n.name in locals^) {
+			return 0, 0, pos_err(pos, "size_of on shadowed local/parameter '%s' is unsupported (fail-closed)", n.name)
+		}
+		is_pkg_decl := is_shadowed_builtin_ident(ctx, pkg, nil, n.name)
+		if sz, ok := sizeof_scalar_name(n.name); ok {
+			if is_pkg_decl {
+				return 0, 0, pos_err(pos, "size_of on package-shadowed built-in '%s' is unsupported (fail-closed)", n.name)
+			}
+			return i64(sz), i64(sz), ""
+		}
+		switch n.name {
+		case "string", "rawptr", "cstring":
+			if is_pkg_decl {
+				return 0, 0, pos_err(pos, "size_of on package-shadowed built-in '%s' is unsupported (fail-closed)", n.name)
+			}
+			if n.name == "string" { return 16, 8, "" }
+			return 8, 8, ""
+		}
+		rt, rerr := resolve_named_type(ctx, pkg, n.name, pos)
+		if rerr != "" { return 0, 0, pos_err(pos, "size_of unsupported type '%s' (fail-closed)", n.name) }
+		return sizeof_align_type(ctx, rt, pos)
+	case ^ast.Selector_Expr:
+		if id, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok && locals != nil && (id.name in locals^) {
+			return 0, 0, pos_err(pos, "size_of on field selector of local '%s' is unsupported (fail-closed)", id.name)
+		}
+		rt, rerr := resolve_type_expr(ctx, pkg, e)
+		if rerr != "" { return 0, 0, rerr }
+		return sizeof_align_type(ctx, rt, pos)
+	}
+	return 0, 0, pos_err(pos, "size_of only supports scalar, string, enum, and plain struct type names (fail-closed)")
+}
+
+@(private)
 emit_user_call :: proc(
 	ctx: ^Capture_Ctx,
 	pinfo: ^Proc_Info,
@@ -2006,6 +2408,17 @@ emit_user_call :: proc(
 	args: []^ast.Expr,
 	pos: tokenizer.Pos,
 ) -> (string, Odin_Type, string) {
+	self_key := canonical_key(ctx, Sym_Key{pkg = pinfo.pkg, name = pinfo.odin_name})
+	if callee_key == self_key {
+		if ctx.sep_heap || ctx.certify_ir || pinfo.mut_param_name != "" || pinfo.uses_heap || pinfo.mutates_heap || pinfo.is_void {
+			return "", Odin_Type{}, pos_err(pos, "recursive procedure '%s' with mutable/heap/void signature is unsupported (fail-closed)", pinfo.odin_name)
+		}
+		pinfo.is_self_recursive = true
+		pinfo.needs_fuel = true
+		call_lean, cerr := build_user_call_str(ctx, pinfo, locals, pinfo, args, pos)
+		if cerr != "" { return "", Odin_Type{}, cerr }
+		return call_lean, pinfo.ret_type, ""
+	}
 	if err := resolve_proc(ctx, callee_key); err != "" {
 		return "", Odin_Type{}, err
 	}

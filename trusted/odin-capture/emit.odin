@@ -27,10 +27,13 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 	case .U64:     return "U64"
 	case .I128:    return "I128"
 	case .U128:    return "U128"
+	case .F32:     return "OdinFloat32"
 	case .F64:     return "OdinFloat64"
 	case .STRING, .STRING_BUILDER: return "OdinString"
+	case .CSTRING: return "(Option OdinString)"
 	case .ENUM:    return t.name
 	case .STRUCT:  return t.name
+	case .UNION:   return t.name
 	case .ARRAY:
 		if t.elem != nil {
 			return fmt.tprintf("(Vector %s %d)", lean_type_name(t.elem^), t.arr_len)
@@ -92,10 +95,17 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 	case .U64:     return "(0 : U64)"
 	case .I128:    return "(0 : I128)"
 	case .U128:    return "(0 : U128)"
+	case .F32:     return "(0 : OdinFloat32)"
 	case .F64:     return "(0.0 : OdinFloat64)"
 	case .STRING, .STRING_BUILDER: return "(#[] : OdinString)"
+	case .CSTRING: return "(none : Option OdinString)"
 	case .ENUM:    return fmt.tprintf("(Inhabited.default : %s)", t.name)
-	case .STRUCT:  return fmt.tprintf("(%s : %s)", "{}", t.name)
+	case .STRUCT:
+		if t.is_recursive {
+			return fmt.tprintf("(Inhabited.default : %s)", t.name)
+		}
+		return fmt.tprintf("(%s : %s)", "{}", t.name)
+	case .UNION:   return fmt.tprintf("(%s.nil)", t.name)
 	case .ARRAY:
 		if t.elem != nil {
 			return fmt.tprintf("(Vector.replicate %d %s)", t.arr_len, zero_value_lean(t.elem^))
@@ -176,15 +186,69 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 	}
 
 	for sinfo in ctx.ordered_structs {
-		fmt.sbprintf(&sb, "structure %s where\n", sinfo.lean_name)
-		for fld in sinfo.fields {
-			if sinfo.is_heap_struct {
-				fmt.sbprintf(&sb, "  %s : Ptr := (Inhabited.default : Ptr)\n", lean_ident(fld.name))
+		if sinfo.is_recursive {
+			sfi := sinfo.self_ref_field_idx
+			fmt.sbprintf(&sb, "inductive %s where\n  | mk_none", sinfo.lean_name)
+			for fld, fi in sinfo.fields {
+				if fi != sfi {
+					fmt.sbprintf(&sb, " (%s : %s)", lean_ident(fld.name), lean_type_name(fld.type))
+				}
+			}
+			strings.write_string(&sb, "\n  | mk_some")
+			for fld, fi in sinfo.fields {
+				if fi == sfi {
+					fmt.sbprintf(&sb, " (%s : %s)", lean_ident(fld.name), sinfo.lean_name)
+				} else {
+					fmt.sbprintf(&sb, " (%s : %s)", lean_ident(fld.name), lean_type_name(fld.type))
+				}
+			}
+			strings.write_string(&sb, "\n\n")
+			fmt.sbprintf(&sb, "instance : Inhabited %s := ⟨%s.mk_none", sinfo.lean_name, sinfo.lean_name)
+			for fld, fi in sinfo.fields {
+				if fi != sfi {
+					fmt.sbprintf(&sb, " %s", zero_value_lean(fld.type))
+				}
+			}
+			strings.write_string(&sb, "⟩\n\n")
+			for fld, fi in sinfo.fields {
+				fmt.sbprintf(&sb, "def %s.%s : %s → %s\n", sinfo.lean_name, lean_ident(fld.name), sinfo.lean_name, lean_type_name(fld.type))
+				strings.write_string(&sb, "  | .mk_none")
+				for _, fj in sinfo.fields {
+					if fj != sfi {
+						strings.write_string(&sb, fj == fi ? " v" : " _")
+					}
+				}
+				strings.write_string(&sb, fi == sfi ? " => none\n" : " => v\n")
+				strings.write_string(&sb, "  | .mk_some")
+				for _, fj in sinfo.fields {
+					strings.write_string(&sb, fj == fi ? " v" : " _")
+				}
+				strings.write_string(&sb, fi == sfi ? " => some v\n\n" : " => v\n\n")
+			}
+		} else {
+			fmt.sbprintf(&sb, "structure %s where\n", sinfo.lean_name)
+			for fld in sinfo.fields {
+				if sinfo.is_heap_struct {
+					fmt.sbprintf(&sb, "  %s : Ptr := (Inhabited.default : Ptr)\n", lean_ident(fld.name))
+				} else {
+					fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
+				}
+			}
+			if sinfo.has_f64 || sinfo.has_opaque {
+				strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
 			} else {
-				fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
+				strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
 			}
 		}
-		if sinfo.has_f64 || sinfo.has_opaque {
+	}
+
+	for uinfo in ctx.ordered_unions {
+		fmt.sbprintf(&sb, "inductive %s where\n", uinfo.lean_name)
+		strings.write_string(&sb, "  | nil\n")
+		for v in uinfo.variants {
+			fmt.sbprintf(&sb, "  | %s (v : %s)\n", v.ctor_name, lean_type_name(v.type))
+		}
+		if uinfo.has_f64 || uinfo.has_opaque {
 			strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
 		} else {
 			strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")
@@ -251,9 +315,21 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 		for prm in pinfo.params {
 			fmt.sbprintf(&sb, " (%s : %s)", lean_ident(prm.name), lean_type_name(prm.type))
 		}
-		fmt.sbprintf(&sb, " : Result %s := do\n", lean_type_name(pinfo.ret_type))
-		strings.write_string(&sb, pinfo.body_lean)
-		strings.write_byte(&sb, '\n')
+		if pinfo.is_self_recursive {
+			fmt.sbprintf(&sb, " : Result %s :=\n  match fuel with\n  | 0 => .ub \"recursion fuel exhausted\"\n  | fuel + 1 => do\n", lean_type_name(pinfo.ret_type))
+			for line in strings.split_lines(pinfo.body_lean) {
+				if len(line) > 0 {
+					strings.write_string(&sb, "  ")
+					strings.write_string(&sb, line)
+					strings.write_byte(&sb, '\n')
+				}
+			}
+			strings.write_byte(&sb, '\n')
+		} else {
+			fmt.sbprintf(&sb, " : Result %s := do\n", lean_type_name(pinfo.ret_type))
+			strings.write_string(&sb, pinfo.body_lean)
+			strings.write_byte(&sb, '\n')
+		}
 		for d in pinfo.inline_spec_defs {
 			fmt.sbprintf(&sb, "%s\n\n", d)
 		}

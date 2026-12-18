@@ -88,6 +88,7 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 			return res, err
 		}
 	}
+	register_stdlib_types(&ctx)
 
 	for mkey, mval in ctx.mono_deferred {
 		is_ptr := strings.has_prefix(mval, "^")
@@ -110,6 +111,8 @@ capture :: proc(req: Capture_Request) -> (res: Capture_Result, err: string) {
 		ctx.mono_types[mkey] = mt
 		ctx.mono_type_names[mkey] = mval
 	}
+
+	collect_reachable_read_fields(&ctx, req.procs)
 
 	for pname in req.procs {
 		key := Sym_Key{pkg = "", name = pname}
@@ -392,6 +395,7 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 						odin_name = ident.name,
 						lean_name = lean_name,
 						variants  = variants,
+						ast_type  = v,
 					}
 				} else {
 					b_variants := make([]string, len(v.fields))
@@ -455,6 +459,7 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 						backing_type = bt,
 						variant_vals = b_vals,
 						backed_err   = backed_err,
+						ast_type     = v,
 					}
 				}
 				ctx.enums[key] = info
@@ -462,12 +467,23 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 			case ^ast.Struct_Type:
 				info := new(Struct_Info)
 				info^ = Struct_Info{
+					pkg                = src.pkg_alias,
+					odin_name          = ident.name,
+					lean_name          = lean_name,
+					self_ref_field_idx = -1,
+					ast_type           = v,
+				}
+				ctx.structs[key] = info
+
+			case ^ast.Union_Type:
+				info := new(Union_Info)
+				info^ = Union_Info{
 					pkg       = src.pkg_alias,
 					odin_name = ident.name,
 					lean_name = lean_name,
 					ast_type  = v,
 				}
-				ctx.structs[key] = info
+				ctx.unions[key] = info
 
 			case ^ast.Proc_Lit:
 				info := new(Proc_Info)
@@ -481,8 +497,17 @@ index_file :: proc(ctx: ^Capture_Ctx, src: Parsed_Source) -> string {
 				}
 				ctx.procs[key] = info
 
+			case ^ast.Proc_Group:
+				ctx.proc_groups[key] = v
+
 			case ^ast.Distinct_Type:
 				ctx.type_defs[key] = v.type
+
+			case ^ast.Helper_Type:
+				ctx.type_defs[key] = v.type
+
+			case ^ast.Proc_Type:
+				ctx.type_defs[key] = val
 
 			case ^ast.Array_Type:
 				ctx.type_defs[key] = val
@@ -627,6 +652,219 @@ mangle_poly_struct_name :: proc(ctx: ^Capture_Ctx, info: ^Struct_Info, fl: ^ast.
 }
 
 @(private)
+type_expr_struct_key :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr, depth := 0) -> (Sym_Key, bool) {
+	if expr == nil || depth > 6 { return {}, false }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Pointer_Type:
+		return type_expr_struct_key(ctx, pkg, n.elem, depth + 1)
+	case ^ast.Array_Type:
+		return type_expr_struct_key(ctx, pkg, n.elem, depth + 1)
+	case ^ast.Dynamic_Array_Type:
+		return type_expr_struct_key(ctx, pkg, n.elem, depth + 1)
+	case ^ast.Ident:
+		ck := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
+		if ck in ctx.structs { return ck, true }
+		if td, ok := ctx.type_defs[ck]; ok {
+			return type_expr_struct_key(ctx, ck.pkg, td, depth + 1)
+		}
+	case ^ast.Selector_Expr:
+		if pid, pok := ast.unparen_expr(n.expr).derived.(^ast.Ident); pok && n.field != nil {
+			tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+			ck := canonical_key(ctx, Sym_Key{pkg = tpkg, name = n.field.name})
+			if ck in ctx.structs { return ck, true }
+			if td, ok := ctx.type_defs[ck]; ok {
+				return type_expr_struct_key(ctx, ck.pkg, td, depth + 1)
+			}
+		}
+	}
+	return {}, false
+}
+
+@(private)
+expr_struct_key :: proc(ctx: ^Capture_Ctx, var_struct: ^map[string]Sym_Key, expr: ^ast.Expr, depth := 0) -> (Sym_Key, bool) {
+	if expr == nil || depth > 8 { return {}, false }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Ident:
+		sk, ok := var_struct[n.name]
+		return sk, ok
+	case ^ast.Deref_Expr:
+		return expr_struct_key(ctx, var_struct, n.expr, depth + 1)
+	case ^ast.Index_Expr:
+		return expr_struct_key(ctx, var_struct, n.expr, depth + 1)
+	case ^ast.Selector_Expr:
+		if n.field == nil { return {}, false }
+		base_sk, ok := expr_struct_key(ctx, var_struct, n.expr, depth + 1)
+		if !ok { return {}, false }
+		sinfo, sok := ctx.structs[base_sk]
+		if !sok || sinfo.ast_type == nil || sinfo.ast_type.fields == nil { return {}, false }
+		for fld in sinfo.ast_type.fields.list {
+			for nm in fld.names {
+				if id, iok := nm.derived.(^ast.Ident); iok && id.name == n.field.name {
+					return type_expr_struct_key(ctx, sinfo.pkg, fld.type)
+				}
+			}
+		}
+	}
+	return {}, false
+}
+
+@(private)
+collect_reachable_read_fields :: proc(ctx: ^Capture_Ctx, req_procs: []string) {
+	visited := make(map[Sym_Key]bool)
+	queue: [dynamic]Sym_Key
+	for pname in req_procs {
+		key := Sym_Key{pkg = "", name = pname}
+		if dot := strings.index_byte(pname, '.'); dot > 0 && dot < len(pname) - 1 {
+			ppkg := pname[:dot]
+			if ppkg == ctx.primary_pkg_name || ppkg == "self" { ppkg = "" }
+			key = Sym_Key{pkg = ppkg, name = pname[dot + 1:]}
+		}
+		ck := canonical_key(ctx, key)
+		if !visited[ck] {
+			visited[ck] = true
+			append(&queue, ck)
+		}
+	}
+	Walk_State :: struct {
+		ctx:        ^Capture_Ctx,
+		pkg:        string,
+		visited:    ^map[Sym_Key]bool,
+		queue:      ^[dynamic]Sym_Key,
+		var_struct: ^map[string]Sym_Key,
+	}
+	visit :: proc(visitor: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
+		if n == nil { return nil }
+		st := (^Walk_State)(visitor.data)
+		#partial switch e in n.derived {
+		case ^ast.Value_Decl:
+			if e.type != nil {
+				if sk, ok := type_expr_struct_key(st.ctx, st.pkg, e.type); ok {
+					for nm in e.names {
+						if id, iok := nm.derived.(^ast.Ident); iok {
+							st.var_struct[id.name] = sk
+						}
+					}
+				}
+			} else if len(e.names) == len(e.values) {
+				for nm, i in e.names {
+					if id, iok := nm.derived.(^ast.Ident); iok {
+						if sk, ok := expr_struct_key(st.ctx, st.var_struct, e.values[i]); ok {
+							st.var_struct[id.name] = sk
+						}
+					}
+				}
+			}
+		case ^ast.Range_Stmt:
+			if len(e.vals) >= 1 {
+				if id, iok := e.vals[0].derived.(^ast.Ident); iok {
+					if sk, ok := expr_struct_key(st.ctx, st.var_struct, e.expr); ok {
+						st.var_struct[id.name] = sk
+					}
+				}
+			}
+		case ^ast.Selector_Expr:
+			if e.field != nil {
+				if sk, ok := expr_struct_key(st.ctx, st.var_struct, e.expr); ok {
+					st.ctx.reachable_read_fields[Struct_Field_Key{struct_key = sk, field = e.field.name}] = true
+				}
+			}
+		case ^ast.Call_Expr:
+			ce := ast.unparen_expr(e.expr)
+			if id, ok := ce.derived.(^ast.Ident); ok {
+				ck := canonical_key(st.ctx, Sym_Key{pkg = st.pkg, name = id.name})
+				if _, is_p := st.ctx.procs[ck]; is_p && !st.visited[ck] {
+					st.visited[ck] = true
+					append(st.queue, ck)
+				}
+			} else if sel, sok := ce.derived.(^ast.Selector_Expr); sok {
+				if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && sel.field != nil {
+					tpkg := (pid.name == st.ctx.primary_pkg_name) ? "" : pid.name
+					ck := canonical_key(st.ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+					if _, is_p := st.ctx.procs[ck]; is_p && !st.visited[ck] {
+						st.visited[ck] = true
+						append(st.queue, ck)
+					}
+				}
+			}
+		}
+		return visitor
+	}
+	for qi := 0; qi < len(queue); qi += 1 {
+		pinfo, ok := ctx.procs[queue[qi]]
+		if !ok || pinfo.lit == nil || pinfo.lit.body == nil { continue }
+		var_struct := make(map[string]Sym_Key)
+		if pinfo.lit.type != nil && pinfo.lit.type.params != nil {
+			for pf in pinfo.lit.type.params.list {
+				if sk, sok := type_expr_struct_key(ctx, pinfo.pkg, pf.type); sok {
+					for nm in pf.names {
+						if id, iok := nm.derived.(^ast.Ident); iok {
+							var_struct[id.name] = sk
+						}
+					}
+				}
+			}
+		}
+		st := Walk_State{ctx = ctx, pkg = pinfo.pkg, visited = &visited, queue = &queue, var_struct = &var_struct}
+		v := ast.Visitor{visit = visit, data = &st}
+		ast.walk(&v, pinfo.lit.body)
+	}
+}
+
+@(private)
+is_self_ptr_to_struct :: proc(ctx: ^Capture_Ctx, pkg: string, key: Sym_Key, field_ast: ^ast.Expr) -> bool {
+	pt, is_ptr := field_ast.derived.(^ast.Pointer_Type)
+	if !is_ptr || pt.elem == nil { return false }
+	elem := ast.unparen_expr(pt.elem)
+	if id, ok := elem.derived.(^ast.Ident); ok {
+		return canonical_key(ctx, Sym_Key{pkg = pkg, name = id.name}) == key
+	}
+	if sel, sok := elem.derived.(^ast.Selector_Expr); sok {
+		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && sel.field != nil {
+			tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+			return canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name}) == key
+		}
+	}
+	return false
+}
+
+@(private)
+is_opaque_field_type :: proc(ctx: ^Capture_Ctx, pkg: string, field_ast: ^ast.Expr, depth := 0) -> bool {
+	if field_ast == nil || depth > 8 { return false }
+	e := ast.unparen_expr(field_ast)
+	#partial switch n in e.derived {
+	case ^ast.Pointer_Type, ^ast.Multi_Pointer_Type, ^ast.Proc_Type:
+		return true
+	case ^ast.Helper_Type:
+		return is_opaque_field_type(ctx, pkg, n.type, depth + 1)
+	case ^ast.Distinct_Type:
+		return is_opaque_field_type(ctx, pkg, n.type, depth + 1)
+	case ^ast.Array_Type:
+		if n.len == nil && n.elem != nil {
+			if _, elem_is_ptr := ast.unparen_expr(n.elem).derived.(^ast.Pointer_Type); elem_is_ptr {
+				return true
+			}
+		}
+	case ^ast.Ident:
+		if n.name == "rawptr" { return true }
+		ck := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
+		if td, ok := ctx.type_defs[ck]; ok {
+			return is_opaque_field_type(ctx, ck.pkg, td, depth + 1)
+		}
+	case ^ast.Selector_Expr:
+		if pid, pok := ast.unparen_expr(n.expr).derived.(^ast.Ident); pok && n.field != nil {
+			tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
+			ck := canonical_key(ctx, Sym_Key{pkg = tpkg, name = n.field.name})
+			if td, ok := ctx.type_defs[ck]; ok {
+				return is_opaque_field_type(ctx, ck.pkg, td, depth + 1)
+			}
+		}
+	}
+	return false
+}
+
+@(private)
 resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -> (^Struct_Info, string) {
 	key := canonical_key(ctx, key_in)
 	info, ok := ctx.structs[key]
@@ -661,15 +899,29 @@ resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -
 			field_ast := ast.unparen_expr(fld.type)
 			_, is_map := field_ast.derived.(^ast.Map_Type)
 			dyn_ast, is_dyn := field_ast.derived.(^ast.Dynamic_Array_Type)
-			is_opaque_ptr := false
-			if !ctx.sep_heap {
-				if _, is_ptr := field_ast.derived.(^ast.Pointer_Type); is_ptr {
-					is_opaque_ptr = true
-				} else if at, is_arr := field_ast.derived.(^ast.Array_Type); is_arr && at.len == nil {
-					if _, elem_is_ptr := ast.unparen_expr(at.elem).derived.(^ast.Pointer_Type); elem_is_ptr {
-						is_opaque_ptr = true
+			is_self_ptr_field := !ctx.sep_heap && is_self_ptr_to_struct(ctx, info.pkg, key, field_ast)
+			is_opaque_ptr := !ctx.sep_heap && !is_self_ptr_field && is_opaque_field_type(ctx, info.pkg, field_ast)
+			if is_self_ptr_field {
+				for nm in fld.names {
+					id, id_ok := nm.derived.(^ast.Ident)
+					if !id_ok {
+						return nil, pos_err(nm.pos, "unsupported struct field name")
+					}
+					if ctx.reachable_read_fields[Struct_Field_Key{struct_key = key, field = id.name}] {
+						if info.is_recursive {
+							return nil, pos_err(nm.pos, "self-recursive struct '%s' with >1 read self-pointer fields is unsupported (fail-closed)", key.name)
+						}
+						info.is_recursive = true
+						info.self_ref_field_idx = len(fields)
+						ep := new(Odin_Type)
+						ep^ = Odin_Type{kind = .STRUCT, name = info.lean_name, pkg = info.pkg, is_recursive = true}
+						append(&fields, Struct_Field{name = id.name, type = Odin_Type{kind = .PTR, elem = ep}})
+					} else {
+						info.has_opaque = true
+						append(&fields, Struct_Field{name = id.name, type = Odin_Type{kind = .OPAQUE}})
 					}
 				}
+				continue
 			}
 			if is_map || is_opaque_ptr {
 				ft = Odin_Type{kind = .OPAQUE}
@@ -717,6 +969,97 @@ resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -
 }
 
 @(private)
+union_variant_ctor_name :: proc(t: Odin_Type) -> string {
+	raw := lean_type_name(t)
+	sb := strings.builder_make()
+	strings.write_string(&sb, "of_")
+	for i in 0 ..< len(raw) {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			strings.write_byte(&sb, c)
+		} else if c == ' ' {
+			strings.write_byte(&sb, '_')
+		}
+	}
+	return strings.to_string(sb)
+}
+
+@(private)
+find_union_info :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Union_Info, bool) {
+	if t.kind != .UNION { return nil, false }
+	if u, ok := ctx.unions[Sym_Key{pkg = t.pkg, name = t.name}]; ok { return u, true }
+	for u in ctx.ordered_unions {
+		if u.lean_name == t.name { return u, true }
+	}
+	return nil, false
+}
+
+@(private)
+resolve_union :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -> (^Union_Info, string) {
+	key := canonical_key(ctx, key_in)
+	info, ok := ctx.unions[key]
+	if !ok {
+		return nil, pos_err(pos, "unsupported or unknown union '%s'", key.name)
+	}
+	if ctx.visited_unions[key] {
+		return info, ""
+	}
+	if ctx.visiting_unions[key] {
+		return nil, pos_err(pos, "recursive union '%s' is unsupported", key.name)
+	}
+	ut := info.ast_type
+	if ut.kind != .Normal {
+		return nil, pos_err(ut.pos, "union '%s' with #%v tag is unsupported (fail-closed)", key.name, ut.kind)
+	}
+	if ut.poly_params != nil || ut.align != nil || len(ut.where_clauses) > 0 {
+		return nil, pos_err(ut.pos, "polymorphic/aligned/where union '%s' is unsupported", key.name)
+	}
+	if len(ut.variants) == 0 {
+		return nil, pos_err(ut.pos, "empty union '%s' is unsupported", key.name)
+	}
+	if ctx.sep_heap || ctx.certify_ir {
+		return nil, pos_err(ut.pos, "union '%s' is only supported in scalar pure-value mode", key.name)
+	}
+	ctx.visiting_unions[key] = true
+
+	variants := make([]Union_Variant, len(ut.variants))
+	seen_ctors := make(map[string]bool)
+	for vexpr, vi in ut.variants {
+		vt, verr := resolve_type_expr(ctx, info.pkg, vexpr)
+		if verr != "" {
+			delete_key(&ctx.visiting_unions, key)
+			return nil, verr
+		}
+		if type_contains_opaque(ctx, vt) || vt.kind == .UNION || vt.kind == .PTR || vt.kind == .RAWPTR {
+			delete_key(&ctx.visiting_unions, key)
+			return nil, pos_err(vexpr.pos, "unsupported variant type in union '%s'", key.name)
+		}
+		for prev in variants[:vi] {
+			if types_equal(prev.type, vt) {
+				delete_key(&ctx.visiting_unions, key)
+				return nil, pos_err(vexpr.pos, "duplicate variant type in union '%s'", key.name)
+			}
+		}
+		cname := union_variant_ctor_name(vt)
+		if seen_ctors[cname] {
+			delete_key(&ctx.visiting_unions, key)
+			return nil, pos_err(vexpr.pos, "ambiguous variant constructor '%s' in union '%s'", cname, key.name)
+		}
+		seen_ctors[cname] = true
+		if type_contains_f64(ctx, vt) {
+			info.has_f64 = true
+		}
+		variants[vi] = Union_Variant{ctor_name = cname, type = vt}
+	}
+	info.variants = variants
+	info.resolved = true
+	delete_key(&ctx.visiting_unions, key)
+	ctx.visited_unions[key] = true
+	append(&ctx.ordered_unions, info)
+	return info, ""
+}
+
+@(private)
 resolve_named_type :: proc(ctx: ^Capture_Ctx, pkg, name: string, pos: tokenizer.Pos) -> (Odin_Type, string) {
 	key := canonical_key(ctx, Sym_Key{pkg = pkg, name = name})
 	if _, is_e := ctx.enums[key]; is_e {
@@ -727,7 +1070,12 @@ resolve_named_type :: proc(ctx: ^Capture_Ctx, pkg, name: string, pos: tokenizer.
 	if _, is_s := ctx.structs[key]; is_s {
 		sinfo, err := resolve_struct(ctx, key, pos)
 		if err != "" { return Odin_Type{}, err }
-		return Odin_Type{kind = .STRUCT, name = sinfo.lean_name, pkg = sinfo.pkg}, ""
+		return Odin_Type{kind = .STRUCT, name = sinfo.lean_name, pkg = sinfo.pkg, is_recursive = sinfo.is_recursive}, ""
+	}
+	if _, is_u := ctx.unions[key]; is_u {
+		uinfo, err := resolve_union(ctx, key, pos)
+		if err != "" { return Odin_Type{}, err }
+		return Odin_Type{kind = .UNION, name = uinfo.lean_name, pkg = uinfo.pkg}, ""
 	}
 	if _, is_ro := ctx.ro_arrays[key]; !is_ro {
 		if td, is_td := ctx.type_defs[key]; is_td {
@@ -908,6 +1256,9 @@ resolve_type_expr :: proc(ctx: ^Capture_Ctx, pkg: string, expr: ^ast.Expr) -> (O
 		if !ctx.sep_heap && pident.name == "strings" && n.field.name == "Builder" {
 			return Odin_Type{kind = .STRING_BUILDER}, ""
 		}
+		if pident.name == "datetime" && n.field.name == "Ordinal" {
+			return Odin_Type{kind = .I64}, ""
+		}
 		tpkg := (pident.name == ctx.primary_pkg_name) ? "" : pident.name
 		return resolve_named_type(ctx, tpkg, n.field.name, e.pos)
 
@@ -1064,6 +1415,7 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	erased_alloc_names: [dynamic]string
 	locals := make(map[string]Local_Info)
 	mut_ptr_count := 0
+	has_rec_ptr := false
 	mut_ptr_name := ""
 	mut_ptr_idx := -1
 	mut_ptr_type := Odin_Type{}
@@ -1219,6 +1571,9 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 						mut_ptr_idx = len(params)
 						mut_ptr_type = pt
 					}
+				} else if pt.elem != nil && pt.elem.kind == .STRUCT && pt.elem.is_recursive {
+					// Pointers to recursive structs are strictly read-only (mutation fails closed).
+					has_rec_ptr = true
 				} else {
 					mut_ptr_count += 1
 					mut_ptr_name = id.name
@@ -1266,6 +1621,9 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	mut_count := mut_ptr_count + len(mutated_slices)
 	if mut_count > 1 {
 		return pos_err(lit.pos, "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)")
+	}
+	if has_rec_ptr && mut_count > 0 {
+		return pos_err(lit.pos, "recursive struct pointer parameter with mutable pointer/slice parameter is unsupported (aliasing fail-closed)")
 	}
 	mut_param_name := ""
 	mut_param_idx := -1
