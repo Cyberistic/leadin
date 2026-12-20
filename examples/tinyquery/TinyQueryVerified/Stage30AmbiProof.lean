@@ -440,7 +440,8 @@ private theorem check_vertex_loop_eq (dw : OdinSlice OdinFloat64) (cov : Vector 
     (hstep : ∀ (v : Nat) (hv1 : v < dw.size) (hv2 : v < 16),
       body (Int64.ofInt (v : Int)) cov =
         if !validWeight (dw[v]'hv1) then .ok (.ret false)
-        else if (cov[v]'hv2) + (dw[v]'hv1) < (1.0 : OdinFloat64) then .ok (.ret false)
+        else if !finiteFloat (cov[v]'hv2) || !finiteFloat ((cov[v]'hv2) + (dw[v]'hv1)) ||
+                ((cov[v]'hv2) + (dw[v]'hv1) < (1.0 : OdinFloat64)) then .ok (.ret false)
         else .ok (.cont cov)) :
     ∀ rem (v : Nat), v + rem = nv →
       rangeLoopNat (v : Int) rem cov body =
@@ -459,9 +460,10 @@ private theorem check_vertex_loop_eq (dw : OdinSlice OdinFloat64) (cov : Vector 
     cases hvw : validWeight (dw[v]'hv1)
     · simp [result_bind_ok, result_pure]
     · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      by_cases hlt : (cov[v]'hv2) + (dw[v]'hv1) < (1.0 : OdinFloat64)
-      · simp [hlt, result_bind_ok, result_pure]
-      · simp only [hlt, ↓reduceIte, result_bind_ok]
+      by_cases hbad : (!finiteFloat (cov[v]'hv2) || !finiteFloat ((cov[v]'hv2) + (dw[v]'hv1)) ||
+          decide ((cov[v]'hv2) + (dw[v]'hv1) < (1.0 : OdinFloat64))) = true
+      · simp [hbad, result_bind_ok, result_pure]
+      · simp only [hbad, ↓reduceIte, result_bind_ok]
         have hcast : ((v : Int) + 1) = ((v + 1 : Nat) : Int) := by omega
         rw [hcast]
         exact ih (v + 1) (by omega)
@@ -593,7 +595,8 @@ theorem verify_cover_cert_exact_and_bounds_safe
               (∀ (v : Nat) (hv1 : v < dw.size) (hv2 : v < 16),
                 body (Int64.ofInt (v : Int)) cov =
                   if !validWeight (dw[v]'hv1) then .ok (.ret false)
-                  else if (cov[v]'hv2) + (dw[v]'hv1) < (1.0 : OdinFloat64) then .ok (.ret false)
+                  else if !finiteFloat (cov[v]'hv2) || !finiteFloat ((cov[v]'hv2) + (dw[v]'hv1)) ||
+                          ((cov[v]'hv2) + (dw[v]'hv1) < (1.0 : OdinFloat64)) then .ok (.ret false)
                   else .ok (.cont cov)) →
               rangeLoop (0 : I64) nv cov body =
                 if coverCheckLoop dw cov 0 nv.toInt.toNat then .ok (.done cov) else .ok (.ret false) := by
@@ -605,7 +608,7 @@ theorem verify_cover_cert_exact_and_bounds_safe
           intro v hv1 hv2
           rw [sliceGet_ofInt_ok dw v hv1 hdw]
           simp only [result_bind_ok, result_pure]
-          unfold validWeight
+          unfold validWeight finiteFloat
           cases hnan : odinFloatIsNaN (dw[v]'hv1)
           · simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
             cases hinf : odinFloatIsInf (dw[v]'hv1) (0 : I64)
@@ -616,6 +619,11 @@ theorem verify_cover_cert_exact_and_bounds_safe
                   Bool.and_true, Bool.not_true]
                 rw [fixedGetI64_ofInt_ok cov v hv2 (by unfold i64MaxInt; omega)]
                 simp only [result_bind_ok, result_pure]
+                cases odinFloatIsNaN (cov[v]'hv2) <;>
+                cases odinFloatIsInf (cov[v]'hv2) (0 : I64) <;>
+                cases odinFloatIsNaN ((cov[v]'hv2) + (dw[v]'hv1)) <;>
+                cases odinFloatIsInf ((cov[v]'hv2) + (dw[v]'hv1)) (0 : I64) <;>
+                simp [result_bind_ok, result_pure]
             · simp [result_bind_ok, result_pure]
           · simp [result_bind_ok, result_pure])]
         cases coverCheckLoop dw cov 0 nv.toInt.toNat <;> rfl
@@ -747,6 +755,8 @@ private theorem coverCheckLoop_iff (dw : OdinSlice OdinFloat64) (cov : Vector Od
       (coverCheckLoop dw cov start rem = true ↔
         ∀ v (hv : start ≤ v ∧ v < start + rem),
           validWeight (dw[v]'(by omega)) = true ∧
+          finiteFloat (cov[v]'(by omega)) = true ∧
+          finiteFloat ((cov[v]'(by omega)) + (dw[v]'(by omega))) = true ∧
           ¬ ((cov[v]'(by omega)) + (dw[v]'(by omega)) < (1.0 : OdinFloat64))) := by
   intro rem
   induction rem with
@@ -766,24 +776,34 @@ private theorem coverCheckLoop_iff (dw : OdinSlice OdinFloat64) (cov : Vector Od
       have := (hall start ⟨Nat.le_refl _, by omega⟩).1
       rw [hvw] at this; cases this
     · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      by_cases hlt : (cov[start]'hs2) + (dw[start]'hs1) < (1.0 : OdinFloat64)
-      · simp only [hlt, ↓reduceIte, Bool.false_eq_true, false_iff]
+      cases hfc : finiteFloat (cov[start]'hs2)
+      · simp only [Bool.not_false, Bool.true_or, ↓reduceIte, Bool.false_eq_true, false_iff]
         intro hall
-        exact (hall start ⟨Nat.le_refl _, by omega⟩).2 hlt
-      · simp only [hlt, ↓reduceIte]
-        rw [ih (start + 1) (by omega) (by omega)]
-        constructor
-        · intro hall v hv
-          by_cases hvs : v = start
-          · subst hvs; exact ⟨hvw, hlt⟩
-          · exact hall v ⟨by omega, by omega⟩
-        · intro hall v hv
-          exact hall v ⟨by omega, by omega⟩
+        have := (hall start ⟨Nat.le_refl _, by omega⟩).2.1
+        rw [hfc] at this; cases this
+      · cases hft : finiteFloat ((cov[start]'hs2) + (dw[start]'hs1))
+        · simp only [Bool.not_true, Bool.not_false, Bool.false_or, Bool.true_or, ↓reduceIte, Bool.false_eq_true, false_iff]
+          intro hall
+          have := (hall start ⟨Nat.le_refl _, by omega⟩).2.2.1
+          rw [hft] at this; cases this
+        · by_cases hlt : (cov[start]'hs2) + (dw[start]'hs1) < (1.0 : OdinFloat64)
+          · simp only [hlt, Bool.not_true, Bool.false_or, decide_true, ↓reduceIte, Bool.false_eq_true, false_iff]
+            intro hall
+            exact (hall start ⟨Nat.le_refl _, by omega⟩).2.2.2 hlt
+          · simp only [hlt, Bool.not_true, Bool.false_or, decide_false, Bool.false_eq_true, ↓reduceIte]
+            rw [ih (start + 1) (by omega) (by omega)]
+            constructor
+            · intro hall v hv
+              by_cases hvs : v = start
+              · subst hvs; exact ⟨hvw, hfc, hft, hlt⟩
+              · exact hall v ⟨by omega, by omega⟩
+            · intro hall v hv
+              exact hall v ⟨by omega, by omega⟩
 
 /-- Full soundness iff for `verify_cover_cert` under valid dimensions:
 accepts iff every edge weight `w[e]` (`0 ≤ e < m`) is valid (non-NaN, finite, `≥ 0`),
-every degree weight `dw[v]` (`0 ≤ v < nv`) is valid, and every vertex `v < nv`
-satisfies `¬ (coverSumVertex w inc_mask v m + dw[v] < 1.0)`. -/
+every degree weight `dw[v]` (`0 ≤ v < nv`) is valid, and every vertex `v < nv` has finite
+accumulated `cov[v]`, finite `cov[v] + dw[v]`, and `¬ (cov[v] + dw[v] < 1.0)`. -/
 theorem verify_cover_cert_soundness_iff
     (w dw : OdinSlice OdinFloat64) (inc_mask : OdinSlice U32) (nv m : I64)
     (hw : (w.size : Int) ≤ i64MaxInt) (hdw : (dw.size : Int) ≤ i64MaxInt)
@@ -795,6 +815,8 @@ theorem verify_cover_cert_soundness_iff
       (∀ (e : Nat) (he : e < w.size), e < m.toInt.toNat → validWeight (w[e]'he) = true) ∧
       (∀ (v : Nat) (hv : v < dw.size), v < nv.toInt.toNat →
         validWeight (dw[v]'hv) = true ∧
+        finiteFloat (coverSumVertex w inc_mask v m.toInt.toNat) = true ∧
+        finiteFloat (coverSumVertex w inc_mask v m.toInt.toNat + (dw[v]'hv)) = true ∧
         ¬ (coverSumVertex w inc_mask v m.toInt.toNat + (dw[v]'hv) < (1.0 : OdinFloat64))) := by
   rw [verify_cover_cert_exact_and_bounds_safe w dw inc_mask nv m hw hdw hi]
   unfold verifyCoverCertSpec
@@ -821,62 +843,46 @@ theorem verify_cover_cert_soundness_iff
     constructor
     · intro hchk
       refine ⟨fun e he hlt => hall_w e ⟨Nat.zero_le _, hlt⟩, fun v hv hlt => ?_⟩
-      have ⟨hd, hc⟩ := hchk v hlt
-      rw [hget_cov v hlt] at hc
-      exact ⟨hd, hc⟩
+      have ⟨hd, hfc, hft, hc⟩ := hchk v hlt
+      rw [hget_cov v hlt] at hfc hft hc
+      exact ⟨hd, hfc, hft, hc⟩
     · intro ⟨_, hchk⟩ v hlt
-      have ⟨hd, hc⟩ := hchk v (by omega) hlt
+      have ⟨hd, hfc, hft, hc⟩ := hchk v (by omega) hlt
       rw [hget_cov v hlt]
-      exact ⟨hd, hc⟩
+      exact ⟨hd, hfc, hft, hc⟩
 
-/-- Real bug characterization in `ambi.odin:verify_cover_cert`:
-1. **Unchecked `+Inf` accumulation overflow**: `verify_cover_cert` checks finiteness only on
-   individual inputs `w[e]` and `dw[v]`, never on accumulated `cov[v]` or `cov[v] + dw[v]`.
-   Any two finite non-negative weights `w0, w1` (e.g. `1e308, 1e308`) whose sum overflows to
-   `+Inf` are accepted (`= .ok true`) even when `odinFloatIsInf (((0.0 + w0) + w1) + dw0) 0 = true`.
-2. **Unchecked IEEE-754 round-to-nearest-even rounding up**: any finite non-negative pair
-   `w0, dw0` whose binary64 sum rounds up to `≥ 1.0` (e.g. `w0 = 1 - 2^-53, dw0 = 2^-54`,
-   exact real sum `1 - 2^-54 < 1`) is accepted (`= .ok true`). -/
-theorem verify_cover_cert_accepts_inf_and_roundup_bug
-    (w0 w1 dw0 : OdinFloat64)
-    (hw0 : validWeight w0 = true) (hw1 : validWeight w1 = true) (hdw0 : validWeight dw0 = true)
-    (hinf_sum : ¬ ((((0.0 : OdinFloat64) + w0) + w1) + dw0 < (1.0 : OdinFloat64)))
-    (hround_sum : ¬ (((0.0 : OdinFloat64) + w0) + dw0 < (1.0 : OdinFloat64))) :
-    verify_cover_cert #[w0, w1] #[dw0] #[(1 : U32), (1 : U32)] (1 : I64) (2 : I64) = .ok true ∧
-    verify_cover_cert #[w0] #[dw0] #[(1 : U32)] (1 : I64) (1 : I64) = .ok true := by
-  have h1 : (1 : I64).toInt = 1 := by decide
-  have h2 : (2 : I64).toInt = 2 := by decide
-  have hmask1 : maskCoversVertex (1 : U32) 0 = true := by decide
-  constructor
-  · rw [verify_cover_cert_soundness_iff _ _ _ _ _
-      (by unfold i64MaxInt; simp) (by unfold i64MaxInt; simp) (by unfold i64MaxInt; simp)
-      (by omega) (by omega) (by omega) (by simp [h2]) (by simp [h1]) (by simp [h2])]
-    refine ⟨?_, ?_⟩
-    · intro e he hlt
-      match e with
-      | 0 => exact hw0
-      | 1 => exact hw1
-    · intro v hv hlt
-      have hv0 : v = 0 := by simp [h1] at hlt; omega
-      subst hv0
-      refine ⟨hdw0, ?_⟩
-      have h2nat : (2 : I64).toInt.toNat = 2 := by decide
-      rw [h2nat]
-      simp [coverSumVertex, hmask1, hinf_sum]
-  · rw [verify_cover_cert_soundness_iff _ _ _ _ _
-      (by unfold i64MaxInt; simp) (by unfold i64MaxInt; simp) (by unfold i64MaxInt; simp)
-      (by omega) (by omega) (by omega) (by simp [h1]) (by simp [h1]) (by simp [h1])]
-    refine ⟨?_, ?_⟩
-    · intro e he hlt
-      have he0 : e = 0 := by simp [h1] at hlt; omega
-      subst he0; exact hw0
-    · intro v hv hlt
-      have hv0 : v = 0 := by simp [h1] at hlt; omega
-      subst hv0
-      refine ⟨hdw0, ?_⟩
-      have h1nat : (1 : I64).toInt.toNat = 1 := by decide
-      rw [h1nat]
-      simp [coverSumVertex, hmask1, hround_sum]
+/-- **Post-fix safety for A4 (`verify_cover_cert`)**:
+Whenever accumulated `cov[v]` OR `cov[v] + dw[v]` overflows to `±Inf` or becomes `NaN`
+at ANY vertex `v < nv`, `verify_cover_cert` unconditionally rejects the certificate (`.ok false`). -/
+theorem verify_cover_cert_rejects_inf_and_nan_accum_fix
+    (w dw : OdinSlice OdinFloat64) (inc_mask : OdinSlice U32) (nv m : I64)
+    (hw : (w.size : Int) ≤ i64MaxInt) (hdw : (dw.size : Int) ≤ i64MaxInt)
+    (hi : (inc_mask.size : Int) ≤ i64MaxInt)
+    (v : Nat) (hv_dw : v < dw.size) (hv_nv : v < nv.toInt.toNat)
+    (hbad_acc :
+      odinFloatIsNaN (coverSumVertex w inc_mask v m.toInt.toNat) = true ∨
+      odinFloatIsInf (coverSumVertex w inc_mask v m.toInt.toNat) (0 : I64) = true ∨
+      odinFloatIsNaN (coverSumVertex w inc_mask v m.toInt.toNat + (dw[v]'hv_dw)) = true ∨
+      odinFloatIsInf (coverSumVertex w inc_mask v m.toInt.toNat + (dw[v]'hv_dw)) (0 : I64) = true) :
+    verify_cover_cert w dw inc_mask nv m = .ok false := by
+  by_cases hdim : nv.toInt ≤ 0 ∨ nv.toInt > 16 ∨ m.toInt ≤ 0 ∨
+      (w.size : Int) < m.toInt ∨ (dw.size : Int) < nv.toInt ∨ (inc_mask.size : Int) < m.toInt
+  · exact verify_cover_cert_invalid_dims_false w dw inc_mask nv m hw hdw hi hdim
+  · rw [verify_cover_cert_exact_and_bounds_safe w dw inc_mask nv m hw hdw hi]
+    cases hb : verifyCoverCertSpec w dw inc_mask nv m
+    · rfl
+    · exfalso
+      have htrue : verify_cover_cert w dw inc_mask nv m = .ok true := by
+        rw [verify_cover_cert_exact_and_bounds_safe w dw inc_mask nv m hw hdw hi, hb]
+      have ⟨_, hverts⟩ := (verify_cover_cert_soundness_iff w dw inc_mask nv m hw hdw hi
+        (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)).mp htrue
+      have ⟨_, hfc, hft, _⟩ := hverts v hv_dw hv_nv
+      unfold finiteFloat at hfc hft
+      rcases hbad_acc with h | h | h | h
+      · rw [h] at hfc; simp at hfc
+      · rw [h] at hfc; simp at hfc
+      · rw [h] at hft; simp at hft
+      · rw [h] at hft; simp at hft
 
 /-! ### Part 2: `ambi_quad_moment` & `ambi_cubic_moment` -/
 
@@ -1249,6 +1255,51 @@ private theorem ambi_tri_loop_step_bad (ap : Ambi_Edge_Profile)
   dsimp only
   rw [hfg]; simp only [hb, ↓reduceIte, result_bind_ok, result_pure]
 
+private theorem tri_deg_sum_branch (ap : Ambi_Edge_Profile) (out_deg : Vector I64 3)
+    (hd0 : ¬ (out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2))
+    (hd1 : ¬ (out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 2))
+    (hd2 : ¬ (out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2))
+    (k : Result (I64 × Option Ambi_Edge_Profile)) (v : Int)
+    (hk : k = .ok (Int64.ofInt v, some ap)) :
+    ((do
+      if ((((← fixedGetI64 out_deg (0 : I64)) + (← fixedGetI64 out_deg (1 : I64))) +
+            (← fixedGetI64 out_deg (2 : I64))) != (3 : I64)) then do
+        return ((Int64.ofInt i64MaxInt), some ap)
+      k) : Result (I64 × Option Ambi_Edge_Profile)) =
+    .ok (Int64.ofInt (
+      if out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 2 ∨
+         out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 ∨
+         out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3 then
+        i64MaxInt
+      else v), some ap) := by
+  have hfg0 : fixedGetI64 out_deg (0 : I64) = .ok out_deg[0] := fixedGetI64_ofInt_ok out_deg 0 (by omega) (by unfold i64MaxInt; omega)
+  have hfg1 : fixedGetI64 out_deg (1 : I64) = .ok out_deg[1] := fixedGetI64_ofInt_ok out_deg 1 (by omega) (by unfold i64MaxInt; omega)
+  have hfg2 : fixedGetI64 out_deg (2 : I64) = .ok out_deg[2] := fixedGetI64_ofInt_ok out_deg 2 (by omega) (by unfold i64MaxInt; omega)
+  rw [hfg0, result_bind_ok, hfg1, result_bind_ok, hfg2, result_bind_ok]
+  have hsum_deg_to : ((out_deg[0] + out_deg[1]) + out_deg[2]).toInt =
+      out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt := by
+    have h01 : (out_deg[0] + out_deg[1]).toInt = out_deg[0].toInt + out_deg[1].toInt := by
+      rw [Int64.toInt_add]; exact Int.bmod_eq_of_le (by omega) (by omega)
+    rw [Int64.toInt_add, h01]; exact Int.bmod_eq_of_le (by omega) (by omega)
+  have h3_to : (3 : I64).toInt = 3 := by decide
+  have hne3_iff : (((out_deg[0] + out_deg[1]) + out_deg[2]) != (3 : I64)) = true ↔
+      out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3 := by
+    simp only [bne_iff_ne, ne_eq]
+    constructor
+    · intro hne heq; apply hne; exact Int64.toInt_inj.mp (by rw [hsum_deg_to, h3_to, heq])
+    · intro hne heq; apply hne; have := congrArg Int64.toInt heq; rw [hsum_deg_to, h3_to] at this; exact this
+  by_cases hsum3 : out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3
+  · have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 2 ∨
+        out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 ∨
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3 := by omega
+    rw [hne3_iff.mpr hsum3]; simp only [hdisj, ↓reduceIte]; rfl
+  · have hne3_f : (((out_deg[0] + out_deg[1]) + out_deg[2]) != (3 : I64)) = false :=
+      Bool.eq_false_iff.mpr (fun h => hsum3 (hne3_iff.mp h))
+    have hndisj : ¬ (out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 2 ∨
+        out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 ∨
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3) := by omega
+    rw [hne3_f]; simp only [Bool.false_eq_true, hndisj, ↓reduceIte]; exact hk
+
 /-- Exact closed-form specification & nil-safety for `ambi.odin:ambi_triangle_bound`. -/
 theorem ambi_triangle_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNegAmbiProfile ap)
     (out_deg : Vector I64 3) :
@@ -1265,7 +1316,8 @@ theorem ambi_triangle_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNeg
   by_cases hd0 : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2
   · rw [rangeLoop_0_3_ret0 (hstep_bad 0 out_deg[0] false false false 0 hfg0 hd0)]
     have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨
-        out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 := by omega
+        out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 ∨
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3 := by omega
     simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
   · have hq0_nn := quadMomentSpec_nonneg ap hap out_deg[0] ((2 : I64) - out_deg[0])
     have hq0_le := i64_toInt_le_max (quadMomentSpec ap out_deg[0] ((2 : I64) - out_deg[0]))
@@ -1278,7 +1330,8 @@ theorem ambi_triangle_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNeg
     by_cases hd1 : out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 2
     · rw [rangeLoop_0_3_ret1 hloop0 (hstep_bad 1 out_deg[1] _ _ _ _ hfg1 hd1)]
       have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨
-          out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 := by omega
+          out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 ∨
+          out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3 := by omega
       simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
     · have hq1_nn := quadMomentSpec_nonneg ap hap out_deg[1] ((2 : I64) - out_deg[1])
       have ⟨hs01_nn, hs01_le⟩ := satAddInt_bounds hq0_nn hq1_nn
@@ -1288,7 +1341,8 @@ theorem ambi_triangle_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNeg
       by_cases hd2 : out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2
       · rw [rangeLoop_0_3_ret2 hloop0 hloop1 (hstep_bad 2 out_deg[2] _ _ _ _ hfg2 hd2)]
         have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨
-            out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 := by omega
+            out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2 ∨
+            out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt ≠ 3 := by omega
         simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
       · have hq2_nn := quadMomentSpec_nonneg ap hap out_deg[2] ((2 : I64) - out_deg[2])
         have hloop2 := hstep_ok 2 out_deg[2]
@@ -1300,16 +1354,15 @@ theorem ambi_triangle_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNeg
           hfg2 hd2 (by rw [hs01_to]; exact hs01_nn)
         rw [hs01_to] at hloop2
         rw [rangeLoop_0_3_cont hloop0 hloop1 hloop2, result_bind_ok]
-        have hndisj : ¬ (out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 2 ∨ out_deg[1].toInt < 0 ∨
-            out_deg[1].toInt > 2 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 2) := by omega
-        simp only [hndisj, ↓reduceIte]
+        simp only [Bool.false_or]
         have ⟨hsum_nn, hsum_le⟩ := satAddInt_bounds hs01_nn hq2_nn
-        refine Eq.trans (ambi_triangle_post_loop_exact ap hap out_deg
-          ((false || (out_deg[0] == 0)) || (out_deg[1] == 0) || (out_deg[2] == 0))
-          ((false || (out_deg[0] == 1)) || (out_deg[1] == 1) || (out_deg[2] == 1))
-          ((false || (out_deg[0] == 2)) || (out_deg[1] == 2) || (out_deg[2] == 2))
-          _ hsum_nn hsum_le) ?_
-        simp only [Bool.false_or, Bool.and_assoc]
+        have hpost := ambi_triangle_post_loop_exact ap hap out_deg
+          ((out_deg[0] == 0) || (out_deg[1] == 0) || (out_deg[2] == 0))
+          ((out_deg[0] == 1) || (out_deg[1] == 1) || (out_deg[2] == 1))
+          ((out_deg[0] == 2) || (out_deg[1] == 2) || (out_deg[2] == 2))
+          _ hsum_nn hsum_le
+        rw [tri_deg_sum_branch ap out_deg hd0 hd1 hd2 _ _ hpost]
+        simp only [Bool.and_assoc]
 
 /-- Permutation invariance of `ambi.odin:ambi_triangle_bound`: swapping any two vertices
 (which generates all of $S_3$) leaves the triangle bound identically unchanged on any
@@ -1328,11 +1381,11 @@ theorem ambi_triangle_bound_permutation_invariant (ap : Ambi_Edge_Profile) (hap 
   constructor
   · congr 2; unfold ambiTriangleBoundSpec
     simp only [Vector.getElem_mk, List.getElem_toArray, List.getElem_cons_zero, List.getElem_cons_succ]
-    have hdisj : (a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2) ↔
-        (b.toInt < 0 ∨ b.toInt > 2 ∨ a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2) := by omega
-    by_cases hbad : a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2
+    have hdisj : (a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ a.toInt + b.toInt + c.toInt ≠ 3) ↔
+        (b.toInt < 0 ∨ b.toInt > 2 ∨ a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ b.toInt + a.toInt + c.toInt ≠ 3) := by omega
+    by_cases hbad : a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ a.toInt + b.toInt + c.toInt ≠ 3
     · simp [hbad, hdisj.mp hbad]
-    · have hbad2 : ¬ (b.toInt < 0 ∨ b.toInt > 2 ∨ a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2) :=
+    · have hbad2 : ¬ (b.toInt < 0 ∨ b.toInt > 2 ∨ a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ b.toInt + a.toInt + c.toInt ≠ 3) :=
         fun h => hbad (hdisj.mpr h)
       simp only [hbad, hbad2, ↓reduceIte]
       rw [satAddInt_comm (quadMomentSpec ap a (2 - a)).toInt (quadMomentSpec ap b (2 - b)).toInt]
@@ -1344,11 +1397,11 @@ theorem ambi_triangle_bound_permutation_invariant (ap : Ambi_Edge_Profile) (hap 
       rfl
   · congr 2; unfold ambiTriangleBoundSpec
     simp only [Vector.getElem_mk, List.getElem_toArray, List.getElem_cons_zero, List.getElem_cons_succ]
-    have hdisj : (a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2) ↔
-        (a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2) := by omega
-    by_cases hbad : a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2
+    have hdisj : (a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ a.toInt + b.toInt + c.toInt ≠ 3) ↔
+        (a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ a.toInt + c.toInt + b.toInt ≠ 3) := by omega
+    by_cases hbad : a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ a.toInt + b.toInt + c.toInt ≠ 3
     · simp [hbad, hdisj.mp hbad]
-    · have hbad2 : ¬ (a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2) :=
+    · have hbad2 : ¬ (a.toInt < 0 ∨ a.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨ b.toInt < 0 ∨ b.toInt > 2 ∨ a.toInt + c.toInt + b.toInt ≠ 3) :=
         fun h => hbad (hdisj.mpr h)
       simp only [hbad, hbad2, ↓reduceIte]
       have hsum : satAddInt (satAddInt (quadMomentSpec ap a (2 - a)).toInt (quadMomentSpec ap b (2 - b)).toInt) (quadMomentSpec ap c (2 - c)).toInt =
@@ -2435,6 +2488,56 @@ private theorem ambi_k4_post_loop_exact (ap : Ambi_Edge_Profile) (hap : NonNegAm
     simp only [hpeel, hpf, Bool.false_eq_true, ↓reduceIte]
     rw [k4_c3_cap_step ap _ hcap_to, hstrict_eq]
 
+private theorem k4_deg_sum_branch (ap : Ambi_Edge_Profile) (out_deg : Vector I64 4)
+    (hd0 : ¬ (out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3))
+    (hd1 : ¬ (out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3))
+    (hd2 : ¬ (out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3))
+    (hd3 : ¬ (out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3))
+    (k : Result (I64 × Option Ambi_Edge_Profile)) (v : Int)
+    (hk : k = .ok (Int64.ofInt v, some ap)) :
+    ((do
+      if (((((← fixedGetI64 out_deg (0 : I64)) + (← fixedGetI64 out_deg (1 : I64))) +
+            (← fixedGetI64 out_deg (2 : I64))) + (← fixedGetI64 out_deg (3 : I64))) != (6 : I64)) then do
+        return ((Int64.ofInt i64MaxInt), some ap)
+      k) : Result (I64 × Option Ambi_Edge_Profile)) =
+    .ok (Int64.ofInt (
+      if out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
+         out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+         out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 then
+        i64MaxInt
+      else v), some ap) := by
+  have hfg0 : fixedGetI64 out_deg (0 : I64) = .ok out_deg[0] := fixedGetI64_ofInt_ok out_deg 0 (by omega) (by unfold i64MaxInt; omega)
+  have hfg1 : fixedGetI64 out_deg (1 : I64) = .ok out_deg[1] := fixedGetI64_ofInt_ok out_deg 1 (by omega) (by unfold i64MaxInt; omega)
+  have hfg2 : fixedGetI64 out_deg (2 : I64) = .ok out_deg[2] := fixedGetI64_ofInt_ok out_deg 2 (by omega) (by unfold i64MaxInt; omega)
+  have hfg3 : fixedGetI64 out_deg (3 : I64) = .ok out_deg[3] := fixedGetI64_ofInt_ok out_deg 3 (by omega) (by unfold i64MaxInt; omega)
+  rw [hfg0, result_bind_ok, hfg1, result_bind_ok, hfg2, result_bind_ok, hfg3, result_bind_ok]
+  have hsum_deg_to : (((out_deg[0] + out_deg[1]) + out_deg[2]) + out_deg[3]).toInt =
+      out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt := by
+    have h01 : (out_deg[0] + out_deg[1]).toInt = out_deg[0].toInt + out_deg[1].toInt := by
+      rw [Int64.toInt_add]; exact Int.bmod_eq_of_le (by omega) (by omega)
+    have h012 : ((out_deg[0] + out_deg[1]) + out_deg[2]).toInt =
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt := by
+      rw [Int64.toInt_add, h01]; exact Int.bmod_eq_of_le (by omega) (by omega)
+    rw [Int64.toInt_add, h012]; exact Int.bmod_eq_of_le (by omega) (by omega)
+  have h6_to : (6 : I64).toInt = 6 := by decide
+  have hne6_iff : ((((out_deg[0] + out_deg[1]) + out_deg[2]) + out_deg[3]) != (6 : I64)) = true ↔
+      out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 := by
+    simp only [bne_iff_ne, ne_eq]
+    constructor
+    · intro hne heq; apply hne; exact Int64.toInt_inj.mp (by rw [hsum_deg_to, h6_to, heq])
+    · intro hne heq; apply hne; have := congrArg Int64.toInt heq; rw [hsum_deg_to, h6_to] at this; exact this
+  by_cases hsum6 : out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6
+  · have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
+        out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 := by omega
+    rw [hne6_iff.mpr hsum6]; simp only [hdisj, ↓reduceIte]; rfl
+  · have hne6_f : ((((out_deg[0] + out_deg[1]) + out_deg[2]) + out_deg[3]) != (6 : I64)) = false :=
+      Bool.eq_false_iff.mpr (fun h => hsum6 (hne6_iff.mp h))
+    have hndisj : ¬ (out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
+        out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6) := by omega
+    rw [hne6_f]; simp only [Bool.false_eq_true, hndisj, ↓reduceIte]; exact hk
+
 /-- Exact closed-form specification & nil-safety for `ambi.odin:ambi_k4_bound`. -/
 theorem ambi_k4_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNegAmbiProfile ap)
     (out_deg : Vector I64 4) :
@@ -2516,7 +2619,8 @@ theorem ambi_k4_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNegAmbiPr
   by_cases hd0 : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3
   · rw [rangeLoop_0_4_ret0 (hstep_bad 0 out_deg[0] _ 0 hfg0 hd0)]
     have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
-        out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 := by omega
+        out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+        out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 := by omega
     simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
   · have hc0_nn := cubicMomentSpec_nonneg ap hap out_deg[0] ((3 : I64) - out_deg[0])
     have hc0_le := i64_toInt_le_max (cubicMomentSpec ap out_deg[0] ((3 : I64) - out_deg[0]))
@@ -2529,7 +2633,8 @@ theorem ambi_k4_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNegAmbiPr
     by_cases hd1 : out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3
     · rw [rangeLoop_0_4_ret1 hloop0 (hstep_bad 1 out_deg[1] _ _ hfg1 hd1)]
       have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
-          out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 := by omega
+          out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+          out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 := by omega
       simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
     · have hc1_nn := cubicMomentSpec_nonneg ap hap out_deg[1] ((3 : I64) - out_deg[1])
       have ⟨hs01_nn, hs01_le⟩ := satAddInt_bounds hc0_nn hc1_nn
@@ -2539,7 +2644,8 @@ theorem ambi_k4_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNegAmbiPr
       by_cases hd2 : out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3
       · rw [rangeLoop_0_4_ret2 hloop0 hloop1 (hstep_bad 2 out_deg[2] _ _ hfg2 hd2)]
         have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
-            out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 := by omega
+            out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+            out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 := by omega
         simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
       · have hc2_nn := cubicMomentSpec_nonneg ap hap out_deg[2] ((3 : I64) - out_deg[2])
         have ⟨hs012_nn, hs012_le⟩ := satAddInt_bounds hs01_nn hc2_nn
@@ -2550,19 +2656,17 @@ theorem ambi_k4_bound_exact_and_nil (ap : Ambi_Edge_Profile) (hap : NonNegAmbiPr
         by_cases hd3 : out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3
         · rw [rangeLoop_0_4_ret3 hloop0 hloop1 hloop2 (hstep_bad 3 out_deg[3] _ _ hfg3 hd3)]
           have hdisj : out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨ out_deg[1].toInt > 3 ∨
-              out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 := by omega
+              out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨ out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3 ∨
+              out_deg[0].toInt + out_deg[1].toInt + out_deg[2].toInt + out_deg[3].toInt ≠ 6 := by omega
           simp only [hdisj, ↓reduceIte, result_bind_ok, result_pure]
         · have hc3_nn := cubicMomentSpec_nonneg ap hap out_deg[3] ((3 : I64) - out_deg[3])
           let seen3 := seen2.set out_deg[2].toInt.toNat true (by omega)
           have hloop3 := hstep_ok 3 out_deg[3] seen3 _ hfg3 hd3 (by rw [hs012_to]; exact hs012_nn)
           rw [hs012_to] at hloop3
           rw [rangeLoop_0_4_cont hloop0 hloop1 hloop2 hloop3]
-          have hndisj : ¬ (out_deg[0].toInt < 0 ∨ out_deg[0].toInt > 3 ∨ out_deg[1].toInt < 0 ∨
-              out_deg[1].toInt > 3 ∨ out_deg[2].toInt < 0 ∨ out_deg[2].toInt > 3 ∨
-              out_deg[3].toInt < 0 ∨ out_deg[3].toInt > 3) := by omega
-          simp only [hndisj, ↓reduceIte, result_bind_ok]
           have ⟨hsum_nn, hsum_le⟩ := satAddInt_bounds hs012_nn hc3_nn
-          exact ambi_k4_post_loop_exact ap hap out_deg _ hsum_nn hsum_le hd0 hd1 hd2 hd3
+          exact k4_deg_sum_branch ap out_deg hd0 hd1 hd2 hd3 _ _
+            (ambi_k4_post_loop_exact ap hap out_deg _ hsum_nn hsum_le hd0 hd1 hd2 hd3)
 
 /-- Non-negativity, pointwise monotonicity, 3-comparator sorting network soundness, peeling tightening,
 and `c3_sum` tightening of `ambi_k4_bound`. -/
@@ -2695,12 +2799,83 @@ private theorem fixedGetI64_flip_bin {α : Type} (v : Vector α 2) (x : I64) (hx
   · unfold fixedGetI64 flipBit dirBit; simp [show ((1 : I64) - (0 : I64)).toInt = 1 by decide]
   · unfold fixedGetI64 flipBit dirBit; simp [show ((1 : I64) - (1 : I64)).toInt = 0 by decide]
 
+private theorem c4_dir_check_loop_valid (ap : Option Ambi_Edge_Profile) (s : Vector I64 4)
+    (hs : ValidDirVec s) :
+    rangeLoop (0 : I64) (4 : I64) ap
+      (fun (i : I64) (__bst : Option Ambi_Edge_Profile) => do
+        let mut ap : Option Ambi_Edge_Profile := __bst
+        if (← (if ((← fixedGetI64 s i) != (0 : I64)) then (do pure ((← fixedGetI64 s i) != (1 : I64))) else pure false)) then do
+          return LoopStep.ret ((Int64.ofInt i64MaxInt), ap)
+        return LoopStep.cont ap) =
+    .ok (.done ap) := by
+  have hg0 : fixedGetI64 s (0 : I64) = .ok s[0] := fixedGetI64_ofInt_ok s 0 (by omega) (by unfold i64MaxInt; omega)
+  have hg1 : fixedGetI64 s (1 : I64) = .ok s[1] := fixedGetI64_ofInt_ok s 1 (by omega) (by unfold i64MaxInt; omega)
+  have hg2 : fixedGetI64 s (2 : I64) = .ok s[2] := fixedGetI64_ofInt_ok s 2 (by omega) (by unfold i64MaxInt; omega)
+  have hg3 : fixedGetI64 s (3 : I64) = .ok s[3] := fixedGetI64_ofInt_ok s 3 (by omega) (by unfold i64MaxInt; omega)
+  have hstep : ∀ (i d : I64), fixedGetI64 s i = .ok d → (d = 0 ∨ d = 1) →
+      (fun (i : I64) (__bst : Option Ambi_Edge_Profile) => (do
+        let mut ap : Option Ambi_Edge_Profile := __bst
+        if (← (if ((← fixedGetI64 s i) != (0 : I64)) then (do pure ((← fixedGetI64 s i) != (1 : I64))) else pure false)) then do
+          return LoopStep.ret ((Int64.ofInt i64MaxInt), ap)
+        return LoopStep.cont ap : Result (LoopStep (Option Ambi_Edge_Profile) (I64 × Option Ambi_Edge_Profile)))) i ap =
+      .ok (.cont ap) := by
+    intro i d hfg hd
+    dsimp only
+    rw [hfg]
+    rcases hd with rfl | rfl <;> simp [result_bind_ok, result_pure]
+  exact rangeLoop_0_4_cont (hstep 0 s[0] hg0 hs.1) (hstep 1 s[1] hg1 hs.2.1)
+    (hstep 2 s[2] hg2 hs.2.2.1) (hstep 3 s[3] hg3 hs.2.2.2)
+
+private theorem c4_dir_check_loop_invalid (ap : Option Ambi_Edge_Profile) (s : Vector I64 4)
+    (hbad : ¬ ValidDirVec s) :
+    rangeLoop (0 : I64) (4 : I64) ap
+      (fun (i : I64) (__bst : Option Ambi_Edge_Profile) => do
+        let mut ap : Option Ambi_Edge_Profile := __bst
+        if (← (if ((← fixedGetI64 s i) != (0 : I64)) then (do pure ((← fixedGetI64 s i) != (1 : I64))) else pure false)) then do
+          return LoopStep.ret ((Int64.ofInt i64MaxInt), ap)
+        return LoopStep.cont ap) =
+    .ok (.ret (Int64.ofInt i64MaxInt, ap)) := by
+  have hg0 : fixedGetI64 s (0 : I64) = .ok s[0] := fixedGetI64_ofInt_ok s 0 (by omega) (by unfold i64MaxInt; omega)
+  have hg1 : fixedGetI64 s (1 : I64) = .ok s[1] := fixedGetI64_ofInt_ok s 1 (by omega) (by unfold i64MaxInt; omega)
+  have hg2 : fixedGetI64 s (2 : I64) = .ok s[2] := fixedGetI64_ofInt_ok s 2 (by omega) (by unfold i64MaxInt; omega)
+  have hg3 : fixedGetI64 s (3 : I64) = .ok s[3] := fixedGetI64_ofInt_ok s 3 (by omega) (by unfold i64MaxInt; omega)
+  have hok : ∀ (i d : I64), fixedGetI64 s i = .ok d → (d = 0 ∨ d = 1) →
+      (fun (i : I64) (__bst : Option Ambi_Edge_Profile) => (do
+        let mut ap : Option Ambi_Edge_Profile := __bst
+        if (← (if ((← fixedGetI64 s i) != (0 : I64)) then (do pure ((← fixedGetI64 s i) != (1 : I64))) else pure false)) then do
+          return LoopStep.ret ((Int64.ofInt i64MaxInt), ap)
+        return LoopStep.cont ap : Result (LoopStep (Option Ambi_Edge_Profile) (I64 × Option Ambi_Edge_Profile)))) i ap =
+      .ok (.cont ap) := by
+    intro i d hfg hd; dsimp only; rw [hfg]; rcases hd with rfl | rfl <;> simp [result_bind_ok, result_pure]
+  have hret : ∀ (i d : I64), fixedGetI64 s i = .ok d → ¬ (d = 0 ∨ d = 1) →
+      (fun (i : I64) (__bst : Option Ambi_Edge_Profile) => (do
+        let mut ap : Option Ambi_Edge_Profile := __bst
+        if (← (if ((← fixedGetI64 s i) != (0 : I64)) then (do pure ((← fixedGetI64 s i) != (1 : I64))) else pure false)) then do
+          return LoopStep.ret ((Int64.ofInt i64MaxInt), ap)
+        return LoopStep.cont ap : Result (LoopStep (Option Ambi_Edge_Profile) (I64 × Option Ambi_Edge_Profile)))) i ap =
+      .ok (.ret (Int64.ofInt i64MaxInt, ap)) := by
+    intro i d hfg hd
+    have h0 : (d != (0 : I64)) = true := bne_iff_ne.mpr (fun h => hd (Or.inl h))
+    have h1 : (d != (1 : I64)) = true := bne_iff_ne.mpr (fun h => hd (Or.inr h))
+    dsimp only; rw [hfg]; simp only [h0, h1, ↓reduceIte, result_bind_ok, result_pure]
+  by_cases h0 : s[0] = 0 ∨ s[0] = 1
+  · by_cases h1 : s[1] = 0 ∨ s[1] = 1
+    · by_cases h2 : s[2] = 0 ∨ s[2] = 1
+      · have h3 : ¬ (s[3] = 0 ∨ s[3] = 1) := fun h3 => hbad ⟨h0, h1, h2, h3⟩
+        exact rangeLoop_0_4_ret3 (hok 0 s[0] hg0 h0) (hok 1 s[1] hg1 h1) (hok 2 s[2] hg2 h2) (hret 3 s[3] hg3 h3)
+      · exact rangeLoop_0_4_ret2 (hok 0 s[0] hg0 h0) (hok 1 s[1] hg1 h1) (hret 2 s[2] hg2 h2)
+    · exact rangeLoop_0_4_ret1 (hok 0 s[0] hg0 h0) (hret 1 s[1] hg1 h1)
+  · exact rangeLoop_0_4_ret0 (hret 0 s[0] hg0 h0)
+
 private theorem ambi_c4_rot_bound_exact_aux (ap : Ambi_Edge_Profile) (hap : NonNegAmbiProfile ap)
     (s0 s1 s2 s3 : I64) (h0 : s0 = 0 ∨ s0 = 1) (h1 : s1 = 0 ∨ s1 = 1)
     (h2 : s2 = 0 ∨ s2 = 1) (h3 : s3 = 0 ∨ s3 = 1) :
     ambi_c4_rot_bound (some ap) #v[s0, s1, s2, s3] =
       .ok (Int64.ofInt (ambiC4RotBoundSpec ap s0 s1 s2 s3), some ap) := by
   unfold ambi_c4_rot_bound ambiC4RotBoundSpec
+  simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte]
+  rw [c4_dir_check_loop_valid (some ap) #v[s0, s1, s2, s3] ⟨h0, h1, h2, h3⟩]
+  simp only [result_bind_ok]
   have hg0 : fixedGetI64 (#v[s0, s1, s2, s3] : Vector I64 4) (0 : I64) = .ok s0 :=
     fixedGetI64_ofInt_ok _ 0 (by omega) (by unfold i64MaxInt; omega)
   have hg1 : fixedGetI64 (#v[s0, s1, s2, s3] : Vector I64 4) (1 : I64) = .ok s1 :=
@@ -2783,6 +2958,8 @@ theorem ambi_c4_bound_exact_and_cyclic_invariant
     intro v ⟨hv0, hv1, hv2, hv3⟩
     unfold ambi_c4_bound ambiC4BoundSpec
     simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte]
+    rw [c4_dir_check_loop_valid (some ap) v ⟨hv0, hv1, hv2, hv3⟩]
+    simp only [result_bind_ok]
     have hg0 : fixedGetI64 v (0 : I64) = .ok v[0] := fixedGetI64_ofInt_ok v 0 (by omega) (by unfold i64MaxInt; omega)
     have hg1 : fixedGetI64 v (1 : I64) = .ok v[1] := fixedGetI64_ofInt_ok v 1 (by omega) (by unfold i64MaxInt; omega)
     have hg2 : fixedGetI64 v (2 : I64) = .ok v[2] := fixedGetI64_ofInt_ok v 2 (by omega) (by unfold i64MaxInt; omega)
@@ -2924,69 +3101,72 @@ theorem ambi_tri_pair_bound_exact_and_symmetric
   · simp [h1, h2]
   · simp [h1, h2]
 
-/-! ### Part 8: Machine-proven REAL BUGS in unmodified `ambi.odin` -/
+/-! ### Part 8: Post-fix safety proofs for A1/A2/A3 in patched `ambi.odin` -/
 
-/-- **REAL BUG (OOB UB)**: Unlike `ambi_triangle_bound` (`ov < 0 || ov > 2`),
-`ambi_k4_bound` (`ov < 0 || ov > 3`), and `ambi_tri_pair_bound` (`r1 < 0 || r1 >= 4`),
-`ambi_c4_bound` fails to validate `s[i] ∈ {0, 1}`!
-For ANY `Ambi_Edge_Profile`, passing any `s` with `s[0] ∉ {0, 1}` into `ambi_c4_bound`
-triggers immediate out-of-bounds fixed-array indexing UB on `ap.c4_sub1[1 - s[0]]` (`[2][2][2]i64`). -/
-theorem ambi_c4_oob_ub_bug (ap : Ambi_Edge_Profile) :
-    ∀ (s0 s1 s2 s3 : I64), (s0.toInt < 0 ∨ s0.toInt > 1) →
-      ∃ msg, ambi_c4_bound (some ap) #v[s0, s1, s2, s3] = .ub msg := by
-  have hoob : ∀ (x : I64), (x.toInt < 0 ∨ x.toInt > 1) →
-      ∃ msg, fixedGetI64 ap.c4_sub1 ((1 : I64) - x) = .ub msg := by
-    intro x hx
-    unfold fixedGetI64
-    have h1 : (1 : I64).toInt = 1 := by decide
-    have hsub : ((1 : I64) - x).toInt = (1 - x.toInt).bmod (2 ^ 64) := by
-      rw [Int64.toInt_sub, h1]
-    have hge := x.le_toInt
-    have hle := x.toInt_lt
-    by_cases hneg : ((1 : I64) - x).toInt < 0
-    · exact ⟨"fixed array index negative", by simp only [hneg, ↓reduceIte]⟩
-    · have hge2 : ¬ (((1 : I64) - x).toInt.toNat < 2) := by
-        have hlt2 : ¬ (((1 : I64) - x).toInt < 2) := by
-          intro hlt
-          rw [hsub] at hneg hlt
-          by_cases hwrap : x.toInt = -(2 ^ 63)
-          · rw [hwrap] at hneg hlt
-            have hv : (1 - -(2 ^ 63 : Int)).bmod (2 ^ 64) = -(2 ^ 63) + 1 := by decide
-            omega
-          · by_cases hwrap2 : x.toInt = -(2 ^ 63) + 1
-            · rw [hwrap2] at hneg hlt
-              have hv : (1 - (-(2 ^ 63 : Int) + 1)).bmod (2 ^ 64) = -(2 ^ 63) := by decide
-              omega
-            · have hbmod : (1 - x.toInt).bmod (2 ^ 64) = 1 - x.toInt :=
-                Int.bmod_eq_of_le (by omega) (by omega)
-              rw [hbmod] at hneg hlt; omega
-        omega
-      exact ⟨"fixed array index out of bounds (i64)", by simp only [hneg, hge2, ↓reduceIte, ↓reduceDIte]⟩
-  intro s0 s1 s2 s3 hs0
-  obtain ⟨msg, hmsg⟩ := hoob s0 hs0
-  refine ⟨msg, ?_⟩
-  unfold ambi_c4_bound
-  simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte]
-  have hg0 : fixedGetI64 (#v[s0, s1, s2, s3] : Vector I64 4) (0 : I64) = .ok s0 := fixedGetI64_ofInt_ok _ 0 (by omega) (by unfold i64MaxInt; omega)
-  have hg1 : fixedGetI64 (#v[s0, s1, s2, s3] : Vector I64 4) (1 : I64) = .ok s1 := fixedGetI64_ofInt_ok _ 1 (by omega) (by unfold i64MaxInt; omega)
-  have hg2 : fixedGetI64 (#v[s0, s1, s2, s3] : Vector I64 4) (2 : I64) = .ok s2 := fixedGetI64_ofInt_ok _ 2 (by omega) (by unfold i64MaxInt; omega)
-  have hg3 : fixedGetI64 (#v[s0, s1, s2, s3] : Vector I64 4) (3 : I64) = .ok s3 := fixedGetI64_ofInt_ok _ 3 (by omega) (by unfold i64MaxInt; omega)
-  rw [rangeLoop_0_4_ub0]
-  · rfl
-  · have hc : (((0 : I64) + 1) &&& 3) = 1 ∧ (((0 : I64) + 2) &&& 3) = 2 ∧ (((0 : I64) + 3) &&& 3) = 3 := by decide
-    simp only [hc.1, hc.2.1, hc.2.2, hg0, hg1, hg2, hg3, result_bind_ok, result_pure]
-    unfold ambi_c4_rot_bound
-    simp only [hg0, hg1, hg2, hg3, derefMut, hmsg, result_bind_ok, result_pure]
-    rfl
+/-- **Post-fix safety for A1/A2 (`ambi_c4_rot_bound` & `ambi_c4_bound`)**:
+Both `ambi_c4_rot_bound` and `ambi_c4_bound` handle `none` safely and validate `s[i] ∈ {0, 1}`
+before indexing fixed arrays: for ANY `ap` and ANY invalid direction vector `s` (`¬ ValidDirVec s`),
+both fail closed cleanly to `.ok (Int64.ofInt i64MaxInt, ap)` with ZERO OOB UB! -/
+theorem ambi_c4_invalid_dir_safe_fix (ap : Option Ambi_Edge_Profile) (s : Vector I64 4) :
+    ambi_c4_rot_bound none s = .ok (Int64.ofInt i64MaxInt, none) ∧
+    (¬ ValidDirVec s →
+      ambi_c4_rot_bound ap s = .ok (Int64.ofInt i64MaxInt, ap) ∧
+      ambi_c4_bound ap s = .ok (Int64.ofInt i64MaxInt, ap)) := by
+  refine ⟨by unfold ambi_c4_rot_bound; rfl, ?_⟩
+  intro hbad
+  cases ap with
+  | none => exact ⟨by unfold ambi_c4_rot_bound; rfl, by unfold ambi_c4_bound; rfl⟩
+  | some p =>
+    constructor
+    · unfold ambi_c4_rot_bound
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte]
+      rw [c4_dir_check_loop_invalid (some p) s hbad]; rfl
+    · unfold ambi_c4_bound
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte]
+      rw [c4_dir_check_loop_invalid (some p) s hbad]; rfl
 
-/-- **REAL BUGS (MISSING DEGREE-SUM CONSERVATION VALIDATION)**:
-1. `ambi_triangle_bound` omits degree-sum conservation (`∑ out_deg == 3`): impossible
-   `out_deg = #v[0, 0, 0]` returns `0` instead of `max(i64)`.
-2. `ambi_k4_bound` omits degree-sum conservation (`∑ out_deg == 6`): impossible
-   `out_deg = #v[0, 0, 0, 0]` returns `0` instead of `max(i64)`. -/
-theorem ambi_invalid_orientation_bugs :
-    ambi_triangle_bound (some bugWitnessProfile) #v[0, 0, 0] = .ok ((0 : I64), some bugWitnessProfile) ∧
-    ambi_k4_bound (some bugWitnessProfile) #v[0, 0, 0, 0] = .ok ((0 : I64), some bugWitnessProfile) := by
+/-- **Post-fix safety for A3 (degree-sum conservation in `ambi_triangle_bound` & `ambi_k4_bound`)**:
+1. For ANY non-negative profile `ap` and ANY `out_deg : Vector I64 3` violating
+   `out_deg[0] + out_deg[1] + out_deg[2] = 3` (including impossible `#v[0, 0, 0]`),
+   `ambi_triangle_bound (some ap) out_deg = .ok (Int64.ofInt i64MaxInt, some ap)`.
+2. For ANY non-negative profile `ap` and ANY `out_deg : Vector I64 4` violating
+   `out_deg[0] + out_deg[1] + out_deg[2] + out_deg[3] = 6` (including impossible `#v[0, 0, 0, 0]`),
+   `ambi_k4_bound (some ap) out_deg = .ok (Int64.ofInt i64MaxInt, some ap)`. -/
+theorem ambi_degree_sum_conservation_fix (ap : Ambi_Edge_Profile) (hap : NonNegAmbiProfile ap) :
+    (∀ a b c : I64,
+      a.toInt + b.toInt + c.toInt ≠ 3 →
+      ambi_triangle_bound (some ap) #v[a, b, c] = .ok (Int64.ofInt i64MaxInt, some ap)) ∧
+    (∀ a b c d : I64,
+      a.toInt + b.toInt + c.toInt + d.toInt ≠ 6 →
+      ambi_k4_bound (some ap) #v[a, b, c, d] = .ok (Int64.ofInt i64MaxInt, some ap)) ∧
+    ambi_triangle_bound (some bugWitnessProfile) #v[0, 0, 0] =
+      .ok (Int64.ofInt i64MaxInt, some bugWitnessProfile) ∧
+    ambi_k4_bound (some bugWitnessProfile) #v[0, 0, 0, 0] =
+      .ok (Int64.ofInt i64MaxInt, some bugWitnessProfile) := by
+  have htri : ∀ p : Ambi_Edge_Profile, NonNegAmbiProfile p →
+      ∀ a b c : I64,
+        a.toInt + b.toInt + c.toInt ≠ 3 →
+        ambi_triangle_bound (some p) #v[a, b, c] = .ok (Int64.ofInt i64MaxInt, some p) := by
+    intro p hp a b c hne
+    rw [(ambi_triangle_bound_exact_and_nil p hp #v[a, b, c]).2]
+    unfold ambiTriangleBoundSpec
+    simp only [Vector.getElem_mk, List.getElem_toArray, List.getElem_cons_zero, List.getElem_cons_succ]
+    have hdisj : a.toInt < 0 ∨ a.toInt > 2 ∨ b.toInt < 0 ∨
+        b.toInt > 2 ∨ c.toInt < 0 ∨ c.toInt > 2 ∨
+        a.toInt + b.toInt + c.toInt ≠ 3 := by omega
+    simp only [hdisj, ↓reduceIte]
+  have hk4 : ∀ p : Ambi_Edge_Profile, NonNegAmbiProfile p →
+      ∀ a b c d : I64,
+        a.toInt + b.toInt + c.toInt + d.toInt ≠ 6 →
+        ambi_k4_bound (some p) #v[a, b, c, d] = .ok (Int64.ofInt i64MaxInt, some p) := by
+    intro p hp a b c d hne
+    rw [(ambi_k4_bound_exact_and_nil p hp #v[a, b, c, d]).2]
+    unfold ambiK4BoundSpec
+    simp only [Vector.getElem_mk, List.getElem_toArray, List.getElem_cons_zero, List.getElem_cons_succ]
+    have hdisj : a.toInt < 0 ∨ a.toInt > 3 ∨ b.toInt < 0 ∨ b.toInt > 3 ∨
+        c.toInt < 0 ∨ c.toInt > 3 ∨ d.toInt < 0 ∨ d.toInt > 3 ∨
+        a.toInt + b.toInt + c.toInt + d.toInt ≠ 6 := by omega
+    simp only [hdisj, ↓reduceIte]
   have hnn : NonNegAmbiProfile bugWitnessProfile := by
     unfold NonNegAmbiProfile bugWitnessProfile
     refine ⟨by decide, by decide, by decide, by decide, by decide, by decide,
@@ -2997,12 +3177,8 @@ theorem ambi_invalid_orientation_bugs :
     · intro r1 r2 h1 h2; simp [Vector.getElem_replicate]
     · intro p q hp hq; simp [Vector.getElem_replicate]
     · intro p q t hp hq ht; simp [Vector.getElem_replicate]
-  refine ⟨?_, ?_⟩
-  · rw [(ambi_triangle_bound_exact_and_nil bugWitnessProfile hnn #v[0, 0, 0]).2]
-    have h0 : ambiTriangleBoundSpec bugWitnessProfile #v[0, 0, 0] = 0 := by decide
-    rw [h0]; rfl
-  · rw [(ambi_k4_bound_exact_and_nil bugWitnessProfile hnn #v[0, 0, 0, 0]).2]
-    have h0 : ambiK4BoundSpec bugWitnessProfile #v[0, 0, 0, 0] = 0 := by decide
-    rw [h0]; rfl
+  exact ⟨htri ap hap, hk4 ap hap,
+    htri bugWitnessProfile hnn 0 0 0 (by decide),
+    hk4 bugWitnessProfile hnn 0 0 0 0 (by decide)⟩
 
 end TinyQueryVerified.Stage30AmbiProof

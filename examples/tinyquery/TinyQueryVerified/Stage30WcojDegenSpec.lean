@@ -3,18 +3,22 @@ import LeadinTrusted.SepHeap
 import TinyQueryVerified.Stage30WcojDegenCaptured
 
 /-!
-# Stage 30 Track 4 Specification — `uop/extras/wcoj_degen.odin`
+# Stage 30 / Stage 31 Track 3 Specification — `uop/extras/wcoj_degen.odin`
 
-Formal specifications for:
-1. Captured pure sequential procedures in unmodified `wcoj_degen.odin`:
+Formal post-fix specifications for:
+1. Captured pure sequential procedures in patched `wcoj_degen.odin`:
    - `degen_chk_add` & `degen_chk_mul` (checked `i64` arithmetic with sticky overflow flag)
-   - `degen_cols_match` (`[]i64` column equality with `raw_data` fast path + `slice.equal`)
-   - `degen_extract_self_join` (self-join pattern extractor into `[8][8]i8` / `[8]int`)
-2. Mathematical reference semantics for the parallel Chiba–Nishizeki counting kernels
-   (`try_degen_self_join_count`, `degen_count_winged_c4`, `free_join_degen_triangle_faq`):
+   - `degen_cols_match` (`[]i64` column equality: length check before `raw_data` fast path + `slice.equal`, fixing W1)
+   - `degen_extract_self_join` (self-join pattern extractor returning `Degen_Self_Join` by value, guarding empty `atoms` and short `cols`, eliminating W2/W3/W4a/W4b)
+2. Mathematical reference semantics & post-fix overflow soundness for the parallel Chiba–Nishizeki
+   counting kernels (`build_degen_graph`, `try_degen_self_join_count`, `degen_count_winged_c4`,
+   `free_join_degen_triangle_faq`):
    - Degeneracy-oriented triangle counting (directed 3-cycle & transitive FF, with self-loops)
    - Degree-2 triangle-wing absorption & max-anchored 2-hop wedge weighted 4-cycle counting
    - Transitive `K4` 24-permutation factorization
+   - Checked per-worker reduction certificate (W5)
+   - Saturating counting semiring homomorphism `min (·) i64MaxNat` (W6)
+   - `build_degen_graph` signed `i32` bound invariant `m ≤ i32Max / 2` (W7)
 -/
 
 namespace TinyQueryVerified.Stage30WcojDegenSpec
@@ -23,7 +27,7 @@ open LeadinTrusted
 open TinyQueryVerified.Stage30WcojDegenCaptured
 
 -- ============================================================
--- 1. Separation-heap validity & layout helpers
+-- 1. Separation-heap validity helpers
 -- ============================================================
 
 /-- Live writable single-byte boolean cell at `p` in `h`. -/
@@ -48,31 +52,6 @@ def validOptI64Slice (h : SepHeap) (s : Option Ptr × I64) : Prop :=
   | none => s.2.toInt = 0
   | some p => validI64Slice h p s.2
 
-/-- Valid live 64-byte buffer at `p` in `h` (covers both `[8][8]i8` and `[8]int`). -/
-def validBuf64 (h : SepHeap) (p : Ptr) : Prop :=
-  0 ≤ p.offset.toInt ∧
-  p.offset.toInt + 64 ≤ i64MaxInt ∧
-  ∃ blk, h p.alloc = some blk ∧
-    p.offset.toInt + 64 ≤ (blk.size : Int)
-
-/-- Read `edge_dir[x][y]` from the flat row-major `[8][8]i8` buffer at `edge_dir`. -/
-def readEdgeDir (h : SepHeap) (edge_dir : Ptr) (x y : Nat) : Result I8 := do
-  let row ← indexHeapArr2DI8 edge_dir 8 8 (Int64.ofInt (x : Int))
-  readArrI8 h row 8 (Int64.ofInt (y : Int))
-
-/-- Write `edge_dir[x][y] := v` in the flat row-major `[8][8]i8` buffer at `edge_dir`. -/
-def writeEdgeDir (h : SepHeap) (edge_dir : Ptr) (x y : Nat) (v : I8) : Result SepHeap := do
-  let row ← indexHeapArr2DI8 edge_dir 8 8 (Int64.ofInt (x : Int))
-  writeArrI8 h row 8 (Int64.ofInt (y : Int)) v
-
-/-- All 64 entries of `edge_dir : ^[8][8]i8` are zero. -/
-def zeroEdgeDir (h : SepHeap) (edge_dir : Ptr) : Prop :=
-  ∀ x y, x < 8 → y < 8 → readEdgeDir h edge_dir x y = .ok (0 : I8)
-
-/-- All 8 entries of `deg : ^[8]int` are zero. -/
-def zeroDeg (h : SepHeap) (deg : Ptr) : Prop :=
-  ∀ (v : Nat), v < 8 → readArrI64LE h deg 8 (Int64.ofInt (v : Int)) = .ok (0 : I64)
-
 -- ============================================================
 -- 2. Finite-sum helpers (pure Nat / Int, zero Mathlib)
 -- ============================================================
@@ -87,72 +66,62 @@ def sumInt : Nat → (Nat → Int) → Int
   | 0, _ => 0
   | n + 1, f => sumInt n f + f n
 
-/-- Indicator `1` if `edge_dir[x][y] ≠ 0`, else `0`. -/
-def edgePresent (h : SepHeap) (edge_dir : Ptr) (x y : Nat) : Nat :=
-  match readEdgeDir h edge_dir x y with
-  | .ok d => if d != (0 : I8) then 1 else 0
-  | .ub _ => 0
+/-- Safe lookup `ed[x][y]` in `Vector (Vector I8 8) 8` (returns `0` if out of range). -/
+def edgeDirAt (ed : Vector (Vector I8 8) 8) (x y : Nat) : I8 :=
+  if hx : x < 8 then
+    if hy : y < 8 then (ed[x]'hx)[y]'hy else (0 : I8)
+  else (0 : I8)
 
-/-- Indicator `1` if `edge_dir[x][y] == 1`, else `0`. -/
-def edgeOut (h : SepHeap) (edge_dir : Ptr) (x y : Nat) : Nat :=
-  match readEdgeDir h edge_dir x y with
-  | .ok d => if d == (1 : I8) then 1 else 0
-  | .ub _ => 0
+/-- Safe lookup `deg[v]` in `Vector I64 8` (returns `0` if out of range). -/
+def degAt (deg : Vector I64 8) (v : Nat) : I64 :=
+  if hv : v < 8 then deg[v]'hv else (0 : I64)
+
+/-- Indicator `1` if `ed[x][y] ≠ 0`, else `0`. -/
+def edgePresent (ed : Vector (Vector I8 8) 8) (x y : Nat) : Nat :=
+  if edgeDirAt ed x y != (0 : I8) then 1 else 0
+
+/-- Indicator `1` if `ed[x][y] == 1`, else `0`. -/
+def edgeOut (ed : Vector (Vector I8 8) 8) (x y : Nat) : Nat :=
+  if edgeDirAt ed x y == (1 : I8) then 1 else 0
 
 -- ============================================================
--- 3. `degen_extract_self_join` contracts
+-- 3. `degen_extract_self_join` contracts (post-fix W2/W3/W4)
 -- ============================================================
 
-/-- Well-formed precondition for `degen_extract_self_join`:
-- `1 ≤ n_vars ≤ 8`, non-empty `atoms` (`0 < atoms.size ≤ i64MaxInt`)
-- Three pairwise-disjoint live zero-initialized 64-byte output buffers (`edge_dir`, `tot_deg`, `out_deg`)
-- Every atom's column slices are valid in `h`, disjoint from the 3 output buffers,
-  and have length ≥ `atoms[0].n_rows` whenever `atoms[0].n_rows > 0` and the atom has matching `n_rows` and 2 columns. -/
-def extractPrecond (h : SepHeap) (n_vars : I64) (atoms : OdinSlice Free_Join_Atom)
-    (edge_dir tot_deg out_deg : Ptr) : Prop :=
-  1 ≤ n_vars.toInt ∧ n_vars.toInt ≤ 8 ∧
-  0 < atoms.size ∧ (atoms.size : Int) ≤ i64MaxInt ∧
-  validBuf64 h edge_dir ∧ validBuf64 h tot_deg ∧ validBuf64 h out_deg ∧
-  edge_dir.alloc ≠ tot_deg.alloc ∧
-  edge_dir.alloc ≠ out_deg.alloc ∧
-  tot_deg.alloc ≠ out_deg.alloc ∧
-  zeroEdgeDir h edge_dir ∧ zeroDeg h tot_deg ∧ zeroDeg h out_deg ∧
+/-- Minimal well-formed precondition for patched `degen_extract_self_join`:
+slice lengths fit in `i64` and every atom's column slices are valid in `h`.
+NO assumptions are needed on `n_vars`, non-empty `atoms`, `len(cols[k]) ≥ n_rows`,
+output buffer aliasing, or pre-zeroed output buffers! -/
+def extractPrecond (h : SepHeap) (atoms : OdinSlice Free_Join_Atom) : Prop :=
+  (atoms.size : Int) ≤ i64MaxInt ∧
   ∀ (i : Nat) (hi : i < atoms.size),
     let a := atoms[i]
     (a.vars.size : Int) ≤ i64MaxInt ∧
     (a.cols.size : Int) ≤ i64MaxInt ∧
     ∀ (j : Nat) (hj : j < a.cols.size),
-      let c := a.cols[j]
-      validOptI64Slice h c ∧
-      (∀ p, c.1 = some p →
-        p.alloc ≠ edge_dir.alloc ∧ p.alloc ≠ tot_deg.alloc ∧ p.alloc ≠ out_deg.alloc) ∧
-      (∀ (h0 : 0 < atoms.size),
-        0 < atoms[0].n_rows.toInt → a.n_rows = atoms[0].n_rows → a.cols.size = 2 →
-        atoms[0].n_rows.toInt ≤ c.2.toInt)
+      validOptI64Slice h a.cols[j]
 
 /-- Graph-theoretic postcondition guaranteed by `degen_extract_self_join` whenever `ok = true`:
-anti-symmetric oriented simple graph on `0..<n_vars` with exact per-vertex `tot_deg`/`out_deg`,
-handshaking (`∑ tot_deg = 2 * |E|`), out-degree conservation (`∑ out_deg = |E|`),
-and simple-graph edge bound `|E| ≤ 28 = C(8, 2)`. -/
-def extractGraphPost (h : SepHeap) (n_vars n_edges : Nat)
-    (edge_dir tot_deg out_deg : Ptr) : Prop :=
-  (∀ x y, x < 8 → y < 8 →
-    ∃ d : I8,
-      readEdgeDir h edge_dir x y = .ok d ∧
-      (d = (0 : I8) ∨ d = (1 : I8) ∨ d = (-1 : I8)) ∧
-      readEdgeDir h edge_dir y x = .ok (-d) ∧
-      (x = y → d = (0 : I8)) ∧
-      ((x ≥ n_vars ∨ y ≥ n_vars) → d = (0 : I8))) ∧
-  (∀ v, v < 8 →
-    let td := sumNat 8 (fun u => edgePresent h edge_dir v u)
-    let od := sumNat 8 (fun u => edgeOut h edge_dir v u)
-    readArrI64LE h tot_deg 8 (Int64.ofInt (v : Int)) = .ok (Int64.ofInt (td : Int)) ∧
-    readArrI64LE h out_deg 8 (Int64.ofInt (v : Int)) = .ok (Int64.ofInt (od : Int)) ∧
+anti-symmetric oriented simple graph on `0..<n_vars` stored by value in `sj : Degen_Self_Join`,
+with exact per-vertex `tot_deg`/`out_deg`, handshaking (`∑ tot_deg = 2 * |E|`),
+out-degree conservation (`∑ out_deg = |E|`), and simple-graph edge bound `|E| ≤ 28 = C(8, 2)`. -/
+def extractGraphPost (n_vars n_edges : Nat) (sj : Degen_Self_Join) : Prop :=
+  (∀ (x y : Nat) (hx : x < 8) (hy : y < 8),
+    let d := (sj.edge_dir[x]'hx)[y]'hy
+    (d = (0 : I8) ∨ d = (1 : I8) ∨ d = (-1 : I8)) ∧
+    (sj.edge_dir[y]'hy)[x]'hx = -d ∧
+    (x = y → d = (0 : I8)) ∧
+    ((x ≥ n_vars ∨ y ≥ n_vars) → d = (0 : I8))) ∧
+  (∀ (v : Nat) (hv : v < 8),
+    let td := sumNat 8 (fun u => edgePresent sj.edge_dir v u)
+    let od := sumNat 8 (fun u => edgeOut sj.edge_dir v u)
+    sj.tot_deg[v]'hv = Int64.ofInt (td : Int) ∧
+    sj.out_deg[v]'hv = Int64.ofInt (od : Int) ∧
     od ≤ td ∧
     (v < n_vars → td < n_vars) ∧
     (v ≥ n_vars → td = 0)) ∧
-  sumNat 8 (fun v => sumNat 8 (fun u => edgeOut h edge_dir v u)) = n_edges ∧
-  sumNat 8 (fun v => sumNat 8 (fun u => edgePresent h edge_dir v u)) = 2 * n_edges ∧
+  sumNat 8 (fun v => sumNat 8 (fun u => edgeOut sj.edge_dir v u)) = n_edges ∧
+  sumNat 8 (fun v => sumNat 8 (fun u => edgePresent sj.edge_dir v u)) = 2 * n_edges ∧
   n_edges ≤ 28
 
 -- ============================================================
@@ -167,7 +136,7 @@ def exactTriDir (n : Nat) (f : Nat → Nat → Nat) : Nat :=
 def exactTriFF (n : Nat) (f : Nat → Nat → Nat) : Nat :=
   sumNat n fun x => sumNat n fun y => sumNat n fun z => f x y * f x z * f y z
 
-/-- Chiba–Nishizeki upward-oriented directed 3-cycle counter (`wcoj_degen.odin:997-1038`):
+/-- Chiba–Nishizeki upward-oriented directed 3-cycle counter (`wcoj_degen.odin`):
 self-loop triples `(a,a,a)` + 2-vertex self-loop pairs `(a < b)` + 3-vertex triples `(a < b < c)`. -/
 def degenTriDir (n : Nat) (f : Nat → Nat → Nat) : Nat :=
   sumNat n fun a =>
@@ -186,7 +155,7 @@ def degenTriDir (n : Nat) (f : Nat → Nat → Nat) : Nat :=
           else 0
       else 0)
 
-/-- Chiba–Nishizeki upward-oriented transitive (FF) triangle counter (`wcoj_degen.odin:997-1038`). -/
+/-- Chiba–Nishizeki upward-oriented transitive (FF) triangle counter (`wcoj_degen.odin`). -/
 def degenTriFF (n : Nat) (f : Nat → Nat → Nat) : Nat :=
   sumNat n fun a =>
     let sa := f a a
@@ -216,8 +185,7 @@ def degenTriFF (n : Nat) (f : Nat → Nat → Nat) : Nat :=
 def dirEdge (f : Nat → Nat → Nat) (dir : Bool) (u v : Nat) : Nat :=
   if dir then f v u else f u v
 
-/-- Single degree-2 wing triangle weight `T_w(u, v)` absorbed onto directed edge `(u, v)`
-(`wcoj_degen.odin:465-486`). -/
+/-- Single degree-2 wing triangle weight `T_w(u, v)` absorbed onto directed edge `(u, v)`. -/
 def wingWeight (n : Nat) (f : Nat → Nat → Nat) (d0 d1 : Bool) (u v : Nat) : Nat :=
   sumNat n fun w => dirEdge f d0 u w * dirEdge f d1 v w
 
@@ -226,7 +194,7 @@ def exactWeightedC4 (n : Nat) (W0 W1 W2 W3 : Nat → Nat → Nat) : Nat :=
   sumNat n fun v0 => sumNat n fun v1 => sumNat n fun v2 => sumNat n fun v3 =>
     W0 v0 v1 * W1 v1 v2 * W2 v2 v3 * W3 v3 v0
 
-/-- Max-anchored 2-hop wedge weighted 4-cycle counter (`wcoj_degen.odin:592-662`):
+/-- Max-anchored 2-hop wedge weighted 4-cycle counter:
 for each anchor `a`, counts unique-maximum `c < a` wedges (`r = 0..3`) plus opposite-vertex
 coincidences (`v0 = v2 = a` and `v1 = v3 = a`). -/
 def degenWeightedC4 (n : Nat) (W0 W1 W2 W3 : Nat → Nat → Nat) : Nat :=
@@ -259,7 +227,7 @@ def exactK4Matrix (M : Nat → Nat → Nat) : Nat :=
   (perms4.map fun (x0, x1, x2, x3) =>
     M x0 x1 * M x0 x2 * M x0 x3 * M x1 x2 * M x1 x3 * M x2 x3).foldl (· + ·) 0
 
-/-- Factored `K4` formula from `wcoj_degen.odin:1123-1145`:
+/-- Factored `K4` formula:
 `∑_{x0} (∏_{y≠x0} M x0 y) * ∑_{x1≠x0} M x1 z0 * M x1 z1 * (M z0 z1 + M z1 z0)`. -/
 def factoredK4Matrix (M : Nat → Nat → Nat) : Nat :=
   sumNat 4 fun x0 =>
@@ -277,16 +245,38 @@ def factoredK4Matrix (M : Nat → Nat → Nat) : Nat :=
         | _ => 0
     p0 * s1
 
-/-- Concrete 1-edge heap for witnessing BUG W4a (aliasing `tot_deg == out_deg`) and
-BUG W4b (stale non-zero `tot_deg`/`out_deg` buffers). -/
-def witnessHeap1Edge (initDegVal : I64) : SepHeap :=
+-- ============================================================
+-- 5. Post-fix overflow models (W5, W6, W7) & concrete witness
+-- ============================================================
+
+/-- Checked non-negative `i64` fold matching `free_join_degen_triangle_faq`'s post-parallel
+`part_tot` reduction via `degen_chk_add`. Returns `(tot_cnt, overflowed)`. -/
+def checkedSumPartTot : List I64 → I64 × Bool
+  | [] => ((0 : I64), false)
+  | x :: xs =>
+    let (acc, ov) := checkedSumPartTot xs
+    let s := acc.toInt + x.toInt
+    let o := s > i64MaxInt || s < i64MinInt
+    (Int64.ofInt s, ov || o)
+
+/-- Exact mathematical `Int` sum of a list of `I64` values. -/
+def exactListSumInt : List I64 → Int
+  | [] => 0
+  | x :: xs => exactListSumInt xs + x.toInt
+
+/-- `i64MaxInt` as a `Nat` (`2^63 - 1 = 9_223_372_036_854_775_807`). -/
+def i64MaxNat : Nat := 9223372036854775807
+
+/-- Saturating non-negative addition matching `uop.sat_add` on `[0, max(i64)]`. -/
+def satAddNat (a b : Nat) : Nat := min (a + b) i64MaxNat
+
+/-- Saturating non-negative multiplication matching `uop.sat_mul` on `[0, max(i64)]`. -/
+def satMulNat (a b : Nat) : Nat := min (a * b) i64MaxNat
+
+/-- Concrete 1-edge heap for verifying value-isolated extraction on `witnessAtom01`. -/
+def witnessHeap1Edge : SepHeap :=
   fun k =>
-    if k = 1 then some (Array.replicate 64 (0 : U8))       -- edge_dir: [8][8]i8
-    else if k = 2 then                                      -- tot_deg: [8]i64 with slot 0 = initDegVal
-      some (writeU64Block (Array.replicate 64 (0 : U8)) 0 initDegVal.toUInt64)
-    else if k = 3 then                                      -- out_deg: [8]i64 with slot 0 = initDegVal
-      some (writeU64Block (Array.replicate 64 (0 : U8)) 0 initDegVal.toUInt64)
-    else if k = 10 then                                     -- col u = [100]
+    if k = 10 then                                          -- col u = [100]
       some (writeU64Block (Array.replicate 8 (0 : U8)) 0 (100 : U64))
     else if k = 11 then                                     -- col v = [200]
       some (writeU64Block (Array.replicate 8 (0 : U8)) 0 (200 : U64))

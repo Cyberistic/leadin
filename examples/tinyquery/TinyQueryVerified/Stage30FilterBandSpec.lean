@@ -29,11 +29,10 @@ def satAddNat (a b : Nat) : Int :=
 
 /-! ### 1. Open-addressing `pk_ht` exact linear-probe specification -/
 
-/-- Well-formed power-of-2 open-addressing `pk_ht` with at least one empty (`0`) slot. -/
+/-- Well-formed power-of-2 open-addressing `pk_ht` (full or partially filled). -/
 def ValidPkHt (ht : OdinSlice U64) : Prop :=
   0 < ht.size ∧ (ht.size : Int) ≤ i64MaxInt ∧
-  (∃ k : Nat, ht.size = 2 ^ k) ∧
-  (∃ z : Nat, ∃ hz : z < ht.size, ht[z]'hz = (0 : U64))
+  (∃ k : Nat, ht.size = 2 ^ k)
 
 /-- Linear-probe lookup starting at `slot` for up to `steps` probes:
 returns `some true` if `h` is hit first, `some false` if `0` is hit first, `none` if budget runs out. -/
@@ -228,14 +227,19 @@ def colSupportSpec (col : Filter_Band_Exact_Col) : Nat :=
   | none => 0
   | some sk => colSupportAux sk col.matched 0 col.nm.toNat 0
 
-/-- Exact min-support column selection specification (first index achieving minimum `< i64MaxInt`). -/
+/-- Exact saturating support of a column clamped to `i64MaxInt`. -/
+def colSupportSat (col : Filter_Band_Exact_Col) : Int :=
+  min (colSupportSpec col : Int) i64MaxInt
+
+/-- Exact saturating min-support column selection specification: picks the first column unconditionally
+when `bestIdx < 0`, otherwise updates strictly when `s < bestSum`. -/
 def minSupportSpecAux (cols : Vector Filter_Band_Exact_Col 8) :
     Nat → Nat → Int → Int → Int × Int
   | _, 0, bestIdx, bestSum => (bestIdx, bestSum)
   | ci, rem + 1, bestIdx, bestSum =>
     if hci : ci < 8 then
-      let s : Int := (colSupportSpec (cols[ci]'hci) : Int)
-      if s < bestSum then
+      let s : Int := colSupportSat (cols[ci]'hci)
+      if bestIdx < 0 ∨ s < bestSum then
         minSupportSpecAux cols (ci + 1) rem (ci : Int) s
       else
         minSupportSpecAux cols (ci + 1) rem bestIdx bestSum

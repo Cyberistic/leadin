@@ -53,6 +53,18 @@ def escapeQuoteBytes (q : U8) : List U8 → List U8
     if c == q then q :: c :: escapeQuoteBytes q cs
     else c :: escapeQuoteBytes q cs
 
+/-- Structural SQL-escaping invariant: every occurrence of quote byte `q` in `bs`
+occurs strictly in doubled pairs `q :: q :: rest`, so an interior payload can never
+break out of a `q`-delimited SQL literal or quoted identifier. -/
+inductive AllQuotesDoubled (q : U8) : List U8 → Prop
+  | nil : AllQuotesDoubled q []
+  | pair {rest} : AllQuotesDoubled q rest → AllQuotesDoubled q (q :: q :: rest)
+  | other {c rest} : c ≠ q → AllQuotesDoubled q rest → AllQuotesDoubled q (c :: rest)
+
+/-- Pure specification of `write_sql_str_lit`: encloses `s` in `'...'` with every `'` doubled. -/
+def sqlStrLitSpec (s : OdinString) : OdinString :=
+  ((39 : U8) :: escapeQuoteBytes (39 : U8) s.toList ++ [(39 : U8)]).toArray
+
 /-- Pure specification of `dialect.quote_ident_always`. -/
 def quoteIdentAlwaysSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
   let q := quoteCharByte d
@@ -143,6 +155,7 @@ def cutJitKeySpec (analysis : uop_Batch_Analysis) (miss_indices : OdinSlice I64)
 /-! ## Part 3: `emit_cte_hash_rel_sql` exact specification -/
 
 def sCommaSpace : OdinString := #[44, 32]
+def sCommaSpaceC : OdinString := #[44, 32, 95, 99, 46]
 def sSingleQuote : OdinString := #[39]
 def sQuoteCommaSpace : OdinString := #[39, 44, 32]
 def sQuoteCommaSpaceC : OdinString := #[39, 44, 32, 95, 99, 46]
@@ -182,10 +195,10 @@ def joinSep (sep : OdinString) (items : List OdinString) : OdinString :=
   | x :: xs => xs.foldl (fun acc y => acc ++ sep ++ y) x
 
 def pgJsonPairSpec (col : OdinString) (dial : dialect_Dialect) : OdinString :=
-  sSingleQuote ++ col ++ sQuoteCommaSpace ++ quoteIdentSpec col dial
+  sqlStrLitSpec col ++ sCommaSpace ++ quoteIdentSpec col dial
 
 def sqJsonPairSpec (col : OdinString) (dial : dialect_Dialect) : OdinString :=
-  sSingleQuote ++ col ++ sQuoteCommaSpaceC ++ quoteIdentSpec col dial
+  sqlStrLitSpec col ++ sCommaSpaceC ++ quoteIdentSpec col dial
 
 /-- Exact specification of `emit_cte_hash_rel_sql` for `dial ∈ {.POSTGRES, .SQLITE}` and non-empty `child_cols`. -/
 def emitCteHashRelSqlSpec (spec : Cte_Hash_Rel_Spec) (dial : dialect_Dialect) : OdinString :=
@@ -211,6 +224,7 @@ def emitCteHashRelSqlSpec (spec : Cte_Hash_Rel_Spec) (dial : dialect_Dialect) : 
 /-! ## Part 4: `emit_factorized_pool_cte` exact specification -/
 
 def sPoolPrefix : OdinString := #[95, 112, 111, 111, 108, 95]
+def sOutPoolPrefix : OdinString := #[95, 95, 112, 111, 111, 108, 95]
 def sAsSelect : OdinString := #[32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32]
 def sSpaceFromSpace : OdinString := #[32, 70, 82, 79, 77, 32]
 def sSpaceInOpen : OdinString := #[32, 73, 78, 32, 40]
@@ -220,36 +234,40 @@ def sPgPoolOpen : OdinString :=
   #[67, 79, 65, 76, 69, 83, 67, 69, 40, 40, 83, 69, 76, 69, 67, 84, 32, 106, 115, 111, 110, 98, 95, 111, 98, 106, 101, 99, 116, 95, 97, 103, 103, 40]
 def sPgTextBuildObj : OdinString :=
   #[58, 58, 116, 101, 120, 116, 44, 32, 106, 115, 111, 110, 98, 95, 98, 117, 105, 108, 100, 95, 111, 98, 106, 101, 99, 116, 40]
-def sCloseFromPool : OdinString :=
-  #[41, 41, 32, 70, 82, 79, 77, 32, 95, 112, 111, 111, 108, 95]
-def sPgPoolCloseMid : OdinString :=
-  #[41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95]
+def sCloseFrom : OdinString :=
+  #[41, 41, 32, 70, 82, 79, 77, 32]
+def sPgPoolCloseAs : OdinString :=
+  #[41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32]
 def sSqPoolOpen : OdinString :=
   #[67, 79, 65, 76, 69, 83, 67, 69, 40, 40, 83, 69, 76, 69, 67, 84, 32, 106, 115, 111, 110, 95, 103, 114, 111, 117, 112, 95, 111, 98, 106, 101, 99, 116, 40, 67, 65, 83, 84, 40]
 def sSqAsTextJsonObj : OdinString :=
   #[32, 65, 83, 32, 84, 69, 88, 84, 41, 44, 32, 106, 115, 111, 110, 95, 111, 98, 106, 101, 99, 116, 40]
-def sSqPoolCloseMid : OdinString :=
-  #[41, 44, 32, 39, 123, 125, 39, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95]
+def sSqPoolCloseAs : OdinString :=
+  #[41, 44, 32, 39, 123, 125, 39, 41, 32, 65, 83, 32]
 
-/-- Exact specification of the CTE SQL output of `emit_factorized_pool_cte`. -/
+/-- Exact specification of the CTE SQL output of patched `emit_factorized_pool_cte`. -/
 def emitPoolCteSqlSpec (spec : Factorized_Pool_Spec) (dial : dialect_Dialect) : OdinString :=
   let q_tbl := quoteIdentSpec spec.entity_table dial
   let q_pk := quoteIdentSpec spec.entity_pk dial
+  let q_pool := quoteIdentSpec (sPoolPrefix ++ spec.entity_table) dial
+  let pkPrefix := if spec.entity_cols.contains spec.entity_pk then #[] else q_pk ++ sCommaSpace
   let cols := joinSep sCommaSpace (spec.entity_cols.toList.map (fun c => quoteIdentSpec c dial))
   let unions := joinSep sSpaceUnionSpace spec.id_unions.toList
-  sPoolPrefix ++ spec.entity_table ++ sAsSelect ++ cols ++
+  q_pool ++ sAsSelect ++ pkPrefix ++ cols ++
     sSpaceFromSpace ++ q_tbl ++ sSpaceWhereSpace ++ q_pk ++ sSpaceInOpen ++ unions ++ sCloseClose
 
-/-- Exact specification of the SELECT expression output of `emit_factorized_pool_cte`. -/
+/-- Exact specification of the SELECT expression output of patched `emit_factorized_pool_cte`. -/
 def emitPoolSelectExprSpec (spec : Factorized_Pool_Spec) (dial : dialect_Dialect) : OdinString :=
   let q_pk := quoteIdentSpec spec.entity_pk dial
+  let q_pool := quoteIdentSpec (sPoolPrefix ++ spec.entity_table) dial
+  let q_out := quoteIdentSpec (sOutPoolPrefix ++ spec.entity_table) dial
   let pairs := joinSep sCommaSpace (spec.entity_cols.toList.map (fun c => pgJsonPairSpec c dial))
   if dial == .POSTGRES then
     sPgPoolOpen ++ q_pk ++ sPgTextBuildObj ++ pairs ++
-      sCloseFromPool ++ spec.entity_table ++ sPgPoolCloseMid ++ spec.entity_table
+      sCloseFrom ++ q_pool ++ sPgPoolCloseAs ++ q_out
   else
     sSqPoolOpen ++ q_pk ++ sSqAsTextJsonObj ++ pairs ++
-      sCloseFromPool ++ spec.entity_table ++ sSqPoolCloseMid ++ spec.entity_table
+      sCloseFrom ++ q_pool ++ sSqPoolCloseAs ++ q_out
 
 /-! ## Concrete Witnesses for Golden Vectors & Machine-Proven TinyQuery Bugs -/
 
@@ -286,30 +304,26 @@ def sSelectAuthorPosts : OdinString := #[83, 69, 76, 69, 67, 84, 32, 97, 117, 11
 def sPoolTableSqli : OdinString := #[120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45]
 /-- `SELECT 1` -/
 def sSelect1 : OdinString := #[83, 69, 76, 69, 67, 84, 32, 49]
-/-- `'a'); DROP TABLE users; --', "a'); DROP TABLE users; --"` -/
-def wCteSqliPgSub : OdinString := #[39, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 39, 44, 32, 34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34]
-/-- `'a'); DROP TABLE users; --', _c."a'); DROP TABLE users; --"` -/
-def wCteSqliSqSub : OdinString := #[39, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 39, 44, 32, 95, 99, 46, 34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34]
-/-- `WITH _p AS MATERIALIZED (), _agg AS (SELECT "" AS _fk` -/
-def wCteEmptySub : OdinString := #[87, 73, 84, 72, 32, 95, 112, 32, 65, 83, 32, 77, 65, 84, 69, 82, 73, 65, 76, 73, 90, 69, 68, 32, 40, 41, 44, 32, 95, 97, 103, 103, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 34, 34, 32, 65, 83, 32, 95, 102, 107]
-/-- `_pool_my-users AS (SELECT id FROM "my-users" WHERE id IN (SELECT author_id FROM posts))` -/
-def wPoolHyphenCte : OdinString := #[95, 112, 111, 111, 108, 95, 109, 121, 45, 117, 115, 101, 114, 115, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 105, 100, 32, 70, 82, 79, 77, 32, 34, 109, 121, 45, 117, 115, 101, 114, 115, 34, 32, 87, 72, 69, 82, 69, 32, 105, 100, 32, 73, 78, 32, 40, 83, 69, 76, 69, 67, 84, 32, 97, 117, 116, 104, 111, 114, 95, 105, 100, 32, 70, 82, 79, 77, 32, 112, 111, 115, 116, 115, 41, 41]
-/-- `COALESCE((SELECT jsonb_object_agg(id::text, jsonb_build_object('id', id)) FROM _pool_my-users), '{}'::jsonb) AS __pool_my-users` -/
-def wPoolHyphenSelPg : OdinString := #[67, 79, 65, 76, 69, 83, 67, 69, 40, 40, 83, 69, 76, 69, 67, 84, 32, 106, 115, 111, 110, 98, 95, 111, 98, 106, 101, 99, 116, 95, 97, 103, 103, 40, 105, 100, 58, 58, 116, 101, 120, 116, 44, 32, 106, 115, 111, 110, 98, 95, 98, 117, 105, 108, 100, 95, 111, 98, 106, 101, 99, 116, 40, 39, 105, 100, 39, 44, 32, 105, 100, 41, 41, 32, 70, 82, 79, 77, 32, 95, 112, 111, 111, 108, 95, 109, 121, 45, 117, 115, 101, 114, 115, 41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95, 109, 121, 45, 117, 115, 101, 114, 115]
-/-- `_pool_x AS (SELECT 1); DROP TABLE users; -- AS (SELECT id` -/
-def wPoolTableSqliCtePre : OdinString := #[95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 105, 100]
-/-- `FROM _pool_x AS (SELECT 1); DROP TABLE users; --), '{}'::jsonb) AS __pool_x AS (SELECT 1); DROP TABLE users; --` -/
-def wPoolTableSqliSelPgSub : OdinString := #[70, 82, 79, 77, 32, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45]
-/-- `FROM _pool_x AS (SELECT 1); DROP TABLE users; --), '{}') AS __pool_x AS (SELECT 1); DROP TABLE users; --` -/
-def wPoolTableSqliSelSqSub : OdinString := #[70, 82, 79, 77, 32, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 41, 44, 32, 39, 123, 125, 39, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45]
-/-- `_pool_users AS (SELECT name FROM users WHERE id IN (SELECT author_id FROM posts))` -/
-def wPoolMissingPkCte : OdinString := #[95, 112, 111, 111, 108, 95, 117, 115, 101, 114, 115, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 110, 97, 109, 101, 32, 70, 82, 79, 77, 32, 117, 115, 101, 114, 115, 32, 87, 72, 69, 82, 69, 32, 105, 100, 32, 73, 78, 32, 40, 83, 69, 76, 69, 67, 84, 32, 97, 117, 116, 104, 111, 114, 95, 105, 100, 32, 70, 82, 79, 77, 32, 112, 111, 115, 116, 115, 41, 41]
+/-- `'a''); DROP TABLE users; --', "a'); DROP TABLE users; --"` -/
+def wCteEscapedPgSub : OdinString := #[39, 97, 39, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 39, 44, 32, 34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34]
+/-- `'a''); DROP TABLE users; --', _c."a'); DROP TABLE users; --"` -/
+def wCteEscapedSqSub : OdinString := #[39, 97, 39, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 39, 44, 32, 95, 99, 46, 34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34]
+/-- `"_pool_my-users" AS (SELECT id FROM "my-users" WHERE id IN (SELECT author_id FROM posts))` -/
+def wPoolHyphenCteFixed : OdinString := #[34, 95, 112, 111, 111, 108, 95, 109, 121, 45, 117, 115, 101, 114, 115, 34, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 105, 100, 32, 70, 82, 79, 77, 32, 34, 109, 121, 45, 117, 115, 101, 114, 115, 34, 32, 87, 72, 69, 82, 69, 32, 105, 100, 32, 73, 78, 32, 40, 83, 69, 76, 69, 67, 84, 32, 97, 117, 116, 104, 111, 114, 95, 105, 100, 32, 70, 82, 79, 77, 32, 112, 111, 115, 116, 115, 41, 41]
+/-- `COALESCE((SELECT jsonb_object_agg(id::text, jsonb_build_object('id', id)) FROM "_pool_my-users"), '{}'::jsonb) AS "__pool_my-users"` -/
+def wPoolHyphenSelPgFixed : OdinString := #[67, 79, 65, 76, 69, 83, 67, 69, 40, 40, 83, 69, 76, 69, 67, 84, 32, 106, 115, 111, 110, 98, 95, 111, 98, 106, 101, 99, 116, 95, 97, 103, 103, 40, 105, 100, 58, 58, 116, 101, 120, 116, 44, 32, 106, 115, 111, 110, 98, 95, 98, 117, 105, 108, 100, 95, 111, 98, 106, 101, 99, 116, 40, 39, 105, 100, 39, 44, 32, 105, 100, 41, 41, 32, 70, 82, 79, 77, 32, 34, 95, 112, 111, 111, 108, 95, 109, 121, 45, 117, 115, 101, 114, 115, 34, 41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32, 34, 95, 95, 112, 111, 111, 108, 95, 109, 121, 45, 117, 115, 101, 114, 115, 34]
+/-- `"_pool_x AS (SELECT 1); DROP TABLE users; --" AS (SELECT id` -/
+def wPoolTableQuotedCtePre : OdinString := #[34, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 105, 100]
+/-- `FROM "_pool_x AS (SELECT 1); DROP TABLE users; --"), '{}'::jsonb) AS "__pool_x AS (SELECT 1); DROP TABLE users; --"` -/
+def wPoolTableQuotedSelPgSub : OdinString := #[70, 82, 79, 77, 32, 34, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34, 41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32, 34, 95, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34]
+/-- `FROM "_pool_x AS (SELECT 1); DROP TABLE users; --"), '{}') AS "__pool_x AS (SELECT 1); DROP TABLE users; --"` -/
+def wPoolTableQuotedSelSqSub : OdinString := #[70, 82, 79, 77, 32, 34, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34, 41, 44, 32, 39, 123, 125, 39, 41, 32, 65, 83, 32, 34, 95, 95, 112, 111, 111, 108, 95, 120, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 49, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34]
+/-- `_pool_users AS (SELECT id, name FROM users WHERE id IN (SELECT author_id FROM posts))` -/
+def wPoolPkProjectedCte : OdinString := #[95, 112, 111, 111, 108, 95, 117, 115, 101, 114, 115, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 105, 100, 44, 32, 110, 97, 109, 101, 32, 70, 82, 79, 77, 32, 117, 115, 101, 114, 115, 32, 87, 72, 69, 82, 69, 32, 105, 100, 32, 73, 78, 32, 40, 83, 69, 76, 69, 67, 84, 32, 97, 117, 116, 104, 111, 114, 95, 105, 100, 32, 70, 82, 79, 77, 32, 112, 111, 115, 116, 115, 41, 41]
 /-- `COALESCE((SELECT jsonb_object_agg(id::text, jsonb_build_object('name', name)) FROM _pool_users), '{}'::jsonb) AS __pool_users` -/
 def wPoolMissingPkSelPg : OdinString := #[67, 79, 65, 76, 69, 83, 67, 69, 40, 40, 83, 69, 76, 69, 67, 84, 32, 106, 115, 111, 110, 98, 95, 111, 98, 106, 101, 99, 116, 95, 97, 103, 103, 40, 105, 100, 58, 58, 116, 101, 120, 116, 44, 32, 106, 115, 111, 110, 98, 95, 98, 117, 105, 108, 100, 95, 111, 98, 106, 101, 99, 116, 40, 39, 110, 97, 109, 101, 39, 44, 32, 110, 97, 109, 101, 41, 41, 32, 70, 82, 79, 77, 32, 95, 112, 111, 111, 108, 95, 117, 115, 101, 114, 115, 41, 44, 32, 39, 123, 125, 39, 58, 58, 106, 115, 111, 110, 98, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95, 117, 115, 101, 114, 115]
 /-- `COALESCE((SELECT json_group_object(CAST(id AS TEXT), json_object('name', name)) FROM _pool_users), '{}') AS __pool_users` -/
 def wPoolMissingPkSelSq : OdinString := #[67, 79, 65, 76, 69, 83, 67, 69, 40, 40, 83, 69, 76, 69, 67, 84, 32, 106, 115, 111, 110, 95, 103, 114, 111, 117, 112, 95, 111, 98, 106, 101, 99, 116, 40, 67, 65, 83, 84, 40, 105, 100, 32, 65, 83, 32, 84, 69, 88, 84, 41, 44, 32, 106, 115, 111, 110, 95, 111, 98, 106, 101, 99, 116, 40, 39, 110, 97, 109, 101, 39, 44, 32, 110, 97, 109, 101, 41, 41, 32, 70, 82, 79, 77, 32, 95, 112, 111, 111, 108, 95, 117, 115, 101, 114, 115, 41, 44, 32, 39, 123, 125, 39, 41, 32, 65, 83, 32, 95, 95, 112, 111, 111, 108, 95, 117, 115, 101, 114, 115]
-/-- `_pool_ AS (SELECT name FROM "" WHERE "" IN ())` -/
-def wPoolEmptyCte : OdinString := #[95, 112, 111, 111, 108, 95, 32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32, 110, 97, 109, 101, 32, 70, 82, 79, 77, 32, 34, 34, 32, 87, 72, 69, 82, 69, 32, 34, 34, 32, 73, 78, 32, 40, 41, 41]
 
 /-- Bug M4 witness spec for `emit_cte_hash_rel_sql`. -/
 def wCteSqliSpec : Cte_Hash_Rel_Spec :=

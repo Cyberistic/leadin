@@ -19,6 +19,9 @@ private theorem result_bind_ub {α β : Type} (m : String) (f : α → Result β
 private theorem result_pure {α : Type} (a : α) :
     (pure a : Result α) = Result.ok a := rfl
 
+private theorem derefMut_some {α : Type} (x : α) :
+    derefMut (some x) = Result.ok x := rfl
+
 private theorem int64_toInt_ofInt_nat {n : Nat} (hmax : (n : Int) ≤ i64MaxInt) :
     (Int64.ofInt (n : Int)).toInt = (n : Int) := by
   unfold i64MaxInt at hmax
@@ -688,8 +691,8 @@ theorem cut_jit_key_exact (analysis : uop_Batch_Analysis) (miss_indices : OdinSl
     cut_jit_key (some analysis) miss_indices dial rtt_bucket_ms =
       Result.ok (cutJitKeySpec analysis miss_indices dial rtt_bucket_ms, some analysis) := by
   unfold cut_jit_key
+  simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte]
   rw [sliceLen_ok miss_indices hmiss, result_bind_ok]
-  dsimp only
   have hmk : odinMakeDynSlice (0 : I64) (Int64.ofInt (miss_indices.size : Int)) (0 : U64) =
       Result.ok (#[] : OdinSlice U64) := by
     unfold odinMakeDynSlice
@@ -1002,52 +1005,25 @@ theorem cut_jit_key_golden_vectors :
   · rw [cut_jit_key_exact _ _ _ _ (by decide) (by decide)]; unfold cutJitKeySpec; rw [hsorted1, cutJitKeyBaseSpec_unfold]; decide
   · rw [cut_jit_key_exact _ _ _ _ (by decide) (by decide)]; unfold cutJitKeySpec; rw [hsorted2, cutJitKeyBaseSpec_unfold]; decide
 
-/-- Machine-proven real TinyQuery bugs in `cut_jit_key` (`miss_fuse.odin:242-261`):
-    - **Bug M1 (Nil-pointer deref crash)**: calling `cut_jit_key(nil, miss_indices, ...)` with any
-      non-negative first index (`miss_indices[0] >= 0`) crashes with `.ub "nil pointer dereference"`,
-      whereas `miss_indices = #[]` succeeds.
-    - **Bug M2 (Silent OOB-index key collision)**: any out-of-bounds index (`badIdx < 0` or
-      `badIdx >= len(analysis.atoms)`) is silently ignored, colliding with the empty miss set `#[]`.
-    - **Bug M3 (Nil analysis + negative index collision)**: `cut_jit_key(nil, [-1], ...)` skips the
-      nil dereference via short-circuit `&&` and silently collides with `cut_jit_key(some a, [], ...)`. -/
-theorem cut_jit_key_real_bugs :
-    (∀ (miss_indices : OdinSlice I64) (dial : dialect_Dialect) (rtt : I64)
-       (hne : 0 < miss_indices.size),
-       (miss_indices.size : Int) ≤ i64MaxInt →
-       0 ≤ (miss_indices[0]'hne).toInt →
-       cut_jit_key none miss_indices dial rtt = Result.ub "nil pointer dereference") ∧
+/-- Post-fix M1/M2/M3 soundness for `miss_fuse.odin:cut_jit_key`:
+    1. **Total nil-safety (M1 & M3 fixed)**: `cut_jit_key(nil, miss_indices, dial, rtt)` NEVER
+       dereferences `nil` and ALWAYS returns `.ok (0, none)` for EVERY `miss_indices` (including
+       non-negative indices, negative indices like `[-1]`, and empty slices) — uniformly distinct
+       from valid non-nil base keys.
+    2. **Clean OOB filtering**: any out-of-bounds index on a valid `analysis` is safely ignored
+       without UB, collapsing identically with the empty miss set `#[]`. -/
+theorem cut_jit_key_nil_safe_and_oob_filtered :
+    (∀ (miss_indices : OdinSlice I64) (dial : dialect_Dialect) (rtt : I64),
+       cut_jit_key none miss_indices dial rtt = Result.ok (0, none)) ∧
     (∀ (analysis : uop_Batch_Analysis) (badIdx : I64) (dial : dialect_Dialect) (rtt : I64),
        (analysis.atoms.size : Int) ≤ i64MaxInt →
        (badIdx.toInt < 0 ∨ (analysis.atoms.size : Int) ≤ badIdx.toInt) →
-       cut_jit_key (some analysis) #[badIdx] dial rtt = cut_jit_key (some analysis) #[] dial rtt) ∧
-    (∀ (dial : dialect_Dialect) (rtt : I64),
-       cut_jit_key none #[-1] dial rtt = Result.ok (cutJitKeyBaseSpec dial rtt, none)) := by
-  refine ⟨?_, ?_, ?_⟩
-  · -- Bug M1: nil pointer dereference on `miss_indices[0] >= 0`
-    intro miss_indices dial rtt hne hmax hnn
+       cut_jit_key (some analysis) #[badIdx] dial rtt = cut_jit_key (some analysis) #[] dial rtt) := by
+  refine ⟨?_, ?_⟩
+  · intro miss_indices dial rtt
     unfold cut_jit_key
-    rw [sliceLen_ok miss_indices hmax, result_bind_ok]
-    dsimp only
-    have hmk : odinMakeDynSlice (0 : I64) (Int64.ofInt (miss_indices.size : Int)) (0 : U64) =
-        Result.ok (#[] : OdinSlice U64) := by
-      unfold odinMakeDynSlice
-      have h0 : (0 : I64).toInt = 0 := rfl
-      have hlt1 : ¬ ((0 : I64) < (0 : I64)) := by decide
-      have hlt2 : ¬ (Int64.ofInt (miss_indices.size : Int) < (0 : I64)) := by
-        rw [Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat hmax, h0]; omega
-      simp [hlt1, hlt2]
-    rw [hmk, result_bind_ok]
-    unfold sliceLoop
-    have hnot_m : ¬ ((miss_indices.size : Int) > i64MaxInt) := by omega
-    simp only [hnot_m, ↓reduceIte]
-    rw [sliceLoopAux]
-    simp only [hne, ↓reduceDIte]
-    have hge_p : miss_indices[0]'hne >= (0 : I64) := Int64.le_iff_toInt_le.mpr hnn
-    simp only [hge_p, ↓reduceIte]
-    have hd : derefMut (none : Option uop_Batch_Analysis) = Result.ub "nil pointer dereference" := rfl
-    rw [hd, result_bind_ub, result_bind_ub, result_bind_ub, result_bind_ub]
-  · -- Bug M2: silent OOB collision with `#[]`
-    intro analysis badIdx dial rtt hatoms hoob
+    rfl
+  · intro analysis badIdx dial rtt hatoms hoob
     apply cut_jit_key_set_invariance analysis #[badIdx] #[] dial rtt hatoms (by simp [i64MaxInt]) (by decide)
     intro fp
     unfold inValidAtomFps
@@ -1058,59 +1034,209 @@ theorem cut_jit_key_real_bugs :
       omega
     · rintro ⟨idx, hmem, _⟩
       simp at hmem
-  · -- Bug M3: nil analysis + `[-1]` succeeds silently with empty-set hash
-    intro dial rtt
-    unfold cut_jit_key
-    have hsz1 : sliceLen (#[-1] : OdinSlice I64) = .ok (1 : I64) := by decide
-    have hmk : odinMakeDynSlice (0 : I64) (1 : I64) (0 : U64) = .ok (#[] : OdinSlice U64) := by decide
-    rw [hsz1, result_bind_ok]
+
+/-! ## Part 3: `write_sql_str_lit` & `emit_cte_hash_rel_sql` Exact Spec & Post-Fix SQLi-Freedom -/
+
+private theorem escapeQuoteBytes_allQuotesDoubled (q : U8) :
+    ∀ bs : List U8, AllQuotesDoubled q (escapeQuoteBytes q bs)
+  | [] => AllQuotesDoubled.nil
+  | c :: cs => by
+    unfold escapeQuoteBytes
+    by_cases h : c = q
+    · subst h; simp only [beq_self_eq_true, ↓reduceIte]
+      exact AllQuotesDoubled.pair (escapeQuoteBytes_allQuotesDoubled c cs)
+    · have hb : (c == q) = false := beq_false_of_ne h
+      simp only [hb, Bool.false_eq_true, ↓reduceIte]
+      exact AllQuotesDoubled.other h (escapeQuoteBytes_allQuotesDoubled q cs)
+
+private theorem rangeLoopNat_write_sql_str_lit (s : OdinString)
+    (hmax : (s.size : Int) ≤ i64MaxInt) :
+    ∀ (steps idx : Nat) (acc : List U8),
+      idx + steps = s.size →
+      rangeLoopNat (ρ := Option OdinString) (idx : Int) steps (some acc.toArray)
+        (fun (i : I64) (__bst_56 : Option OdinString) => do
+          let mut b : Option OdinString := __bst_56
+          if (← sliceGet s i) == (39 : U8) then do
+            let __sb_57 : OdinString := (← derefMut b)
+            b := some (__sb_57.push (39 : U8))
+          let __sb_58 : OdinString := (← derefMut b)
+          b := some (__sb_58.push (← sliceGet s i))
+          return LoopStep.cont b)
+      = .ok (.done (some (acc ++ escapeQuoteBytes (39 : U8) (s.toList.drop idx)).toArray)) := by
+  intro steps
+  induction steps with
+  | zero =>
+    intro idx acc hsum
+    have hnot : ¬ idx < s.size := by omega
+    rw [array_toList_drop_ge_nil s idx hnot]
+    simp [rangeLoopNat, escapeQuoteBytes]
+  | succ k ih =>
+    intro idx acc hsum
+    have hlt : idx < s.size := by omega
+    have hget : sliceGet s (Int64.ofInt (idx : Int)) = Result.ok (s[idx]'hlt) :=
+      sliceGet_of_toInt (int64_toInt_ofInt_nat (by omega)) hlt
+    rw [rangeLoopNat]
     dsimp only
-    rw [hmk, result_bind_ok]
-    unfold sliceLoop
-    have hnot1 : ¬ (((#[-1] : OdinSlice I64).size : Int) > i64MaxInt) := by decide
-    simp only [hnot1, ↓reduceIte]
-    rw [sliceLoopAux]
-    have h0lt : (0 : Nat) < (#[-1] : OdinSlice I64).size := by decide
-    simp only [h0lt, ↓reduceDIte]
-    have hneg : ¬ ((-1 : I64) >= (0 : I64)) := by decide
-    have helem0 : (#[-1] : OdinSlice I64)[0]'h0lt = (-1 : I64) := rfl
-    rw [helem0]
-    simp only [hneg, ↓reduceIte, result_bind_ok, result_pure, Bool.false_eq_true]
-    rw [sliceLoopAux]
-    have h1not : ¬ ((1 : Nat) < (#[-1] : OdinSlice I64).size) := by decide
-    simp only [h1not, ↓reduceDIte, result_bind_ok]
-    have hfnv_off : (-3750763034362895579 : U64) = fnvOffsetBasis := by decide
-    have htag := uop_hash_str_exact fnvOffsetBasis cutJitDomainTag (by decide)
-    dsimp only [cutJitDomainTag] at htag
-    rw [hfnv_off, htag, result_bind_ok]
-    rw [uop_hash_u64_exact, result_bind_ok]
-    rw [uop_hash_u64_exact, result_bind_ok]
-    have hsort0 : odinSliceSort (fun a b : U64 => decide (a < b)) (#[] : OdinSlice U64) = #[] := rfl
-    rw [hsort0]
-    have h0n : ¬ (((#[] : OdinSlice U64).size : Int) > i64MaxInt) := by decide
-    simp only [h0n, ↓reduceIte]
-    rw [sliceLoopAux]
-    have h0lt' : ¬ (0 < (#[] : OdinSlice U64).size) := by decide
-    simp only [h0lt', ↓reduceDIte, result_bind_ok]
-    unfold cutJitKeyBaseSpec cutJitDomainTag
-    cases dial <;> rfl
+    rw [hget, result_bind_ok]
+    have hnext : ((idx : Int) + 1) = ((idx + 1 : Nat) : Int) := by omega
+    rw [array_toList_drop_eq_cons s idx hlt]
+    by_cases hq : (s[idx]'hlt == (39 : U8)) = true
+    · simp only [hq, ↓reduceIte]
+      rw [derefMut_some, result_bind_ok, derefMut_some, result_bind_ok, result_bind_ok,
+          result_pure, result_bind_ok]
+      dsimp only
+      rw [toArray_push_eq, toArray_push_eq, hnext]
+      have hih := ih (idx + 1) ((acc ++ [39]) ++ [s[idx]'hlt]) (by omega)
+      rw [hih]
+      have hesc : escapeQuoteBytes (39 : U8) (s[idx]'hlt :: s.toList.drop (idx + 1)) =
+          (39 : U8) :: s[idx]'hlt :: escapeQuoteBytes (39 : U8) (s.toList.drop (idx + 1)) := by
+        simp [escapeQuoteBytes, hq]
+      rw [hesc]
+      simp only [List.append_assoc, List.cons_append, List.nil_append]
+    · have hqf : (s[idx]'hlt == (39 : U8)) = false := Bool.eq_false_iff.mpr hq
+      simp only [hqf, Bool.false_eq_true, ↓reduceIte]
+      rw [derefMut_some, result_bind_ok, result_bind_ok, result_pure, result_bind_ok]
+      dsimp only
+      rw [toArray_push_eq, hnext]
+      have hih := ih (idx + 1) (acc ++ [s[idx]'hlt]) (by omega)
+      rw [hih]
+      have hesc : escapeQuoteBytes (39 : U8) (s[idx]'hlt :: s.toList.drop (idx + 1)) =
+          s[idx]'hlt :: escapeQuoteBytes (39 : U8) (s.toList.drop (idx + 1)) := by
+        simp [escapeQuoteBytes, hqf]
+      rw [hesc]
+      simp only [List.append_assoc, List.cons_append, List.nil_append]
 
-/-! ## Part 3: `emit_cte_hash_rel_sql` Exact Spec & Machine-Proven Bugs -/
+private theorem write_sql_str_lit_exact (b s : OdinString) (hmax : (s.size : Int) ≤ i64MaxInt) :
+    write_sql_str_lit (some b) s = .ok (some (b ++ sqlStrLitSpec s)) := by
+  unfold write_sql_str_lit sqlStrLitSpec
+  dsimp +zetaHave only
+  rw [derefMut_some, result_bind_ok]
+  rw [sliceLen_ok s hmax, result_bind_ok]
+  unfold rangeLoop
+  have h0 : (0 : I64).toInt = 0 := rfl
+  rw [h0, int64_toInt_ofInt_nat hmax]
+  by_cases hpos : (0 : Int) < (s.size : Int)
+  · simp only [hpos, ↓reduceIte]
+    have hsub0 : ((s.size : Int) - 0).toNat = s.size := by omega
+    rw [hsub0, show (0 : Int) = ((0 : Nat) : Int) from rfl]
+    rw [show b.push (39 : U8) = (b.toList ++ [39]).toArray from by apply Array.toList_inj.mp; simp]
+    rw [rangeLoopNat_write_sql_str_lit s hmax s.size 0 (b.toList ++ [39]) (Nat.zero_add _)]
+    rw [result_bind_ok]
+    dsimp +zetaHave only
+    rw [derefMut_some, result_bind_ok, result_pure, List.drop_zero, toArray_push_eq]
+    congr 2
+    apply Array.toList_inj.mp
+    simp only [Array.toList_append, List.append_assoc, List.cons_append, List.nil_append]
+  · have hsz0 : s.size = 0 := by omega
+    have hnil : s.toList = [] := by
+      cases h : s.toList with
+      | nil => rfl
+      | cons _ _ => have := Array.length_toList (xs := s); rw [h] at this; simp at this; omega
+    simp only [hpos, ↓reduceIte, hnil, escapeQuoteBytes]
+    rw [result_bind_ok]
+    dsimp +zetaHave only
+    rw [derefMut_some, result_bind_ok, result_pure]
+    rfl
 
-/-- Unsupported dialects (`DUCKDB`, `MYSQL`, `CLICKHOUSE`) and empty `child_cols` are always rejected cleanly. -/
+private theorem sliceLoopAux_no_empty {ρ α : Type} (xs : OdinSlice OdinString) (st : α) (retVal : ρ)
+    (body : OdinString → I64 → α → Result (LoopStep α ρ))
+    (hbody : ∀ s i bst, body s i bst = if s == #[] then .ok (.ret retVal) else .ok (.cont bst)) :
+    ∀ (k idx : Nat),
+      xs.size - idx = k →
+      (∀ (j : Nat) (hj : j < xs.size), idx ≤ j → xs[j]'hj ≠ #[]) →
+      sliceLoopAux (ρ := ρ) xs idx st body = .ok (.done st) := by
+  intro k
+  induction k with
+  | zero =>
+    intro idx hk _
+    have hnot : ¬ idx < xs.size := by omega
+    unfold sliceLoopAux; simp [hnot]
+  | succ k' ih =>
+    intro idx hk hne
+    have hlt : idx < xs.size := by omega
+    have hne_i : (xs[idx]'hlt == #[]) = false := beq_false_of_ne (hne idx hlt (Nat.le_refl _))
+    rw [sliceLoopAux]
+    simp only [hlt, ↓reduceDIte, hbody, hne_i, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+    exact ih (idx + 1) (by omega) (fun j hj hge => hne j hj (by omega))
+
+private theorem sliceLoopAux_has_empty {ρ α : Type} (xs : OdinSlice OdinString) (st : α) (retVal : ρ)
+    (body : OdinString → I64 → α → Result (LoopStep α ρ))
+    (hbody : ∀ s i bst, body s i bst = if s == #[] then .ok (.ret retVal) else .ok (.cont bst)) :
+    ∀ (k idx : Nat),
+      xs.size - idx = k →
+      (∃ (j : Nat) (hj : j < xs.size), idx ≤ j ∧ xs[j]'hj = #[]) →
+      sliceLoopAux (ρ := ρ) xs idx st body = .ok (.ret retVal) := by
+  intro k
+  induction k with
+  | zero =>
+    intro idx hk ⟨j, hj, hge, _⟩
+    omega
+  | succ k' ih =>
+    intro idx hk ⟨j, hj, hge, heq⟩
+    have hlt : idx < xs.size := by omega
+    rw [sliceLoopAux]
+    simp only [hlt, ↓reduceDIte, hbody]
+    by_cases hhere : xs[idx]'hlt = #[]
+    · simp [hhere, result_bind_ok]
+    · have hne_i : (xs[idx]'hlt == #[]) = false := beq_false_of_ne hhere
+      simp only [hne_i, Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+      have hjgt : idx + 1 ≤ j := by
+        have hjne : idx ≠ j := fun h => hhere (h ▸ heq)
+        omega
+      exact ih (idx + 1) (by omega) ⟨j, hj, hjgt, heq⟩
+
+/-- Unsupported dialects (`DUCKDB`, `MYSQL`, `CLICKHOUSE`), empty `child_cols`, any empty required
+    metadata (`parent_sql`, `parent_col`, `rel_alias`, `child_table`, `child_fk`), and any empty
+    entry inside `child_cols` are all rejected cleanly with `.ok (#[], false)`. -/
 theorem emit_cte_hash_rel_sql_rejects_unsupported_and_empty (spec : Cte_Hash_Rel_Spec) :
     emit_cte_hash_rel_sql spec .DUCKDB = .ok (#[], false) ∧
     emit_cte_hash_rel_sql spec .MYSQL = .ok (#[], false) ∧
     emit_cte_hash_rel_sql spec .CLICKHOUSE = .ok (#[], false) ∧
-    (spec.child_cols = #[] → ∀ d : dialect_Dialect, emit_cte_hash_rel_sql spec d = .ok (#[], false)) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+    (spec.child_cols = #[] → ∀ d : dialect_Dialect, emit_cte_hash_rel_sql spec d = .ok (#[], false)) ∧
+    ((spec.child_cols.size : Int) ≤ i64MaxInt →
+      (spec.parent_sql = #[] ∨ spec.parent_col = #[] ∨ spec.rel_alias = #[] ∨
+       spec.child_table = #[] ∨ spec.child_fk = #[] ∨
+       ∃ (j : Nat) (hj : j < spec.child_cols.size), spec.child_cols[j]'hj = #[]) →
+      ∀ d : dialect_Dialect, emit_cte_hash_rel_sql spec d = .ok (#[], false)) := by
+  have h0ok : sliceLen (#[] : OdinSlice OdinString) = .ok (0 : I64) := by decide
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · unfold emit_cte_hash_rel_sql; rfl
   · unfold emit_cte_hash_rel_sql; rfl
   · unfold emit_cte_hash_rel_sql; rfl
   · intro hempty d
     unfold emit_cte_hash_rel_sql
-    have h0ok : sliceLen (#[] : OdinSlice OdinString) = .ok (0 : I64) := by decide
     cases d <;> simp [hempty, h0ok, result_bind_ok, result_pure]
+  · intro hcl hbad d
+    have hrun : (d = .POSTGRES ∨ d = .SQLITE) → emit_cte_hash_rel_sql spec d = .ok (#[], false) := by
+      intro hd
+      unfold emit_cte_hash_rel_sql
+      have hdf : ((d != dialect_Dialect.POSTGRES) && (d != dialect_Dialect.SQLITE)) = false := by
+        rcases hd with rfl | rfl <;> rfl
+      rw [hdf]
+      simp only [Bool.false_eq_true, ↓reduceIte, sliceLen_ok spec.child_cols hcl, result_bind_ok, result_pure]
+      rcases hbad with h1 | h2 | h3 | h4 | h5 | ⟨j, hj, h6⟩
+      · simp [h1]
+      · simp [h2]
+      · simp [h3]
+      · simp [h4]
+      · simp [h5]
+      · cases hguard : (((((Int64.ofInt (spec.child_cols.size : Int) == (0 : I64)) || (spec.parent_sql == #[])) ||
+            (spec.parent_col == #[])) || (spec.rel_alias == #[])) || (spec.child_table == #[])) || (spec.child_fk == #[])
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          unfold sliceLoop
+          have hnot : ¬ ((spec.child_cols.size : Int) > i64MaxInt) := by omega
+          simp only [hnot, ↓reduceIte]
+          rw [sliceLoopAux_has_empty spec.child_cols (false, (#[] : OdinString)) ((#[] : OdinString), false) _
+            (fun s _ bst => by cases hs : (s == #[]) <;> simp)
+            spec.child_cols.size 0 (Nat.sub_zero _) ⟨j, hj, Nat.zero_le _, h6⟩]
+          rfl
+        · simp
+    cases d with
+    | SQLITE => exact hrun (Or.inr rfl)
+    | POSTGRES => exact hrun (Or.inl rfl)
+    | DUCKDB => unfold emit_cte_hash_rel_sql; rfl
+    | MYSQL => unfold emit_cte_hash_rel_sql; rfl
+    | CLICKHOUSE => unfold emit_cte_hash_rel_sql; rfl
 
 private theorem sliceLoopAux_cte_pg (cols : OdinSlice OdinString)
     (ok_v : OdinBool) (q_alias q_child q_fk q_pk sql_str : OdinString)
@@ -1120,19 +1246,21 @@ private theorem sliceLoopAux_cte_pg (cols : OdinSlice OdinString)
     ∀ (k idx : Nat) (b : OdinString),
       cols.size - idx = k →
       sliceLoopAux (ρ := OdinString × OdinBool) cols idx (b, ok_v, q_alias, q_child, q_fk, q_pk, sql_str)
-        (fun (col : OdinString) (i : I64) (__bst_48 : (OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
-          let (__bst_48_b, __bst_48_ok, __bst_48_q_alias, __bst_48_q_child, __bst_48_q_fk, __bst_48_q_pk, __bst_48_sql_str) := __bst_48
-          let mut b : OdinString := __bst_48_b
-          let mut ok : OdinBool := __bst_48_ok
-          let mut q_alias : OdinString := __bst_48_q_alias
-          let mut q_child : OdinString := __bst_48_q_child
-          let mut q_fk : OdinString := __bst_48_q_fk
-          let mut q_pk : OdinString := __bst_48_q_pk
-          let mut sql_str : OdinString := __bst_48_sql_str
+        (fun (col : OdinString) (i : I64) (__bst_53 : (OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
+          let (__bst_53_b, __bst_53_ok, __bst_53_q_alias, __bst_53_q_child, __bst_53_q_fk, __bst_53_q_pk, __bst_53_sql_str) := __bst_53
+          let mut b : OdinString := __bst_53_b
+          let mut ok : OdinBool := __bst_53_ok
+          let mut q_alias : OdinString := __bst_53_q_alias
+          let mut q_child : OdinString := __bst_53_q_child
+          let mut q_fk : OdinString := __bst_53_q_fk
+          let mut q_pk : OdinString := __bst_53_q_pk
+          let mut sql_str : OdinString := __bst_53_sql_str
           if (i > (0 : I64)) then do
             b := b ++ ((#[(44 : U8), (32 : U8)] : OdinString))
-          let __sbf_49 : OdinString := (← odinStringConcatenate (#[(#[(39 : U8)] : OdinString), col, (#[(39 : U8), (44 : U8), (32 : U8)] : OdinString), (← dialect_quote_ident (col) (dialect_Dialect.POSTGRES))] : (OdinSlice OdinString)))
-          b := b ++ __sbf_49
+          let __mupd_62 := (← write_sql_str_lit (some b) col)
+          b := (← derefMut __mupd_62)
+          b := b ++ ((#[(44 : U8), (32 : U8)] : OdinString))
+          b := b ++ ((← dialect_quote_ident col dialect_Dialect.POSTGRES))
           return LoopStep.cont (b, ok, q_alias, q_child, q_fk, q_pk, sql_str))
       = .ok (.done (
           (if idx = 0 then
@@ -1160,16 +1288,6 @@ private theorem sliceLoopAux_cte_pg (cols : OdinSlice OdinString)
     have hlt : idx < cols.size := by omega
     obtain ⟨hascii, hsz⟩ := hcols_ok idx hlt
     have hq := dialect_quote_ident_exact (cols[idx]'hlt) .POSTGRES hascii (by omega)
-    have hqsz := quoteIdentSpec_size_le (cols[idx]'hlt) .POSTGRES
-    have hcat : odinStringConcatenate #[sSingleQuote, cols[idx]'hlt, sQuoteCommaSpace, quoteIdentSpec (cols[idx]'hlt) .POSTGRES] =
-        .ok (pgJsonPairSpec (cols[idx]'hlt) .POSTGRES) := by
-      have h := odinStringConcatenate_exact #[sSingleQuote, cols[idx]'hlt, sQuoteCommaSpace, quoteIdentSpec (cols[idx]'hlt) .POSTGRES]
-        (by simp) (by simp [i64MaxInt]) (by
-          simp only [List.foldl_cons, List.foldl_nil, Array.empty_append, Array.size_append]
-          have h1 : sSingleQuote.size = 1 := rfl
-          have h2 : sQuoteCommaSpace.size = 3 := rfl
-          omega)
-      rw [h]; simp [pgJsonPairSpec]
     rw [sliceLoopAux]
     simp only [hlt, ↓reduceDIte]
     let p0 := pgJsonPairSpec (cols[idx]'hlt) .POSTGRES
@@ -1177,11 +1295,12 @@ private theorem sliceLoopAux_cte_pg (cols : OdinSlice OdinString)
     | zero =>
       have hng : ¬ (Int64.ofInt ((0 : Nat) : Int) > (0 : I64)) := by decide
       simp only [hng, ↓reduceIte]
-      rw [hq, result_bind_ok]
-      rw [show odinStringConcatenate #[#[39], cols[0]'hlt, #[39, 44, 32], quoteIdentSpec (cols[0]'hlt) .POSTGRES] =
-        Result.ok p0 from hcat, result_bind_ok]
-      rw [result_pure, result_bind_ok]
+      rw [write_sql_str_lit_exact b (cols[0]'hlt) (by omega), result_bind_ok, derefMut_some, result_bind_ok]
+      rw [hq, result_bind_ok, result_pure, result_bind_ok]
       dsimp only
+      have happ : ((b ++ sqlStrLitSpec (cols[0]'hlt)) ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ quoteIdentSpec (cols[0]'hlt) .POSTGRES = b ++ p0 := by
+        unfold p0 pgJsonPairSpec sCommaSpace; simp only [Array.append_assoc]
+      rw [happ]
       have hih := ih 1 (b ++ p0) (by omega)
       dsimp only at hih
       rw [hih]
@@ -1209,17 +1328,17 @@ private theorem sliceLoopAux_cte_pg (cols : OdinSlice OdinString)
       have hgt : Int64.ofInt ((m + 1 : Nat) : Int) > (0 : I64) :=
         Int64.lt_iff_toInt_lt.mpr (by rw [int64_toInt_ofInt_nat (by omega)]; change (0 : Int) < _; omega)
       simp only [hgt, ↓reduceIte]
-      rw [hq, result_bind_ok]
-      rw [show odinStringConcatenate #[#[39], cols[m + 1]'hlt, #[39, 44, 32], quoteIdentSpec (cols[m + 1]'hlt) .POSTGRES] =
-        Result.ok p0 from hcat, result_bind_ok]
-      rw [result_pure, result_bind_ok]
+      rw [write_sql_str_lit_exact (b ++ (#[(44 : U8), (32 : U8)] : OdinString)) (cols[m + 1]'hlt) (by omega), result_bind_ok, derefMut_some, result_bind_ok]
+      rw [hq, result_bind_ok, result_pure, result_bind_ok]
       dsimp only
+      have happ : (((b ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ sqlStrLitSpec (cols[m + 1]'hlt)) ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ quoteIdentSpec (cols[m + 1]'hlt) .POSTGRES = (b ++ sCommaSpace) ++ p0 := by
+        unfold p0 pgJsonPairSpec sCommaSpace; simp only [Array.append_assoc]
+      rw [happ]
       have hih := ih (m + 2) (b ++ sCommaSpace ++ p0) (by omega)
-      dsimp only [sCommaSpace] at hih
+      dsimp only at hih
       rw [hih]
       simp only [Nat.succ_ne_zero, ↓reduceIte]
       rw [array_toList_drop_eq_cons cols (m + 1) hlt, List.map_cons, List.foldl_cons]
-      rfl
 
 private theorem sliceLoopAux_cte_sq (cols : OdinSlice OdinString)
     (ok_v : OdinBool) (q_alias q_child q_fk q_pk sql_str : OdinString)
@@ -1229,19 +1348,21 @@ private theorem sliceLoopAux_cte_sq (cols : OdinSlice OdinString)
     ∀ (k idx : Nat) (b : OdinString),
       cols.size - idx = k →
       sliceLoopAux (ρ := OdinString × OdinBool) cols idx (b, ok_v, q_alias, q_child, q_fk, q_pk, sql_str)
-        (fun (col : OdinString) (i : I64) (__bst_56 : (OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
-          let (__bst_56_b, __bst_56_ok, __bst_56_q_alias, __bst_56_q_child, __bst_56_q_fk, __bst_56_q_pk, __bst_56_sql_str) := __bst_56
-          let mut b : OdinString := __bst_56_b
-          let mut ok : OdinBool := __bst_56_ok
-          let mut q_alias : OdinString := __bst_56_q_alias
-          let mut q_child : OdinString := __bst_56_q_child
-          let mut q_fk : OdinString := __bst_56_q_fk
-          let mut q_pk : OdinString := __bst_56_q_pk
-          let mut sql_str : OdinString := __bst_56_sql_str
+        (fun (col : OdinString) (i : I64) (__bst_69 : (OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
+          let (__bst_69_b, __bst_69_ok, __bst_69_q_alias, __bst_69_q_child, __bst_69_q_fk, __bst_69_q_pk, __bst_69_sql_str) := __bst_69
+          let mut b : OdinString := __bst_69_b
+          let mut ok : OdinBool := __bst_69_ok
+          let mut q_alias : OdinString := __bst_69_q_alias
+          let mut q_child : OdinString := __bst_69_q_child
+          let mut q_fk : OdinString := __bst_69_q_fk
+          let mut q_pk : OdinString := __bst_69_q_pk
+          let mut sql_str : OdinString := __bst_69_sql_str
           if (i > (0 : I64)) then do
             b := b ++ ((#[(44 : U8), (32 : U8)] : OdinString))
-          let __sbf_57 : OdinString := (← odinStringConcatenate (#[(#[(39 : U8)] : OdinString), col, (#[(39 : U8), (44 : U8), (32 : U8), (95 : U8), (99 : U8), (46 : U8)] : OdinString), (← dialect_quote_ident (col) (dialect_Dialect.SQLITE))] : (OdinSlice OdinString)))
-          b := b ++ __sbf_57
+          let __mupd_70 := (← write_sql_str_lit (some b) col)
+          b := (← derefMut __mupd_70)
+          b := b ++ ((#[(44 : U8), (32 : U8), (95 : U8), (99 : U8), (46 : U8)] : OdinString))
+          b := b ++ ((← dialect_quote_ident col dialect_Dialect.SQLITE))
           return LoopStep.cont (b, ok, q_alias, q_child, q_fk, q_pk, sql_str))
       = .ok (.done (
           (if idx = 0 then
@@ -1269,16 +1390,6 @@ private theorem sliceLoopAux_cte_sq (cols : OdinSlice OdinString)
     have hlt : idx < cols.size := by omega
     obtain ⟨hascii, hsz⟩ := hcols_ok idx hlt
     have hq := dialect_quote_ident_exact (cols[idx]'hlt) .SQLITE hascii (by omega)
-    have hqsz := quoteIdentSpec_size_le (cols[idx]'hlt) .SQLITE
-    have hcat : odinStringConcatenate #[sSingleQuote, cols[idx]'hlt, sQuoteCommaSpaceC, quoteIdentSpec (cols[idx]'hlt) .SQLITE] =
-        .ok (sqJsonPairSpec (cols[idx]'hlt) .SQLITE) := by
-      have h := odinStringConcatenate_exact #[sSingleQuote, cols[idx]'hlt, sQuoteCommaSpaceC, quoteIdentSpec (cols[idx]'hlt) .SQLITE]
-        (by simp) (by simp [i64MaxInt]) (by
-          simp only [List.foldl_cons, List.foldl_nil, Array.empty_append, Array.size_append]
-          have h1 : sSingleQuote.size = 1 := rfl
-          have h2 : sQuoteCommaSpaceC.size = 6 := rfl
-          omega)
-      rw [h]; simp [sqJsonPairSpec]
     rw [sliceLoopAux]
     simp only [hlt, ↓reduceDIte]
     let p0 := sqJsonPairSpec (cols[idx]'hlt) .SQLITE
@@ -1286,11 +1397,12 @@ private theorem sliceLoopAux_cte_sq (cols : OdinSlice OdinString)
     | zero =>
       have hng : ¬ (Int64.ofInt ((0 : Nat) : Int) > (0 : I64)) := by decide
       simp only [hng, ↓reduceIte]
-      rw [hq, result_bind_ok]
-      rw [show odinStringConcatenate #[#[39], cols[0]'hlt, #[39, 44, 32, 95, 99, 46], quoteIdentSpec (cols[0]'hlt) .SQLITE] =
-        Result.ok p0 from hcat, result_bind_ok]
-      rw [result_pure, result_bind_ok]
+      rw [write_sql_str_lit_exact b (cols[0]'hlt) (by omega), result_bind_ok, derefMut_some, result_bind_ok]
+      rw [hq, result_bind_ok, result_pure, result_bind_ok]
       dsimp only
+      have happ : ((b ++ sqlStrLitSpec (cols[0]'hlt)) ++ (#[(44 : U8), (32 : U8), (95 : U8), (99 : U8), (46 : U8)] : OdinString)) ++ quoteIdentSpec (cols[0]'hlt) .SQLITE = b ++ p0 := by
+        unfold p0 sqJsonPairSpec sCommaSpaceC; simp only [Array.append_assoc]
+      rw [happ]
       have hih := ih 1 (b ++ p0) (by omega)
       dsimp only at hih
       rw [hih]
@@ -1318,17 +1430,17 @@ private theorem sliceLoopAux_cte_sq (cols : OdinSlice OdinString)
       have hgt : Int64.ofInt ((m + 1 : Nat) : Int) > (0 : I64) :=
         Int64.lt_iff_toInt_lt.mpr (by rw [int64_toInt_ofInt_nat (by omega)]; change (0 : Int) < _; omega)
       simp only [hgt, ↓reduceIte]
-      rw [hq, result_bind_ok]
-      rw [show odinStringConcatenate #[#[39], cols[m + 1]'hlt, #[39, 44, 32, 95, 99, 46], quoteIdentSpec (cols[m + 1]'hlt) .SQLITE] =
-        Result.ok p0 from hcat, result_bind_ok]
-      rw [result_pure, result_bind_ok]
+      rw [write_sql_str_lit_exact (b ++ (#[(44 : U8), (32 : U8)] : OdinString)) (cols[m + 1]'hlt) (by omega), result_bind_ok, derefMut_some, result_bind_ok]
+      rw [hq, result_bind_ok, result_pure, result_bind_ok]
       dsimp only
+      have happ : (((b ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ sqlStrLitSpec (cols[m + 1]'hlt)) ++ (#[(44 : U8), (32 : U8), (95 : U8), (99 : U8), (46 : U8)] : OdinString)) ++ quoteIdentSpec (cols[m + 1]'hlt) .SQLITE = (b ++ sCommaSpace) ++ p0 := by
+        unfold p0 sqJsonPairSpec sCommaSpace sCommaSpaceC; simp only [Array.append_assoc]
+      rw [happ]
       have hih := ih (m + 2) (b ++ sCommaSpace ++ p0) (by omega)
-      dsimp only [sCommaSpace] at hih
+      dsimp only at hih
       rw [hih]
       simp only [Nat.succ_ne_zero, ↓reduceIte]
       rw [array_toList_drop_eq_cons cols (m + 1) hlt, List.map_cons, List.foldl_cons]
-      rfl
 
 private theorem cte_pg_tail_false (b0 a1 tbl a2 fk a3 pk a4 a5 a6 al a7 : OdinString) :
     ((((b0.push 41 ++ a1) ++ tbl) ++
@@ -1371,6 +1483,15 @@ private theorem cte_sq_tail_true (b0 a1 tbl a2 fk a3 pk a4 a0 ord a5 a6 a7 al a8
         a7) ++ al) ++ a8) ++ pk := by
   simp only [Array.append_assoc]
 
+private theorem odinStringConcatenate_2 (a b : OdinString)
+    (hsz : (a.size + b.size : Int) ≤ i64MaxInt) :
+    odinStringConcatenate #[a, b] = .ok (a ++ b) := by
+  have h := odinStringConcatenate_exact #[a, b]
+    (by simp) (by simp [i64MaxInt]) (by
+      simp only [List.foldl_cons, List.foldl_nil, Array.empty_append, Array.size_append]
+      omega)
+  simpa only [List.toList_toArray, List.foldl_cons, List.foldl_nil, Array.empty_append] using h
+
 private theorem odinStringConcatenate_3 (a b c : OdinString)
     (hsz : (a.size + b.size + c.size : Int) ≤ i64MaxInt) :
     odinStringConcatenate #[a, b, c] = .ok ((a ++ b) ++ c) := by
@@ -1410,11 +1531,14 @@ private theorem odinStringConcatenate_7 (a b c d e f g : OdinString)
 private theorem emit_cte_hash_rel_sql_exact_pg (spec : Cte_Hash_Rel_Spec)
     (hne : 0 < spec.child_cols.size)
     (hcols_len : (spec.child_cols.size : Int) ≤ i64MaxInt)
+    (hne_meta : spec.parent_sql ≠ #[] ∧ spec.parent_col ≠ #[] ∧ spec.rel_alias ≠ #[] ∧
+      spec.child_table ≠ #[] ∧ spec.child_fk ≠ #[])
     (h_child : isAsciiStr spec.child_table ∧ (spec.child_table.size : Int) ≤ i64MaxInt)
     (h_fk : isAsciiStr spec.child_fk ∧ (4 * spec.child_fk.size + 2 * spec.parent_col.size + 128 : Int) ≤ i64MaxInt)
     (h_pk : isAsciiStr spec.parent_col ∧ (2 * spec.parent_col.size + 2 * spec.rel_alias.size + 128 : Int) ≤ i64MaxInt)
     (h_alias : isAsciiStr spec.rel_alias ∧ (spec.rel_alias.size : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < spec.child_cols.size),
+      spec.child_cols[j]'hj ≠ #[] ∧
       isAsciiStr (spec.child_cols[j]'hj) ∧ (3 * (spec.child_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
     emit_cte_hash_rel_sql spec .POSTGRES = Result.ok (emitCteHashRelSqlSpec spec .POSTGRES, true) := by
   unfold emit_cte_hash_rel_sql emitCteHashRelSqlSpec
@@ -1427,6 +1551,11 @@ private theorem emit_cte_hash_rel_sql_exact_pg (spec : Cte_Hash_Rel_Spec)
     rw [int64_toInt_ofInt_nat hcols_len] at h1
     have h0 : (0 : I64).toInt = 0 := rfl
     omega
+  have hm1 : (spec.parent_sql == #[]) = false := beq_false_of_ne hne_meta.1
+  have hm2 : (spec.parent_col == #[]) = false := beq_false_of_ne hne_meta.2.1
+  have hm3 : (spec.rel_alias == #[]) = false := beq_false_of_ne hne_meta.2.2.1
+  have hm4 : (spec.child_table == #[]) = false := beq_false_of_ne hne_meta.2.2.2.1
+  have hm5 : (spec.child_fk == #[]) = false := beq_false_of_ne hne_meta.2.2.2.2
   have hqc := dialect_quote_ident_exact spec.child_table .POSTGRES h_child.1 h_child.2
   have hqfk := dialect_quote_ident_exact spec.child_fk .POSTGRES h_fk.1 (by omega)
   have hqpk := dialect_quote_ident_exact spec.parent_col .POSTGRES h_pk.1 (by omega)
@@ -1436,13 +1565,20 @@ private theorem emit_cte_hash_rel_sql_exact_pg (spec : Cte_Hash_Rel_Spec)
   have hqa_sz := quoteIdentSpec_size_le spec.rel_alias .POSTGRES
   have hnot_c : ¬ ((spec.child_cols.size : Int) > i64MaxInt) := by omega
   simp only [bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hlen0, hne0,
-    hqc, hqfk, hqpk, hqa, result_bind_ok, beq_self_eq_true, Array.empty_append]
+    hm1, hm2, hm3, hm4, hm5, result_bind_ok]
+  have hp_false : (pure false : Result Bool) = Result.ok false := rfl
+  simp only [hp_false, result_bind_ok, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   unfold sliceLoop
   simp only [hnot_c, ↓reduceIte]
+  rw [sliceLoopAux_no_empty spec.child_cols (false, (#[] : OdinString)) ((#[] : OdinString), false) _
+    (fun s _ bst => by cases hs : (s == #[]) <;> simp [result_pure])
+    spec.child_cols.size 0 (Nat.sub_zero _) (fun j hj _ => (hcols_ok j hj).1), result_bind_ok]
+  dsimp only
+  simp only [hqc, hqfk, hqpk, hqa, result_bind_ok, beq_self_eq_true, Array.empty_append, ↓reduceIte]
   have hloop := sliceLoopAux_cte_pg spec.child_cols false
     (quoteIdentSpec spec.rel_alias .POSTGRES) (quoteIdentSpec spec.child_table .POSTGRES)
     (quoteIdentSpec spec.child_fk .POSTGRES) (quoteIdentSpec spec.parent_col .POSTGRES) #[]
-    hcols_len hcols_ok spec.child_cols.size 0
+    hcols_len (fun j hj => (hcols_ok j hj).2) spec.child_cols.size 0
     (((((sWithP ++ spec.parent_sql) ++ sAggSelect) ++ quoteIdentSpec spec.child_fk .POSTGRES) ++ sAsFkComma) ++ sPgJsonbAggOpen)
     (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop
@@ -1469,7 +1605,7 @@ private theorem emit_cte_hash_rel_sql_exact_pg (spec : Cte_Hash_Rel_Spec)
     dsimp only [sWithP, sAggSelect, sAsFkComma, sPgJsonbAggOpen, sPgAsItemsFrom,
       sSpaceWhereSpace, sInSelect, sFromPGroupBy, sCloseParenSpace, sPgOuterSelect, sOuterFromLeftJoin]
     exact congrArg (fun x => Result.ok (x, true)) (cte_pg_tail_false _ _ _ _ _ _ _ _ _ _ _ _)
-  · simp only [Bool.false_eq_true, ↓reduceIte, hcat1, hcat2, result_bind_ok, result_pure]
+  · simp only [↓reduceIte, hcat1, hcat2, result_bind_ok, result_pure]
     dsimp only [sWithP, sAggSelect, sAsFkComma, sPgJsonbAggOpen, sSpaceOrderBySpace, sPgAsItemsFrom,
       sSpaceWhereSpace, sInSelect, sFromPGroupBy, sCloseParenSpace, sPgOuterSelect, sOuterFromLeftJoin]
     exact congrArg (fun x => Result.ok (x, true)) (cte_pg_tail_true _ _ _ _ _ _ _ _ _ _ _ _ _ _)
@@ -1477,11 +1613,14 @@ private theorem emit_cte_hash_rel_sql_exact_pg (spec : Cte_Hash_Rel_Spec)
 private theorem emit_cte_hash_rel_sql_exact_sq (spec : Cte_Hash_Rel_Spec)
     (hne : 0 < spec.child_cols.size)
     (hcols_len : (spec.child_cols.size : Int) ≤ i64MaxInt)
+    (hne_meta : spec.parent_sql ≠ #[] ∧ spec.parent_col ≠ #[] ∧ spec.rel_alias ≠ #[] ∧
+      spec.child_table ≠ #[] ∧ spec.child_fk ≠ #[])
     (h_child : isAsciiStr spec.child_table ∧ (spec.child_table.size : Int) ≤ i64MaxInt)
     (h_fk : isAsciiStr spec.child_fk ∧ (4 * spec.child_fk.size + 2 * spec.parent_col.size + 128 : Int) ≤ i64MaxInt)
     (h_pk : isAsciiStr spec.parent_col ∧ (2 * spec.parent_col.size + 2 * spec.rel_alias.size + 128 : Int) ≤ i64MaxInt)
     (h_alias : isAsciiStr spec.rel_alias ∧ (spec.rel_alias.size : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < spec.child_cols.size),
+      spec.child_cols[j]'hj ≠ #[] ∧
       isAsciiStr (spec.child_cols[j]'hj) ∧ (3 * (spec.child_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
     emit_cte_hash_rel_sql spec .SQLITE = Result.ok (emitCteHashRelSqlSpec spec .SQLITE, true) := by
   unfold emit_cte_hash_rel_sql emitCteHashRelSqlSpec
@@ -1494,6 +1633,11 @@ private theorem emit_cte_hash_rel_sql_exact_sq (spec : Cte_Hash_Rel_Spec)
     rw [int64_toInt_ofInt_nat hcols_len] at h1
     have h0 : (0 : I64).toInt = 0 := rfl
     omega
+  have hm1 : (spec.parent_sql == #[]) = false := beq_false_of_ne hne_meta.1
+  have hm2 : (spec.parent_col == #[]) = false := beq_false_of_ne hne_meta.2.1
+  have hm3 : (spec.rel_alias == #[]) = false := beq_false_of_ne hne_meta.2.2.1
+  have hm4 : (spec.child_table == #[]) = false := beq_false_of_ne hne_meta.2.2.2.1
+  have hm5 : (spec.child_fk == #[]) = false := beq_false_of_ne hne_meta.2.2.2.2
   have hqc := dialect_quote_ident_exact spec.child_table .SQLITE h_child.1 h_child.2
   have hqfk := dialect_quote_ident_exact spec.child_fk .SQLITE h_fk.1 (by omega)
   have hqpk := dialect_quote_ident_exact spec.parent_col .SQLITE h_pk.1 (by omega)
@@ -1503,15 +1647,22 @@ private theorem emit_cte_hash_rel_sql_exact_sq (spec : Cte_Hash_Rel_Spec)
   have hqa_sz := quoteIdentSpec_size_le spec.rel_alias .SQLITE
   have hnot_c : ¬ ((spec.child_cols.size : Int) > i64MaxInt) := by omega
   simp only [bne_self_eq_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hlen0, hne0,
-    hqc, hqfk, hqpk, hqa, result_bind_ok, Array.empty_append]
-  have hnotpg : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
-  simp only [hnotpg, Bool.false_eq_true, ↓reduceIte]
+    hm1, hm2, hm3, hm4, hm5, result_bind_ok]
+  have hp_false : (pure false : Result Bool) = Result.ok false := rfl
+  simp only [hp_false, result_bind_ok, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   unfold sliceLoop
   simp only [hnot_c, ↓reduceIte]
+  rw [sliceLoopAux_no_empty spec.child_cols (false, (#[] : OdinString)) ((#[] : OdinString), false) _
+    (fun s _ bst => by cases hs : (s == #[]) <;> simp [result_pure])
+    spec.child_cols.size 0 (Nat.sub_zero _) (fun j hj _ => (hcols_ok j hj).1), result_bind_ok]
+  dsimp only
+  simp only [hqc, hqfk, hqpk, hqa, result_bind_ok, Array.empty_append]
+  have hnotpg : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
+  simp only [hnotpg, Bool.false_eq_true, ↓reduceIte]
   have hloop := sliceLoopAux_cte_sq spec.child_cols false
     (quoteIdentSpec spec.rel_alias .SQLITE) (quoteIdentSpec spec.child_table .SQLITE)
     (quoteIdentSpec spec.child_fk .SQLITE) (quoteIdentSpec spec.parent_col .SQLITE) #[]
-    hcols_len hcols_ok spec.child_cols.size 0
+    hcols_len (fun j hj => (hcols_ok j hj).2) spec.child_cols.size 0
     (((((sWithP ++ spec.parent_sql) ++ sAggSelect) ++ quoteIdentSpec spec.child_fk .SQLITE) ++ sAsFkComma) ++ sSqJsonGroupOpen)
     (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop
@@ -1543,27 +1694,31 @@ private theorem emit_cte_hash_rel_sql_exact_sq (spec : Cte_Hash_Rel_Spec)
       sSpaceWhereSpace, sInSelect, sFromPClose, sSqCloseGroupBy, sCloseParenSpace,
       sSqOuterSelect, sOuterFromLeftJoin]
     exact congrArg (fun x => Result.ok (x, true)) (cte_sq_tail_false _ _ _ _ _ _ _ _ _ _ _ _ _)
-  · simp only [Bool.false_eq_true, ↓reduceIte, hcat2, hcat3, result_bind_ok, result_pure]
+  · simp only [↓reduceIte, hcat2, hcat3, result_bind_ok, result_pure]
     dsimp only [sWithP, sAggSelect, sAsFkComma, sSqJsonGroupOpen, sSqAsItemsFromSub,
       sSpaceWhereSpace, sInSelect, sFromPClose, sSpaceOrderBySpace, sSqCloseGroupBy, sCloseParenSpace,
       sSqOuterSelect, sOuterFromLeftJoin]
     exact congrArg (fun x => Result.ok (x, true)) (cte_sq_tail_true _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
 
-/-- Exact specification for `miss_fuse.odin:emit_cte_hash_rel_sql` on PostgreSQL and SQLite. -/
+/-- Exact specification for patched `miss_fuse.odin:emit_cte_hash_rel_sql` on PostgreSQL and SQLite
+    with single-quote escaping (`write_sql_str_lit`) and non-empty metadata validation. -/
 theorem emit_cte_hash_rel_sql_exact (spec : Cte_Hash_Rel_Spec) (dial : dialect_Dialect)
     (hdial : dial = .POSTGRES ∨ dial = .SQLITE)
     (hne : 0 < spec.child_cols.size)
     (hcols_len : (spec.child_cols.size : Int) ≤ i64MaxInt)
+    (hne_meta : spec.parent_sql ≠ #[] ∧ spec.parent_col ≠ #[] ∧ spec.rel_alias ≠ #[] ∧
+      spec.child_table ≠ #[] ∧ spec.child_fk ≠ #[])
     (h_child : isAsciiStr spec.child_table ∧ (spec.child_table.size : Int) ≤ i64MaxInt)
     (h_fk : isAsciiStr spec.child_fk ∧ (4 * spec.child_fk.size + 2 * spec.parent_col.size + 128 : Int) ≤ i64MaxInt)
     (h_pk : isAsciiStr spec.parent_col ∧ (2 * spec.parent_col.size + 2 * spec.rel_alias.size + 128 : Int) ≤ i64MaxInt)
     (h_alias : isAsciiStr spec.rel_alias ∧ (spec.rel_alias.size : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < spec.child_cols.size),
+      spec.child_cols[j]'hj ≠ #[] ∧
       isAsciiStr (spec.child_cols[j]'hj) ∧ (3 * (spec.child_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
     emit_cte_hash_rel_sql spec dial = Result.ok (emitCteHashRelSqlSpec spec dial, true) := by
   rcases hdial with rfl | rfl
-  · exact emit_cte_hash_rel_sql_exact_pg spec hne hcols_len h_child h_fk h_pk h_alias hcols_ok
-  · exact emit_cte_hash_rel_sql_exact_sq spec hne hcols_len h_child h_fk h_pk h_alias hcols_ok
+  · exact emit_cte_hash_rel_sql_exact_pg spec hne hcols_len hne_meta h_child h_fk h_pk h_alias hcols_ok
+  · exact emit_cte_hash_rel_sql_exact_sq spec hne hcols_len hne_meta h_child h_fk h_pk h_alias hcols_ok
 
 private theorem isAscii_of_all (s : OdinString)
     (h : s.toList.all (fun b => b < (128 : U8)) = true) : isAsciiStr s := by
@@ -1587,54 +1742,50 @@ private theorem hasSubstringAt_append_prefix (mid suf : OdinString) :
   have h := hasSubstringAt_append_middle #[] mid suf
   simpa using h
 
+private theorem isAsciiStr_append {a b : OdinString} (ha : isAsciiStr a) (hb : isAsciiStr b) :
+    isAsciiStr (a ++ b) := by
+  intro j hj
+  by_cases hlt : j < a.size
+  · rw [Array.getElem_append_left hlt]; exact ha j hlt
+  · rw [Array.getElem_append_right (Nat.le_of_not_lt hlt)]
+    exact hb (j - a.size) (by simp only [Array.size_append] at hj; omega)
+
 private theorem cte_wSqliCol_ok : ∀ (j : Nat) (hj : j < wCteSqliSpec.child_cols.size),
+    wCteSqliSpec.child_cols[j]'hj ≠ #[] ∧
     isAsciiStr (wCteSqliSpec.child_cols[j]'hj) ∧ (3 * (wCteSqliSpec.child_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt := by
   intro j hj
   have hj0 : j = 0 := by simp [wCteSqliSpec] at hj; omega
   subst hj0
-  change isAsciiStr wSqliCol ∧ (3 * wSqliCol.size + 16 : Int) ≤ i64MaxInt
-  exact ⟨isAscii_of_all wSqliCol (by decide), by decide⟩
+  change wSqliCol ≠ #[] ∧ isAsciiStr wSqliCol ∧ (3 * wSqliCol.size + 16 : Int) ≤ i64MaxInt
+  exact ⟨by decide, isAscii_of_all wSqliCol (by decide), by decide⟩
 
-private theorem cte_wEmpty_ok : ∀ (j : Nat) (hj : j < wCteEmptyMetaSpec.child_cols.size),
-    isAsciiStr (wCteEmptyMetaSpec.child_cols[j]'hj) ∧ (3 * (wCteEmptyMetaSpec.child_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt := by
-  intro j hj
-  have hj0 : j = 0 := by simp [wCteEmptyMetaSpec] at hj; omega
-  subst hj0
-  change isAsciiStr sId ∧ (3 * sId.size + 16 : Int) ≤ i64MaxInt
-  exact ⟨isAscii_of_all sId (by decide), by decide⟩
-
-private theorem pgJsonPairSpec_sqli_pg : pgJsonPairSpec wSqliCol .POSTGRES = wCteSqliPgSub := by
+private theorem pgJsonPairSpec_sqli_pg : pgJsonPairSpec wSqliCol .POSTGRES = wCteEscapedPgSub := by
   have hq : quoteIdentSpec wSqliCol .POSTGRES =
       #[34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34] := by decide
   unfold pgJsonPairSpec
   rw [hq]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pgJsonPairSpec_sqli_sq : pgJsonPairSpec wSqliCol .SQLITE = wCteSqliPgSub := by
+private theorem pgJsonPairSpec_sqli_sq : pgJsonPairSpec wSqliCol .SQLITE = wCteEscapedPgSub := by
   have hq : quoteIdentSpec wSqliCol .SQLITE =
       #[34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34] := by decide
   unfold pgJsonPairSpec
   rw [hq]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem sqJsonPairSpec_sqli_sq : sqJsonPairSpec wSqliCol .SQLITE = wCteSqliSqSub := by
+private theorem sqJsonPairSpec_sqli_sq : sqJsonPairSpec wSqliCol .SQLITE = wCteEscapedSqSub := by
   have hq : quoteIdentSpec wSqliCol .SQLITE =
       #[34, 97, 39, 41, 59, 32, 68, 82, 79, 80, 32, 84, 65, 66, 76, 69, 32, 117, 115, 101, 114, 115, 59, 32, 45, 45, 34] := by decide
   unfold sqJsonPairSpec
   rw [hq]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem quoteIdent_empty_pg : quoteIdentSpec #[] .POSTGRES = sEmptyQuoted := by decide
-private theorem quoteIdent_empty_sq : quoteIdentSpec #[] .SQLITE = sEmptyQuoted := by decide
-
-private theorem cte_empty_hdr_eq : sWithP ++ #[] ++ sAggSelect ++ sEmptyQuoted ++ sAsFkComma = wCteEmptySub ++ sCommaSpace := by
-  apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
-
-private theorem cte_bug_m4_pg :
+private theorem cte_fix_m4_pg :
     ∃ sql_pg : OdinString,
       emit_cte_hash_rel_sql wCteSqliSpec .POSTGRES = .ok (sql_pg, true) ∧
-      ∃ off, hasSubstringAt sql_pg wCteSqliPgSub off := by
+      ∃ off, hasSubstringAt sql_pg wCteEscapedPgSub off := by
   have hpg := emit_cte_hash_rel_sql_exact_pg wCteSqliSpec (by decide) (by decide)
+    ⟨by decide, by decide, by decide, by decide, by decide⟩
     ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
     ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩ cte_wSqliCol_ok
   refine ⟨_, hpg, ?_⟩
@@ -1644,7 +1795,7 @@ private theorem cte_bug_m4_pg :
   refine ⟨(sWithP ++ sParentSql ++ sAggSelect ++ quoteIdentSpec sPostId .POSTGRES ++ sAsFkComma ++ sPgJsonbAggOpen).size, ?_⟩
   have hsub := hasSubstringAt_append_middle
     (sWithP ++ sParentSql ++ sAggSelect ++ quoteIdentSpec sPostId .POSTGRES ++ sAsFkComma ++ sPgJsonbAggOpen)
-    wCteSqliPgSub
+    wCteEscapedPgSub
     (#[41] ++ (if (#[] : OdinString) != #[] then sSpaceOrderBySpace ++ #[] else #[]) ++ sPgAsItemsFrom ++ quoteIdentSpec sComments .POSTGRES ++
       sSpaceWhereSpace ++ quoteIdentSpec sPostId .POSTGRES ++ sInSelect ++
       quoteIdentSpec sId .POSTGRES ++ sFromPGroupBy ++ quoteIdentSpec sPostId .POSTGRES ++
@@ -1653,11 +1804,12 @@ private theorem cte_bug_m4_pg :
   simp only [Array.append_assoc] at hsub ⊢
   exact hsub
 
-private theorem cte_bug_m4_sq :
+private theorem cte_fix_m4_sq :
     ∃ sql_sq : OdinString,
       emit_cte_hash_rel_sql wCteSqliSpec .SQLITE = .ok (sql_sq, true) ∧
-      ∃ off, hasSubstringAt sql_sq wCteSqliSqSub off := by
+      ∃ off, hasSubstringAt sql_sq wCteEscapedSqSub off := by
   have hsq := emit_cte_hash_rel_sql_exact_sq wCteSqliSpec (by decide) (by decide)
+    ⟨by decide, by decide, by decide, by decide, by decide⟩
     ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
     ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩ cte_wSqliCol_ok
   refine ⟨_, hsq, ?_⟩
@@ -1668,7 +1820,7 @@ private theorem cte_bug_m4_sq :
   refine ⟨(sWithP ++ sParentSql ++ sAggSelect ++ quoteIdentSpec sPostId .SQLITE ++ sAsFkComma ++ sSqJsonGroupOpen).size, ?_⟩
   have hsub := hasSubstringAt_append_middle
     (sWithP ++ sParentSql ++ sAggSelect ++ quoteIdentSpec sPostId .SQLITE ++ sAsFkComma ++ sSqJsonGroupOpen)
-    wCteSqliSqSub
+    wCteEscapedSqSub
     (sSqAsItemsFromSub ++ quoteIdentSpec sComments .SQLITE ++
       sSpaceWhereSpace ++ quoteIdentSpec sPostId .SQLITE ++ sInSelect ++
       quoteIdentSpec sId .SQLITE ++ sFromPClose ++ (if (#[] : OdinString) != #[] then sSpaceOrderBySpace ++ #[] else #[]) ++
@@ -1678,82 +1830,50 @@ private theorem cte_bug_m4_sq :
   simp only [Array.append_assoc] at hsub ⊢
   exact hsub
 
-private theorem cte_bug_m5_pg :
-    ∃ sql_pg : OdinString,
-      emit_cte_hash_rel_sql wCteEmptyMetaSpec .POSTGRES = .ok (sql_pg, true) ∧
-      ∃ off, hasSubstringAt sql_pg wCteEmptySub off := by
-  have hpg := emit_cte_hash_rel_sql_exact_pg wCteEmptyMetaSpec (by decide) (by decide)
-    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩ cte_wEmpty_ok
-  refine ⟨_, hpg, 0, ?_⟩
-  unfold emitCteHashRelSqlSpec
-  simp only [beq_self_eq_true, ↓reduceIte, wCteEmptyMetaSpec, quoteIdent_empty_pg]
-  rw [cte_empty_hdr_eq]
-  have hsub := hasSubstringAt_append_prefix wCteEmptySub
-    (sCommaSpace ++ sPgJsonbAggOpen ++ joinSep sCommaSpace ((#[sId]).toList.map (fun c => pgJsonPairSpec c .POSTGRES)) ++
-      #[41] ++ (if (#[] : OdinString) != #[] then sSpaceOrderBySpace ++ #[] else #[]) ++ sPgAsItemsFrom ++ sEmptyQuoted ++
-      sSpaceWhereSpace ++ sEmptyQuoted ++ sInSelect ++ sEmptyQuoted ++ sFromPGroupBy ++ sEmptyQuoted ++
-      sCloseParenSpace ++ sPgOuterSelect ++ sEmptyQuoted ++ sOuterFromLeftJoin ++ sEmptyQuoted)
-  simp only [Array.append_assoc] at hsub ⊢
-  exact hsub
-
-private theorem cte_bug_m5_sq :
-    ∃ sql_sq : OdinString,
-      emit_cte_hash_rel_sql wCteEmptyMetaSpec .SQLITE = .ok (sql_sq, true) ∧
-      ∃ off, hasSubstringAt sql_sq wCteEmptySub off := by
-  have hsq := emit_cte_hash_rel_sql_exact_sq wCteEmptyMetaSpec (by decide) (by decide)
-    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩ cte_wEmpty_ok
-  refine ⟨_, hsq, 0, ?_⟩
-  unfold emitCteHashRelSqlSpec
-  have hnp : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
-  simp only [hnp, Bool.false_eq_true, ↓reduceIte, wCteEmptyMetaSpec, quoteIdent_empty_sq]
-  rw [cte_empty_hdr_eq]
-  have hsub := hasSubstringAt_append_prefix wCteEmptySub
-    (sCommaSpace ++ sSqJsonGroupOpen ++ joinSep sCommaSpace ((#[sId]).toList.map (fun c => sqJsonPairSpec c .SQLITE)) ++
-      sSqAsItemsFromSub ++ sEmptyQuoted ++ sSpaceWhereSpace ++ sEmptyQuoted ++ sInSelect ++ sEmptyQuoted ++ sFromPClose ++
-      (if (#[] : OdinString) != #[] then sSpaceOrderBySpace ++ #[] else #[]) ++
-      sSqCloseGroupBy ++ sEmptyQuoted ++ sCloseParenSpace ++ sSqOuterSelect ++ sEmptyQuoted ++ sOuterFromLeftJoin ++ sEmptyQuoted)
-  simp only [Array.append_assoc] at hsub ⊢
-  exact hsub
-
-/-- Machine-proven real TinyQuery bugs in `emit_cte_hash_rel_sql` (`miss_fuse.odin:382-427`):
-    - **Bug M4 (SQL Injection via unescaped single quote in JSON key `col`, BOTH Postgres & SQLite)**:
-      `fmt.sbprintf(&b, "'{0}', {1}", col, dialect.quote_ident(col, dial))` escapes `col` as an
-      identifier but interpolates RAW `col` inside the single-quoted SQL string literal `'{0}'`!
-      For `col = "a'); DROP TABLE users; --"`, BOTH Postgres and SQLite emit the unescaped
-      breakout payload verbatim inside `jsonb_build_object(...)` / `json_object(...)`.
-    - **Bug M5 (Empty metadata accepted -> invalid SQL, BOTH Postgres & SQLite)**:
-      Empty `parent_sql`, `parent_col`, `rel_alias`, `child_table`, and `child_fk` all pass the
-      guard and return `ok = true` with malformed `WITH _p AS MATERIALIZED ()` and illegal empty
-      delimited identifiers `""`. -/
-theorem emit_cte_hash_rel_sql_real_bugs :
+/-- Post-fix M4 & M5 soundness for `emit_cte_hash_rel_sql`:
+    1. **Universal SQLi-freedom (`write_sql_str_lit`)**: for EVERY byte string `col`,
+       `write_sql_str_lit (some b) col = .ok (some (b ++ sqlStrLitSpec col))` where
+       `sqlStrLitSpec col` is enclosed in `'...'` and EVERY interior `'` is strictly doubled
+       (`AllQuotesDoubled 39 (escapeQuoteBytes 39 col.toList)`).
+    2. **Adversarial SQLi witness neutralized (Postgres & SQLite)**: `col = "a'); DROP TABLE users; --"`
+       emits escaped `'a''); DROP TABLE users; --'` in both dialects.
+    3. **Empty metadata rejected (Postgres & SQLite)**: `wCteEmptyMetaSpec` returns `.ok (#[], false)`. -/
+theorem emit_cte_hash_rel_sql_sqli_safe_and_metadata_guarded :
+    (∀ (b col : OdinString), (col.size : Int) ≤ i64MaxInt →
+      write_sql_str_lit (some b) col = .ok (some (b ++ sqlStrLitSpec col)) ∧
+      AllQuotesDoubled (39 : U8) (escapeQuoteBytes (39 : U8) col.toList)) ∧
     (∃ sql_pg : OdinString,
       emit_cte_hash_rel_sql wCteSqliSpec .POSTGRES = .ok (sql_pg, true) ∧
-      ∃ off, hasSubstringAt sql_pg wCteSqliPgSub off) ∧
+      ∃ off, hasSubstringAt sql_pg wCteEscapedPgSub off) ∧
     (∃ sql_sq : OdinString,
       emit_cte_hash_rel_sql wCteSqliSpec .SQLITE = .ok (sql_sq, true) ∧
-      ∃ off, hasSubstringAt sql_sq wCteSqliSqSub off) ∧
-    (∃ sql_pg : OdinString,
-      emit_cte_hash_rel_sql wCteEmptyMetaSpec .POSTGRES = .ok (sql_pg, true) ∧
-      ∃ off, hasSubstringAt sql_pg wCteEmptySub off) ∧
-    (∃ sql_sq : OdinString,
-      emit_cte_hash_rel_sql wCteEmptyMetaSpec .SQLITE = .ok (sql_sq, true) ∧
-      ∃ off, hasSubstringAt sql_sq wCteEmptySub off) :=
-  ⟨cte_bug_m4_pg, cte_bug_m4_sq, cte_bug_m5_pg, cte_bug_m5_sq⟩
+      ∃ off, hasSubstringAt sql_sq wCteEscapedSqSub off) ∧
+    (emit_cte_hash_rel_sql wCteEmptyMetaSpec .POSTGRES = .ok (#[], false)) ∧
+    (emit_cte_hash_rel_sql wCteEmptyMetaSpec .SQLITE = .ok (#[], false)) := by
+  refine ⟨fun b col hmax => ⟨write_sql_str_lit_exact b col hmax, escapeQuoteBytes_allQuotesDoubled 39 col.toList⟩,
+    cte_fix_m4_pg, cte_fix_m4_sq, ?_, ?_⟩
+  · exact (emit_cte_hash_rel_sql_rejects_unsupported_and_empty wCteEmptyMetaSpec).2.2.2.2 (by decide) (Or.inl rfl) .POSTGRES
+  · exact (emit_cte_hash_rel_sql_rejects_unsupported_and_empty wCteEmptyMetaSpec).2.2.2.2 (by decide) (Or.inl rfl) .SQLITE
 
-/-! ## Part 4: `emit_factorized_pool_cte` Exact Spec & Machine-Proven Bugs -/
+/-! ## Part 4: `emit_factorized_pool_cte` Exact Spec & Post-Fix Soundness -/
 
-/-- Unsupported dialects (`DUCKDB`, `MYSQL`, `CLICKHOUSE`) and empty `entity_cols` or `id_unions` are rejected cleanly. -/
+/-- Unsupported dialects (`DUCKDB`, `MYSQL`, `CLICKHOUSE`), empty `entity_cols`, empty `id_unions`,
+    empty `entity_table`, empty `entity_pk`, any empty col in `entity_cols`, and any empty query
+    in `id_unions` are all rejected cleanly with `.ok (#[], #[], false)`. -/
 theorem emit_factorized_pool_cte_rejects_unsupported_and_empty (spec : Factorized_Pool_Spec) :
     emit_factorized_pool_cte spec .DUCKDB = .ok (#[], #[], false) ∧
     emit_factorized_pool_cte spec .MYSQL = .ok (#[], #[], false) ∧
     emit_factorized_pool_cte spec .CLICKHOUSE = .ok (#[], #[], false) ∧
     (spec.entity_cols = #[] → ∀ d : dialect_Dialect, emit_factorized_pool_cte spec d = .ok (#[], #[], false)) ∧
     (spec.id_unions = #[] → (spec.entity_cols.size : Int) ≤ i64MaxInt →
+      ∀ d : dialect_Dialect, emit_factorized_pool_cte spec d = .ok (#[], #[], false)) ∧
+    ((spec.entity_cols.size : Int) ≤ i64MaxInt → (spec.id_unions.size : Int) ≤ i64MaxInt →
+      (spec.entity_table = #[] ∨ spec.entity_pk = #[] ∨
+       (∃ (j : Nat) (hj : j < spec.entity_cols.size), spec.entity_cols[j]'hj = #[]) ∨
+       (∃ (j : Nat) (hj : j < spec.id_unions.size), spec.id_unions[j]'hj = #[])) →
       ∀ d : dialect_Dialect, emit_factorized_pool_cte spec d = .ok (#[], #[], false)) := by
   have h0ok : sliceLen (#[] : OdinSlice OdinString) = .ok (0 : I64) := by decide
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · unfold emit_factorized_pool_cte; rfl
   · unfold emit_factorized_pool_cte; rfl
   · unfold emit_factorized_pool_cte; rfl
@@ -1761,10 +1881,10 @@ theorem emit_factorized_pool_cte_rejects_unsupported_and_empty (spec : Factorize
     unfold emit_factorized_pool_cte
     cases d
     · simp only [bne_self_eq_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
-        he, h0ok, beq_self_eq_true, result_bind_ok, result_pure]
+        he, h0ok, beq_self_eq_true, Bool.true_or, result_bind_ok, result_pure]
     · rfl
     · simp only [bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
-        he, h0ok, beq_self_eq_true, result_bind_ok, result_pure]
+        he, h0ok, beq_self_eq_true, Bool.true_or, result_bind_ok, result_pure]
     · rfl
     · rfl
   · intro hu hcl d
@@ -1773,44 +1893,111 @@ theorem emit_factorized_pool_cte_rejects_unsupported_and_empty (spec : Factorize
     · simp only [bne_self_eq_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
         sliceLen_ok spec.entity_cols hcl, hu, h0ok, result_bind_ok, result_pure]
       cases (Int64.ofInt (spec.entity_cols.size : Int) == (0 : I64))
-      · simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, result_bind_ok]
-      · simp only [↓reduceIte, result_bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, result_bind_ok, Bool.true_or]
+      · simp only [↓reduceIte, Bool.true_or, result_bind_ok]
     · rfl
     · simp only [bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
         sliceLen_ok spec.entity_cols hcl, hu, h0ok, result_bind_ok, result_pure]
       cases (Int64.ofInt (spec.entity_cols.size : Int) == (0 : I64))
-      · simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, result_bind_ok]
-      · simp only [↓reduceIte, result_bind_ok]
+      · simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, result_bind_ok, Bool.true_or]
+      · simp only [↓reduceIte, Bool.true_or, result_bind_ok]
     · rfl
     · rfl
+  · intro hcl hul hbad d
+    have hrun : ∀ (hd : d = .POSTGRES ∨ d = .SQLITE),
+        emit_factorized_pool_cte spec d = .ok (#[], #[], false) := by
+      intro hd
+      unfold emit_factorized_pool_cte
+      have hd_f : ((d != dialect_Dialect.POSTGRES) && (d != dialect_Dialect.SQLITE)) = false := by
+        rcases hd with rfl | rfl <;> rfl
+      simp only [hd_f, Bool.false_eq_true, ↓reduceIte, sliceLen_ok spec.entity_cols hcl,
+        sliceLen_ok spec.id_unions hul, result_bind_ok, result_pure]
+      cases hc0 : (Int64.ofInt (spec.entity_cols.size : Int) == (0 : I64))
+      · simp only [Bool.false_eq_true, ↓reduceIte, result_bind_ok]
+        cases hu0 : (Int64.ofInt (spec.id_unions.size : Int) == (0 : I64))
+        · simp only [Bool.false_or]
+          rcases hbad with ht | hp | ⟨j, hj, hce⟩ | ⟨j, hj, hue⟩
+          · simp [ht]
+          · simp [hp]
+          · cases ht : (spec.entity_table == #[]) <;> cases hp : (spec.entity_pk == #[])
+            · simp only [Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+              unfold sliceLoop
+              have hnotc : ¬ ((spec.entity_cols.size : Int) > i64MaxInt) := by omega
+              simp only [hnotc, ↓reduceIte]
+              rw [sliceLoopAux_has_empty spec.entity_cols ((#[] : OdinString), false, (#[] : OdinString))
+                ((#[] : OdinString), (#[] : OdinString), false) _
+                (fun s _ bst => by cases hs : (s == #[]) <;> simp)
+                spec.entity_cols.size 0 (Nat.sub_zero _) ⟨j, hj, Nat.zero_le _, hce⟩]
+              rfl
+            · simp
+            · simp
+            · simp
+          · cases ht : (spec.entity_table == #[]) <;> cases hp : (spec.entity_pk == #[])
+            · simp only [Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+              unfold sliceLoop
+              have hnotc : ¬ ((spec.entity_cols.size : Int) > i64MaxInt) := by omega
+              have hnotu : ¬ ((spec.id_unions.size : Int) > i64MaxInt) := by omega
+              simp only [hnotc, hnotu, ↓reduceIte]
+              by_cases hce : ∃ (k : Nat) (hk : k < spec.entity_cols.size), spec.entity_cols[k]'hk = #[]
+              · rcases hce with ⟨k, hk, hke⟩
+                rw [sliceLoopAux_has_empty spec.entity_cols ((#[] : OdinString), false, (#[] : OdinString))
+                  ((#[] : OdinString), (#[] : OdinString), false) _
+                  (fun s _ bst => by cases hs : (s == #[]) <;> simp)
+                  spec.entity_cols.size 0 (Nat.sub_zero _) ⟨k, hk, Nat.zero_le _, hke⟩]
+                rfl
+              · have hnoce : ∀ (k : Nat) (hk : k < spec.entity_cols.size), 0 ≤ k → spec.entity_cols[k]'hk ≠ #[] :=
+                  fun k hk _ he => hce ⟨k, hk, he⟩
+                rw [sliceLoopAux_no_empty spec.entity_cols ((#[] : OdinString), false, (#[] : OdinString))
+                  ((#[] : OdinString), (#[] : OdinString), false) _
+                  (fun s _ bst => by cases hs : (s == #[]) <;> simp)
+                  spec.entity_cols.size 0 (Nat.sub_zero _) hnoce, result_bind_ok]
+                dsimp only
+                rw [sliceLoopAux_has_empty spec.id_unions ((#[] : OdinString), false, (#[] : OdinString))
+                  ((#[] : OdinString), (#[] : OdinString), false) _
+                  (fun s _ bst => by cases hs : (s == #[]) <;> simp)
+                  spec.id_unions.size 0 (Nat.sub_zero _) ⟨j, hj, Nat.zero_le _, hue⟩]
+                rfl
+            · simp
+            · simp
+            · simp
+        · simp only [↓reduceIte, Bool.true_or]
+      · simp only [↓reduceIte, Bool.true_or, result_bind_ok]
+    cases d with
+    | SQLITE => exact hrun (Or.inr rfl)
+    | POSTGRES => exact hrun (Or.inl rfl)
+    | DUCKDB => unfold emit_factorized_pool_cte; rfl
+    | MYSQL => unfold emit_factorized_pool_cte; rfl
+    | CLICKHOUSE => unfold emit_factorized_pool_cte; rfl
 
 private theorem sliceLoopAux_pool_cols (cols : OdinSlice OdinString) (dial : dialect_Dialect)
-    (cte_sql : OdinString) (ok_v : OdinBool) (q_pk q_tbl select_expr : OdinString)
+    (cte_sql : OdinString) (ok_v : OdinBool) (q_out q_pk q_pool q_tbl select_expr : OdinString)
     (hcols_len : (cols.size : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < cols.size),
       isAsciiStr (cols[j]'hj) ∧ (3 * (cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
     ∀ (k idx : Nat) (cb : OdinString),
       cols.size - idx = k →
-      sliceLoopAux (ρ := OdinString × OdinString × OdinBool) cols idx (cb, cte_sql, ok_v, q_pk, q_tbl, select_expr)
-        (fun (col : OdinString) (i : I64) (__bst_69 : (OdinString × OdinString × OdinBool × OdinString × OdinString × OdinString)) => do
-          let (__bst_69_cb, __bst_69_cte_sql, __bst_69_ok, __bst_69_q_pk, __bst_69_q_tbl, __bst_69_select_expr) := __bst_69
-          let mut cb : OdinString := __bst_69_cb
-          let mut cte_sql : OdinString := __bst_69_cte_sql
-          let mut ok : OdinBool := __bst_69_ok
-          let mut q_pk : OdinString := __bst_69_q_pk
-          let mut q_tbl : OdinString := __bst_69_q_tbl
-          let mut select_expr : OdinString := __bst_69_select_expr
+      sliceLoopAux (ρ := OdinString × OdinString × OdinBool) cols idx (cb, cte_sql, ok_v, q_out, q_pk, q_pool, q_tbl, select_expr)
+        (fun (col : OdinString) (i : I64) (__bst_94 : (OdinString × OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
+          let (__bst_94_cb, __bst_94_cte_sql, __bst_94_ok, __bst_94_q_out, __bst_94_q_pk, __bst_94_q_pool, __bst_94_q_tbl, __bst_94_select_expr) := __bst_94
+          let mut cb : OdinString := __bst_94_cb
+          let mut cte_sql : OdinString := __bst_94_cte_sql
+          let mut ok : OdinBool := __bst_94_ok
+          let mut q_out : OdinString := __bst_94_q_out
+          let mut q_pk : OdinString := __bst_94_q_pk
+          let mut q_pool : OdinString := __bst_94_q_pool
+          let mut q_tbl : OdinString := __bst_94_q_tbl
+          let mut select_expr : OdinString := __bst_94_select_expr
           if (i > (0 : I64)) then do
             cb := cb ++ ((#[(44 : U8), (32 : U8)] : OdinString))
           cb := cb ++ ((← dialect_quote_ident (col) (dial)))
-          return LoopStep.cont (cb, cte_sql, ok, q_pk, q_tbl, select_expr))
+          return LoopStep.cont (cb, cte_sql, ok, q_out, q_pk, q_pool, q_tbl, select_expr))
       = .ok (.done (
           (if idx = 0 then
             cb ++ joinSep sCommaSpace ((cols.toList.drop 0).map (fun c => quoteIdentSpec c dial))
           else
             ((cols.toList.drop idx).map (fun c => quoteIdentSpec c dial)).foldl
               (fun acc q => acc ++ sCommaSpace ++ q) cb),
-          cte_sql, ok_v, q_pk, q_tbl, select_expr)) := by
+          cte_sql, ok_v, q_out, q_pk, q_pool, q_tbl, select_expr)) := by
   intro k
   induction k with
   | zero =>
@@ -1877,29 +2064,31 @@ private theorem sliceLoopAux_pool_cols (cols : OdinSlice OdinString) (dial : dia
       rfl
 
 private theorem sliceLoopAux_pool_unions (unions : OdinSlice OdinString)
-    (cte_sql : OdinString) (ok_v : OdinBool) (q_pk q_tbl select_expr : OdinString)
+    (cte_sql : OdinString) (ok_v : OdinBool) (q_out q_pk q_pool q_tbl select_expr : OdinString)
     (hunions_len : (unions.size : Int) ≤ i64MaxInt) :
     ∀ (k idx : Nat) (cb : OdinString),
       unions.size - idx = k →
-      sliceLoopAux (ρ := OdinString × OdinString × OdinBool) unions idx (cb, cte_sql, ok_v, q_pk, q_tbl, select_expr)
-        (fun (u : OdinString) (i : I64) (__bst_75 : (OdinString × OdinString × OdinBool × OdinString × OdinString × OdinString)) => do
-          let (__bst_75_cb, __bst_75_cte_sql, __bst_75_ok, __bst_75_q_pk, __bst_75_q_tbl, __bst_75_select_expr) := __bst_75
-          let mut cb : OdinString := __bst_75_cb
-          let mut cte_sql : OdinString := __bst_75_cte_sql
-          let mut ok : OdinBool := __bst_75_ok
-          let mut q_pk : OdinString := __bst_75_q_pk
-          let mut q_tbl : OdinString := __bst_75_q_tbl
-          let mut select_expr : OdinString := __bst_75_select_expr
+      sliceLoopAux (ρ := OdinString × OdinString × OdinBool) unions idx (cb, cte_sql, ok_v, q_out, q_pk, q_pool, q_tbl, select_expr)
+        (fun (u : OdinString) (i : I64) (__bst_100 : (OdinString × OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
+          let (__bst_100_cb, __bst_100_cte_sql, __bst_100_ok, __bst_100_q_out, __bst_100_q_pk, __bst_100_q_pool, __bst_100_q_tbl, __bst_100_select_expr) := __bst_100
+          let mut cb : OdinString := __bst_100_cb
+          let mut cte_sql : OdinString := __bst_100_cte_sql
+          let mut ok : OdinBool := __bst_100_ok
+          let mut q_out : OdinString := __bst_100_q_out
+          let mut q_pk : OdinString := __bst_100_q_pk
+          let mut q_pool : OdinString := __bst_100_q_pool
+          let mut q_tbl : OdinString := __bst_100_q_tbl
+          let mut select_expr : OdinString := __bst_100_select_expr
           if (i > (0 : I64)) then do
             cb := cb ++ ((#[(32 : U8), (85 : U8), (78 : U8), (73 : U8), (79 : U8), (78 : U8), (32 : U8)] : OdinString))
           cb := cb ++ (u)
-          return LoopStep.cont (cb, cte_sql, ok, q_pk, q_tbl, select_expr))
+          return LoopStep.cont (cb, cte_sql, ok, q_out, q_pk, q_pool, q_tbl, select_expr))
       = .ok (.done (
           (if idx = 0 then
             cb ++ joinSep sSpaceUnionSpace (unions.toList.drop 0)
           else
             (unions.toList.drop idx).foldl (fun acc u => acc ++ sSpaceUnionSpace ++ u) cb),
-          cte_sql, ok_v, q_pk, q_tbl, select_expr)) := by
+          cte_sql, ok_v, q_out, q_pk, q_pool, q_tbl, select_expr)) := by
   intro k
   induction k with
   | zero =>
@@ -1960,28 +2149,32 @@ private theorem sliceLoopAux_pool_unions (unions : OdinSlice OdinString)
       rfl
 
 private theorem sliceLoopAux_pool_pairs (cols : OdinSlice OdinString) (dial : dialect_Dialect)
-    (cb cte_sql : OdinString) (ok_v : OdinBool) (q_pk q_tbl select_expr : OdinString)
+    (cb cte_sql : OdinString) (ok_v : OdinBool) (q_out q_pk q_pool q_tbl select_expr : OdinString)
     (hcols_len : (cols.size : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < cols.size),
       isAsciiStr (cols[j]'hj) ∧ (3 * (cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
     ∀ (k idx : Nat) (sb : OdinString),
       cols.size - idx = k →
-      sliceLoopAux (ρ := OdinString × OdinString × OdinBool) cols idx (cb, cte_sql, ok_v, q_pk, q_tbl, sb, select_expr)
-        (fun (col : OdinString) (i : I64) (__bst_82 : (OdinString × OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString)) => do
-          let (__bst_82_cb, __bst_82_cte_sql, __bst_82_ok, __bst_82_q_pk, __bst_82_q_tbl, __bst_82_sb, __bst_82_select_expr) := __bst_82
-          let mut cb : OdinString := __bst_82_cb
-          let mut cte_sql : OdinString := __bst_82_cte_sql
-          let mut ok : OdinBool := __bst_82_ok
-          let mut q_pk : OdinString := __bst_82_q_pk
-          let mut q_tbl : OdinString := __bst_82_q_tbl
-          let mut sb : OdinString := __bst_82_sb
-          let mut select_expr : OdinString := __bst_82_select_expr
+      sliceLoopAux (ρ := OdinString × OdinString × OdinBool) cols idx (cb, cte_sql, ok_v, q_out, q_pk, q_pool, q_tbl, sb, select_expr)
+        (fun (col : OdinString) (i : I64) (__bst_107 : (OdinString × OdinString × OdinBool × OdinString × OdinString × OdinString × OdinString × OdinString × OdinString)) => do
+          let (__bst_107_cb, __bst_107_cte_sql, __bst_107_ok, __bst_107_q_out, __bst_107_q_pk, __bst_107_q_pool, __bst_107_q_tbl, __bst_107_sb, __bst_107_select_expr) := __bst_107
+          let mut cb : OdinString := __bst_107_cb
+          let mut cte_sql : OdinString := __bst_107_cte_sql
+          let mut ok : OdinBool := __bst_107_ok
+          let mut q_out : OdinString := __bst_107_q_out
+          let mut q_pk : OdinString := __bst_107_q_pk
+          let mut q_pool : OdinString := __bst_107_q_pool
+          let mut q_tbl : OdinString := __bst_107_q_tbl
+          let mut sb : OdinString := __bst_107_sb
+          let mut select_expr : OdinString := __bst_107_select_expr
           if (i > (0 : I64)) then do
             sb := sb ++ ((#[(44 : U8), (32 : U8)] : OdinString))
-          let __sbf_83 : OdinString := (← odinStringConcatenate (#[(#[(39 : U8)] : OdinString), col, (#[(39 : U8), (44 : U8), (32 : U8)] : OdinString), (← dialect_quote_ident (col) (dial))] : (OdinSlice OdinString)))
-          sb := sb ++ __sbf_83
-          return LoopStep.cont (cb, cte_sql, ok, q_pk, q_tbl, sb, select_expr))
-      = .ok (.done (cb, cte_sql, ok_v, q_pk, q_tbl,
+          let __mupd_108 := (← write_sql_str_lit (some sb) col)
+          sb := (← derefMut __mupd_108)
+          sb := sb ++ ((#[(44 : U8), (32 : U8)] : OdinString))
+          sb := sb ++ ((← dialect_quote_ident col dial))
+          return LoopStep.cont (cb, cte_sql, ok, q_out, q_pk, q_pool, q_tbl, sb, select_expr))
+      = .ok (.done (cb, cte_sql, ok_v, q_out, q_pk, q_pool, q_tbl,
           (if idx = 0 then
             sb ++ joinSep sCommaSpace ((cols.toList.drop 0).map (fun c => pgJsonPairSpec c dial))
           else
@@ -2006,16 +2199,6 @@ private theorem sliceLoopAux_pool_pairs (cols : OdinSlice OdinString) (dial : di
     have hlt : idx < cols.size := by omega
     obtain ⟨hascii, hsz⟩ := hcols_ok idx hlt
     have hq := dialect_quote_ident_exact (cols[idx]'hlt) dial hascii (by omega)
-    have hqsz := quoteIdentSpec_size_le (cols[idx]'hlt) dial
-    have hcat : odinStringConcatenate #[sSingleQuote, cols[idx]'hlt, sQuoteCommaSpace, quoteIdentSpec (cols[idx]'hlt) dial] =
-        .ok (pgJsonPairSpec (cols[idx]'hlt) dial) := by
-      have h := odinStringConcatenate_exact #[sSingleQuote, cols[idx]'hlt, sQuoteCommaSpace, quoteIdentSpec (cols[idx]'hlt) dial]
-        (by simp) (by simp [i64MaxInt]) (by
-          simp only [List.foldl_cons, List.foldl_nil, Array.empty_append, Array.size_append]
-          have hs1 : sSingleQuote.size = 1 := rfl
-          have hs2 : sQuoteCommaSpace.size = 3 := rfl
-          omega)
-      rw [h]; simp [pgJsonPairSpec]
     rw [sliceLoopAux]
     simp only [hlt, ↓reduceDIte]
     let p0 := pgJsonPairSpec (cols[idx]'hlt) dial
@@ -2023,11 +2206,12 @@ private theorem sliceLoopAux_pool_pairs (cols : OdinSlice OdinString) (dial : di
     | zero =>
       have hng : ¬ (Int64.ofInt ((0 : Nat) : Int) > (0 : I64)) := by decide
       simp only [hng, ↓reduceIte]
-      rw [hq, result_bind_ok]
-      rw [show odinStringConcatenate #[#[39], cols[0]'hlt, #[39, 44, 32], quoteIdentSpec (cols[0]'hlt) dial] =
-        Result.ok p0 from hcat, result_bind_ok]
-      rw [result_pure, result_bind_ok]
+      rw [write_sql_str_lit_exact sb (cols[0]'hlt) (by omega), result_bind_ok, derefMut_some, result_bind_ok]
+      rw [hq, result_bind_ok, result_pure, result_bind_ok]
       dsimp only
+      have happ : ((sb ++ sqlStrLitSpec (cols[0]'hlt)) ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ quoteIdentSpec (cols[0]'hlt) dial = sb ++ p0 := by
+        unfold p0 pgJsonPairSpec sCommaSpace; simp only [Array.append_assoc]
+      rw [happ]
       have hih := ih 1 (sb ++ p0) (by omega)
       dsimp only at hih
       rw [hih]
@@ -2055,23 +2239,23 @@ private theorem sliceLoopAux_pool_pairs (cols : OdinSlice OdinString) (dial : di
       have hgt : Int64.ofInt ((m + 1 : Nat) : Int) > (0 : I64) :=
         Int64.lt_iff_toInt_lt.mpr (by rw [int64_toInt_ofInt_nat (by omega)]; change (0 : Int) < _; omega)
       simp only [hgt, ↓reduceIte]
-      rw [hq, result_bind_ok]
-      rw [show odinStringConcatenate #[#[39], cols[m + 1]'hlt, #[39, 44, 32], quoteIdentSpec (cols[m + 1]'hlt) dial] =
-        Result.ok p0 from hcat, result_bind_ok]
-      rw [result_pure, result_bind_ok]
+      rw [write_sql_str_lit_exact (sb ++ (#[(44 : U8), (32 : U8)] : OdinString)) (cols[m + 1]'hlt) (by omega), result_bind_ok, derefMut_some, result_bind_ok]
+      rw [hq, result_bind_ok, result_pure, result_bind_ok]
       dsimp only
+      have happ : (((sb ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ sqlStrLitSpec (cols[m + 1]'hlt)) ++ (#[(44 : U8), (32 : U8)] : OdinString)) ++ quoteIdentSpec (cols[m + 1]'hlt) dial = (sb ++ sCommaSpace) ++ p0 := by
+        unfold p0 pgJsonPairSpec sCommaSpace; simp only [Array.append_assoc]
+      rw [happ]
       have hih := ih (m + 2) (sb ++ sCommaSpace ++ p0) (by omega)
-      dsimp only [sCommaSpace] at hih
+      dsimp only at hih
       rw [hih]
       simp only [Nat.succ_ne_zero, ↓reduceIte]
       rw [array_toList_drop_eq_cons cols (m + 1) hlt, List.map_cons, List.foldl_cons]
-      rfl
 
-private theorem pool_pair_eq (a1 tbl a2 cols a3 qtbl a4 qpk a5 unions a6 b1 b2 pairs b3 b4 : OdinString) :
-    ((((((a1 ++ tbl) ++ a2) ++ cols) ++ ((((a3 ++ qtbl) ++ a4) ++ qpk) ++ a5)) ++ unions) ++ a6,
-      (((b1 ++ qpk) ++ b2) ++ pairs) ++ (((b3 ++ tbl) ++ b4) ++ tbl), true) =
-    ((((((((((a1 ++ tbl) ++ a2) ++ cols) ++ a3) ++ qtbl) ++ a4) ++ qpk) ++ a5) ++ unions) ++ a6,
-      ((((((b1 ++ qpk) ++ b2) ++ pairs) ++ b3) ++ tbl) ++ b4) ++ tbl, true) := by
+private theorem pool_pair_eq (qpool a2 pkPre cols a3 qtbl a4 qpk a5 unions a6 b1 b2 pairs b3 b4 qout : OdinString) :
+    (((((qpool ++ a2 ++ pkPre) ++ cols) ++ ((((a3 ++ qtbl) ++ a4) ++ qpk) ++ a5)) ++ unions) ++ a6,
+      (((b1 ++ qpk) ++ b2) ++ pairs) ++ (((b3 ++ qpool) ++ b4) ++ qout), true) =
+    ((((((((((qpool ++ a2) ++ pkPre) ++ cols) ++ a3) ++ qtbl) ++ a4) ++ qpk) ++ a5) ++ unions) ++ a6,
+      ((((((b1 ++ qpk) ++ b2) ++ pairs) ++ b3) ++ qpool) ++ b4) ++ qout, true) := by
   simp only [Array.append_assoc]
 
 private theorem emit_factorized_pool_cte_exact_pg (spec : Factorized_Pool_Spec)
@@ -2079,10 +2263,13 @@ private theorem emit_factorized_pool_cte_exact_pg (spec : Factorized_Pool_Spec)
     (hne_unions : 0 < spec.id_unions.size)
     (hcols_len : (spec.entity_cols.size : Int) ≤ i64MaxInt)
     (hunions_len : (spec.id_unions.size : Int) ≤ i64MaxInt)
-    (h_tbl : isAsciiStr spec.entity_table ∧ (2 * spec.entity_table.size + 2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
+    (hne_meta : spec.entity_table ≠ #[] ∧ spec.entity_pk ≠ #[])
+    (h_tbl : isAsciiStr spec.entity_table ∧ (4 * spec.entity_table.size + 2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
     (h_pk : isAsciiStr spec.entity_pk ∧ (2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < spec.entity_cols.size),
-      isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
+      spec.entity_cols[j]'hj ≠ #[] ∧
+      isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt)
+    (hunions_ok : ∀ (j : Nat) (hj : j < spec.id_unions.size), spec.id_unions[j]'hj ≠ #[]) :
     emit_factorized_pool_cte spec .POSTGRES =
       Result.ok (emitPoolCteSqlSpec spec .POSTGRES, emitPoolSelectExprSpec spec .POSTGRES, true) := by
   unfold emit_factorized_pool_cte emitPoolCteSqlSpec emitPoolSelectExprSpec
@@ -2102,14 +2289,29 @@ private theorem emit_factorized_pool_cte_exact_pg (spec : Factorized_Pool_Spec)
     rw [int64_toInt_ofInt_nat hunions_len] at h1
     have h0 : (0 : I64).toInt = 0 := rfl
     omega
+  have hmt : (spec.entity_table == #[]) = false := beq_false_of_ne hne_meta.1
+  have hmp : (spec.entity_pk == #[]) = false := beq_false_of_ne hne_meta.2
+  have hpool_ascii : isAsciiStr (sPoolPrefix ++ spec.entity_table) :=
+    isAsciiStr_append (isAscii_of_all sPoolPrefix (by decide)) h_tbl.1
+  have hout_ascii : isAsciiStr (sOutPoolPrefix ++ spec.entity_table) :=
+    isAsciiStr_append (isAscii_of_all sOutPoolPrefix (by decide)) h_tbl.1
+  have hcat_pool_nm := odinStringConcatenate_2 sPoolPrefix spec.entity_table (by
+    have hs1 : sPoolPrefix.size = 6 := rfl; omega)
+  have hcat_out_nm := odinStringConcatenate_2 sOutPoolPrefix spec.entity_table (by
+    have hs1 : sOutPoolPrefix.size = 7 := rfl; omega)
   have hqt := dialect_quote_ident_exact spec.entity_table .POSTGRES h_tbl.1 (by omega)
   have hqp := dialect_quote_ident_exact spec.entity_pk .POSTGRES h_pk.1 (by omega)
+  have hqpool := dialect_quote_ident_exact (sPoolPrefix ++ spec.entity_table) .POSTGRES hpool_ascii (by
+    simp only [Array.size_append]; have hs1 : sPoolPrefix.size = 6 := rfl; omega)
+  have hqout := dialect_quote_ident_exact (sOutPoolPrefix ++ spec.entity_table) .POSTGRES hout_ascii (by
+    simp only [Array.size_append]; have hs1 : sOutPoolPrefix.size = 7 := rfl; omega)
   have hqt_sz := quoteIdentSpec_size_le spec.entity_table .POSTGRES
   have hqp_sz := quoteIdentSpec_size_le spec.entity_pk .POSTGRES
-  have hcat_hdr := odinStringConcatenate_3 sPoolPrefix spec.entity_table sAsSelect (by
-    have hs1 : sPoolPrefix.size = 6 := rfl
-    have hs2 : sAsSelect.size = 12 := rfl
-    omega)
+  have hqpool_sz := quoteIdentSpec_size_le (sPoolPrefix ++ spec.entity_table) .POSTGRES
+  have hqout_sz := quoteIdentSpec_size_le (sOutPoolPrefix ++ spec.entity_table) .POSTGRES
+  simp only [Array.size_append] at hqpool_sz hqout_sz
+  have hcat_hdr := odinStringConcatenate_2 (quoteIdentSpec (sPoolPrefix ++ spec.entity_table) .POSTGRES) sAsSelect (by
+    have hs1 : sPoolPrefix.size = 6 := rfl; have hs2 : sAsSelect.size = 12 := rfl; omega)
   have hcat_from := odinStringConcatenate_5 sSpaceFromSpace (quoteIdentSpec spec.entity_table .POSTGRES)
     sSpaceWhereSpace (quoteIdentSpec spec.entity_pk .POSTGRES) sSpaceInOpen (by
       have hs1 : sSpaceFromSpace.size = 6 := rfl
@@ -2119,70 +2321,108 @@ private theorem emit_factorized_pool_cte_exact_pg (spec : Factorized_Pool_Spec)
   have hnot_c : ¬ ((spec.entity_cols.size : Int) > i64MaxInt) := by omega
   have hnot_u : ¬ ((spec.id_unions.size : Int) > i64MaxInt) := by omega
   simp only [bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hcl, hne_c0,
-    hul, hne_u0, hqt, hqp, result_bind_ok, Array.empty_append]
-  rw [result_pure, result_bind_ok]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  rw [result_pure, result_bind_ok]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  dsimp only [sPoolPrefix, sAsSelect] at hcat_hdr
-  rw [hcat_hdr, result_bind_ok]
+    hul, hne_u0, hmt, hmp, result_bind_ok]
+  have hp_false : (pure false : Result Bool) = Result.ok false := rfl
+  simp only [hp_false, result_bind_ok, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   unfold sliceLoop
   simp only [hnot_c, hnot_u, ↓reduceIte]
+  rw [sliceLoopAux_no_empty spec.entity_cols ((#[] : OdinString), false, (#[] : OdinString))
+    ((#[] : OdinString), (#[] : OdinString), false) _
+    (fun s _ bst => by cases hs : (s == #[]) <;> simp [result_pure])
+    spec.entity_cols.size 0 (Nat.sub_zero _) (fun j hj _ => (hcols_ok j hj).1), result_bind_ok]
+  dsimp only
+  rw [sliceLoopAux_no_empty spec.id_unions ((#[] : OdinString), false, (#[] : OdinString))
+    ((#[] : OdinString), (#[] : OdinString), false) _
+    (fun s _ bst => by cases hs : (s == #[]) <;> simp [result_pure])
+    spec.id_unions.size 0 (Nat.sub_zero _) (fun j hj _ => hunions_ok j hj), result_bind_ok]
+  dsimp only
+  dsimp only [sPoolPrefix, sOutPoolPrefix, sAsSelect] at hcat_pool_nm hcat_out_nm hqpool hqout hcat_hdr
+  rw [hqt, result_bind_ok, hqp, result_bind_ok, hcat_pool_nm, result_bind_ok, hqpool, result_bind_ok,
+      hcat_out_nm, result_bind_ok, hqout, result_bind_ok, hcat_hdr, result_bind_ok]
+  simp only [Array.empty_append]
+  let q_pool := quoteIdentSpec (sPoolPrefix ++ spec.entity_table) .POSTGRES
+  let q_out := quoteIdentSpec (sOutPoolPrefix ++ spec.entity_table) .POSTGRES
+  let q_pk := quoteIdentSpec spec.entity_pk .POSTGRES
+  let q_tbl := quoteIdentSpec spec.entity_table .POSTGRES
+  let pkPre := if spec.entity_cols.contains spec.entity_pk then #[] else q_pk ++ sCommaSpace
   have hloop_c := sliceLoopAux_pool_cols spec.entity_cols .POSTGRES #[] false
-    (quoteIdentSpec spec.entity_pk .POSTGRES) (quoteIdentSpec spec.entity_table .POSTGRES) #[]
-    hcols_len hcols_ok spec.entity_cols.size 0 ((sPoolPrefix ++ spec.entity_table) ++ sAsSelect) (Nat.sub_zero _)
+    q_out q_pk q_pool q_tbl #[] hcols_len (fun j hj => (hcols_ok j hj).2)
+    spec.entity_cols.size 0 ((q_pool ++ sAsSelect) ++ pkPre) (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop_c
-  dsimp only [sPoolPrefix, sAsSelect] at hloop_c
-  rw [hloop_c, result_bind_ok]
-  dsimp only
-  dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hcat_from
-  rw [hcat_from, result_bind_ok]
-  let cb1 := ((sPoolPrefix ++ spec.entity_table) ++ sAsSelect) ++
+  let cb1 := ((q_pool ++ sAsSelect) ++ pkPre) ++
     joinSep sCommaSpace (spec.entity_cols.toList.map (fun c => quoteIdentSpec c .POSTGRES)) ++
-    ((((sSpaceFromSpace ++ quoteIdentSpec spec.entity_table .POSTGRES) ++ sSpaceWhereSpace) ++
-      quoteIdentSpec spec.entity_pk .POSTGRES) ++ sSpaceInOpen)
+    ((((sSpaceFromSpace ++ q_tbl) ++ sSpaceWhereSpace) ++ q_pk) ++ sSpaceInOpen)
   have hloop_u := sliceLoopAux_pool_unions spec.id_unions #[] false
-    (quoteIdentSpec spec.entity_pk .POSTGRES) (quoteIdentSpec spec.entity_table .POSTGRES) #[]
-    hunions_len spec.id_unions.size 0 cb1 (Nat.sub_zero _)
+    q_out q_pk q_pool q_tbl #[] hunions_len spec.id_unions.size 0 cb1 (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop_u
-  dsimp only [cb1, sPoolPrefix, sAsSelect, sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hloop_u
-  rw [hloop_u, result_bind_ok]
-  dsimp only
-  simp only [beq_self_eq_true, ↓reduceIte]
-  have hcat_open := odinStringConcatenate_3 sPgPoolOpen (quoteIdentSpec spec.entity_pk .POSTGRES) sPgTextBuildObj (by
+  have hcat_open := odinStringConcatenate_3 sPgPoolOpen q_pk sPgTextBuildObj (by
+    dsimp only [q_pk]
     have hs1 : sPgPoolOpen.size = 34 := rfl
     have hs2 : sPgTextBuildObj.size = 27 := rfl
     omega)
-  have hcat_close := odinStringConcatenate_4 sCloseFromPool spec.entity_table sPgPoolCloseMid spec.entity_table (by
-    have hs1 : sCloseFromPool.size = 14 := rfl
-    have hs2 : sPgPoolCloseMid.size = 26 := rfl
+  have hcat_close := odinStringConcatenate_4 sCloseFrom q_pool sPgPoolCloseAs q_out (by
+    dsimp only [q_pool, q_out]
+    have hs1 : sCloseFrom.size = 8 := rfl
+    have hs2 : sPgPoolCloseAs.size = 19 := rfl
+    have hs3 : sPoolPrefix.size = 6 := rfl
+    have hs4 : sOutPoolPrefix.size = 7 := rfl
     omega)
-  dsimp only [sPgPoolOpen, sPgTextBuildObj] at hcat_open
-  rw [hcat_open, result_bind_ok]
   have hloop_p := sliceLoopAux_pool_pairs spec.entity_cols .POSTGRES
     ((cb1 ++ joinSep sSpaceUnionSpace spec.id_unions.toList) ++ sCloseClose) #[] false
-    (quoteIdentSpec spec.entity_pk .POSTGRES) (quoteIdentSpec spec.entity_table .POSTGRES) #[]
-    hcols_len hcols_ok spec.entity_cols.size 0
-    ((sPgPoolOpen ++ quoteIdentSpec spec.entity_pk .POSTGRES) ++ sPgTextBuildObj) (Nat.sub_zero _)
+    q_out q_pk q_pool q_tbl #[] hcols_len (fun j hj => (hcols_ok j hj).2) spec.entity_cols.size 0
+    ((sPgPoolOpen ++ q_pk) ++ sPgTextBuildObj) (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop_p
-  dsimp only [cb1, sPoolPrefix, sAsSelect, sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen, sCloseClose, sPgPoolOpen, sPgTextBuildObj] at hloop_p
-  rw [hloop_p, result_bind_ok]
-  dsimp only
-  dsimp only [sCloseFromPool, sPgPoolCloseMid] at hcat_close
-  rw [hcat_close, result_bind_ok]
-  rw [result_pure]
-  dsimp only [sPoolPrefix, sAsSelect, sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen, sCloseClose, sPgPoolOpen, sPgTextBuildObj, sCloseFromPool, sPgPoolCloseMid]
-  exact congrArg Result.ok (pool_pair_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+  dsimp only [cb1] at hloop_u hloop_p
+  cases hhas : spec.entity_cols.contains spec.entity_pk
+  · simp only [Bool.not_false, ↓reduceIte]
+    simp only [q_pool, q_out, q_pk, q_tbl, pkPre, hhas, Bool.false_eq_true, ↓reduceIte,
+      sPoolPrefix, sOutPoolPrefix, sAsSelect, sCommaSpace] at hloop_c hloop_u hloop_p hcat_from hcat_open hcat_close ⊢
+    rw [show (((quoteIdentSpec (#[95, 112, 111, 111, 108, 95] ++ spec.entity_table) .POSTGRES ++
+          #[32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32]) ++ quoteIdentSpec spec.entity_pk .POSTGRES) ++
+          #[44, 32]) =
+        ((quoteIdentSpec (#[95, 112, 111, 111, 108, 95] ++ spec.entity_table) .POSTGRES ++
+          #[32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32]) ++ (quoteIdentSpec spec.entity_pk .POSTGRES ++ #[44, 32]))
+        from by simp only [Array.append_assoc]]
+    rw [hloop_c, result_bind_ok]
+    dsimp only
+    dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hcat_from hloop_u hloop_p
+    rw [hcat_from, result_bind_ok, hloop_u, result_bind_ok]
+    dsimp only
+    simp only [beq_self_eq_true, ↓reduceIte]
+    dsimp only [sPgPoolOpen, sPgTextBuildObj, sCloseClose, sCloseFrom, sPgPoolCloseAs] at hcat_open hcat_close hloop_p
+    rw [hcat_open, result_bind_ok, hloop_p, result_bind_ok]
+    dsimp only
+    rw [hcat_close, result_bind_ok, result_pure]
+    exact congrArg Result.ok (pool_pair_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [q_pool, q_out, q_pk, q_tbl, pkPre, hhas, ↓reduceIte, Array.append_empty,
+      sPoolPrefix, sOutPoolPrefix, sAsSelect, sCommaSpace] at hloop_c hloop_u hloop_p hcat_from hcat_open hcat_close ⊢
+    rw [hloop_c, result_bind_ok]
+    dsimp only
+    dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hcat_from hloop_u hloop_p
+    rw [hcat_from, result_bind_ok, hloop_u, result_bind_ok]
+    dsimp only
+    simp only [beq_self_eq_true, ↓reduceIte]
+    dsimp only [sPgPoolOpen, sPgTextBuildObj, sCloseClose, sCloseFrom, sPgPoolCloseAs] at hcat_open hcat_close hloop_p
+    rw [hcat_open, result_bind_ok, hloop_p, result_bind_ok]
+    dsimp only
+    rw [hcat_close, result_bind_ok, result_pure]
+    dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen, sCloseClose,
+      sPgPoolOpen, sPgTextBuildObj, sCloseFrom, sPgPoolCloseAs]
+    simp only [Array.append_assoc]
 
 private theorem emit_factorized_pool_cte_exact_sq (spec : Factorized_Pool_Spec)
     (hne_cols : 0 < spec.entity_cols.size)
     (hne_unions : 0 < spec.id_unions.size)
     (hcols_len : (spec.entity_cols.size : Int) ≤ i64MaxInt)
     (hunions_len : (spec.id_unions.size : Int) ≤ i64MaxInt)
-    (h_tbl : isAsciiStr spec.entity_table ∧ (2 * spec.entity_table.size + 2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
+    (hne_meta : spec.entity_table ≠ #[] ∧ spec.entity_pk ≠ #[])
+    (h_tbl : isAsciiStr spec.entity_table ∧ (4 * spec.entity_table.size + 2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
     (h_pk : isAsciiStr spec.entity_pk ∧ (2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < spec.entity_cols.size),
-      isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
+      spec.entity_cols[j]'hj ≠ #[] ∧
+      isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt)
+    (hunions_ok : ∀ (j : Nat) (hj : j < spec.id_unions.size), spec.id_unions[j]'hj ≠ #[]) :
     emit_factorized_pool_cte spec .SQLITE =
       Result.ok (emitPoolCteSqlSpec spec .SQLITE, emitPoolSelectExprSpec spec .SQLITE, true) := by
   unfold emit_factorized_pool_cte emitPoolCteSqlSpec emitPoolSelectExprSpec
@@ -2202,14 +2442,29 @@ private theorem emit_factorized_pool_cte_exact_sq (spec : Factorized_Pool_Spec)
     rw [int64_toInt_ofInt_nat hunions_len] at h1
     have h0 : (0 : I64).toInt = 0 := rfl
     omega
+  have hmt : (spec.entity_table == #[]) = false := beq_false_of_ne hne_meta.1
+  have hmp : (spec.entity_pk == #[]) = false := beq_false_of_ne hne_meta.2
+  have hpool_ascii : isAsciiStr (sPoolPrefix ++ spec.entity_table) :=
+    isAsciiStr_append (isAscii_of_all sPoolPrefix (by decide)) h_tbl.1
+  have hout_ascii : isAsciiStr (sOutPoolPrefix ++ spec.entity_table) :=
+    isAsciiStr_append (isAscii_of_all sOutPoolPrefix (by decide)) h_tbl.1
+  have hcat_pool_nm := odinStringConcatenate_2 sPoolPrefix spec.entity_table (by
+    have hs1 : sPoolPrefix.size = 6 := rfl; omega)
+  have hcat_out_nm := odinStringConcatenate_2 sOutPoolPrefix spec.entity_table (by
+    have hs1 : sOutPoolPrefix.size = 7 := rfl; omega)
   have hqt := dialect_quote_ident_exact spec.entity_table .SQLITE h_tbl.1 (by omega)
   have hqp := dialect_quote_ident_exact spec.entity_pk .SQLITE h_pk.1 (by omega)
+  have hqpool := dialect_quote_ident_exact (sPoolPrefix ++ spec.entity_table) .SQLITE hpool_ascii (by
+    simp only [Array.size_append]; have hs1 : sPoolPrefix.size = 6 := rfl; omega)
+  have hqout := dialect_quote_ident_exact (sOutPoolPrefix ++ spec.entity_table) .SQLITE hout_ascii (by
+    simp only [Array.size_append]; have hs1 : sOutPoolPrefix.size = 7 := rfl; omega)
   have hqt_sz := quoteIdentSpec_size_le spec.entity_table .SQLITE
   have hqp_sz := quoteIdentSpec_size_le spec.entity_pk .SQLITE
-  have hcat_hdr := odinStringConcatenate_3 sPoolPrefix spec.entity_table sAsSelect (by
-    have hs1 : sPoolPrefix.size = 6 := rfl
-    have hs2 : sAsSelect.size = 12 := rfl
-    omega)
+  have hqpool_sz := quoteIdentSpec_size_le (sPoolPrefix ++ spec.entity_table) .SQLITE
+  have hqout_sz := quoteIdentSpec_size_le (sOutPoolPrefix ++ spec.entity_table) .SQLITE
+  simp only [Array.size_append] at hqpool_sz hqout_sz
+  have hcat_hdr := odinStringConcatenate_2 (quoteIdentSpec (sPoolPrefix ++ spec.entity_table) .SQLITE) sAsSelect (by
+    have hs1 : sPoolPrefix.size = 6 := rfl; have hs2 : sAsSelect.size = 12 := rfl; omega)
   have hcat_from := odinStringConcatenate_5 sSpaceFromSpace (quoteIdentSpec spec.entity_table .SQLITE)
     sSpaceWhereSpace (quoteIdentSpec spec.entity_pk .SQLITE) sSpaceInOpen (by
       have hs1 : sSpaceFromSpace.size = 6 := rfl
@@ -2219,89 +2474,138 @@ private theorem emit_factorized_pool_cte_exact_sq (spec : Factorized_Pool_Spec)
   have hnot_c : ¬ ((spec.entity_cols.size : Int) > i64MaxInt) := by omega
   have hnot_u : ¬ ((spec.id_unions.size : Int) > i64MaxInt) := by omega
   simp only [bne_self_eq_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hcl, hne_c0,
-    hul, hne_u0, hqt, hqp, result_bind_ok, Array.empty_append]
-  rw [result_pure, result_bind_ok]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  rw [result_pure, result_bind_ok]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  dsimp only [sPoolPrefix, sAsSelect] at hcat_hdr
-  rw [hcat_hdr, result_bind_ok]
+    hul, hne_u0, hmt, hmp, result_bind_ok]
+  have hp_false : (pure false : Result Bool) = Result.ok false := rfl
+  simp only [hp_false, result_bind_ok, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   unfold sliceLoop
   simp only [hnot_c, hnot_u, ↓reduceIte]
+  rw [sliceLoopAux_no_empty spec.entity_cols ((#[] : OdinString), false, (#[] : OdinString))
+    ((#[] : OdinString), (#[] : OdinString), false) _
+    (fun s _ bst => by cases hs : (s == #[]) <;> simp [result_pure])
+    spec.entity_cols.size 0 (Nat.sub_zero _) (fun j hj _ => (hcols_ok j hj).1), result_bind_ok]
+  dsimp only
+  rw [sliceLoopAux_no_empty spec.id_unions ((#[] : OdinString), false, (#[] : OdinString))
+    ((#[] : OdinString), (#[] : OdinString), false) _
+    (fun s _ bst => by cases hs : (s == #[]) <;> simp [result_pure])
+    spec.id_unions.size 0 (Nat.sub_zero _) (fun j hj _ => hunions_ok j hj), result_bind_ok]
+  dsimp only
+  dsimp only [sPoolPrefix, sOutPoolPrefix, sAsSelect] at hcat_pool_nm hcat_out_nm hqpool hqout hcat_hdr
+  rw [hqt, result_bind_ok, hqp, result_bind_ok, hcat_pool_nm, result_bind_ok, hqpool, result_bind_ok,
+      hcat_out_nm, result_bind_ok, hqout, result_bind_ok, hcat_hdr, result_bind_ok]
+  simp only [Array.empty_append]
+  let q_pool := quoteIdentSpec (sPoolPrefix ++ spec.entity_table) .SQLITE
+  let q_out := quoteIdentSpec (sOutPoolPrefix ++ spec.entity_table) .SQLITE
+  let q_pk := quoteIdentSpec spec.entity_pk .SQLITE
+  let q_tbl := quoteIdentSpec spec.entity_table .SQLITE
+  let pkPre := if spec.entity_cols.contains spec.entity_pk then #[] else q_pk ++ sCommaSpace
   have hloop_c := sliceLoopAux_pool_cols spec.entity_cols .SQLITE #[] false
-    (quoteIdentSpec spec.entity_pk .SQLITE) (quoteIdentSpec spec.entity_table .SQLITE) #[]
-    hcols_len hcols_ok spec.entity_cols.size 0 ((sPoolPrefix ++ spec.entity_table) ++ sAsSelect) (Nat.sub_zero _)
+    q_out q_pk q_pool q_tbl #[] hcols_len (fun j hj => (hcols_ok j hj).2)
+    spec.entity_cols.size 0 ((q_pool ++ sAsSelect) ++ pkPre) (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop_c
-  dsimp only [sPoolPrefix, sAsSelect] at hloop_c
-  rw [hloop_c, result_bind_ok]
-  dsimp only
-  dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hcat_from
-  rw [hcat_from, result_bind_ok]
-  let cb1 := ((sPoolPrefix ++ spec.entity_table) ++ sAsSelect) ++
+  let cb1 := ((q_pool ++ sAsSelect) ++ pkPre) ++
     joinSep sCommaSpace (spec.entity_cols.toList.map (fun c => quoteIdentSpec c .SQLITE)) ++
-    ((((sSpaceFromSpace ++ quoteIdentSpec spec.entity_table .SQLITE) ++ sSpaceWhereSpace) ++
-      quoteIdentSpec spec.entity_pk .SQLITE) ++ sSpaceInOpen)
+    ((((sSpaceFromSpace ++ q_tbl) ++ sSpaceWhereSpace) ++ q_pk) ++ sSpaceInOpen)
   have hloop_u := sliceLoopAux_pool_unions spec.id_unions #[] false
-    (quoteIdentSpec spec.entity_pk .SQLITE) (quoteIdentSpec spec.entity_table .SQLITE) #[]
-    hunions_len spec.id_unions.size 0 cb1 (Nat.sub_zero _)
+    q_out q_pk q_pool q_tbl #[] hunions_len spec.id_unions.size 0 cb1 (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop_u
-  dsimp only [cb1, sPoolPrefix, sAsSelect, sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hloop_u
-  rw [hloop_u, result_bind_ok]
-  dsimp only
-  have hnotpg : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
-  simp only [hnotpg, Bool.false_eq_true, ↓reduceIte]
-  have hcat_open := odinStringConcatenate_3 sSqPoolOpen (quoteIdentSpec spec.entity_pk .SQLITE) sSqAsTextJsonObj (by
+  have hcat_open := odinStringConcatenate_3 sSqPoolOpen q_pk sSqAsTextJsonObj (by
+    dsimp only [q_pk]
     have hs1 : sSqPoolOpen.size = 40 := rfl
     have hs2 : sSqAsTextJsonObj.size = 23 := rfl
     omega)
-  have hcat_close := odinStringConcatenate_4 sCloseFromPool spec.entity_table sSqPoolCloseMid spec.entity_table (by
-    have hs1 : sCloseFromPool.size = 14 := rfl
-    have hs2 : sSqPoolCloseMid.size = 19 := rfl
+  have hcat_close := odinStringConcatenate_4 sCloseFrom q_pool sSqPoolCloseAs q_out (by
+    dsimp only [q_pool, q_out]
+    have hs1 : sCloseFrom.size = 8 := rfl
+    have hs2 : sSqPoolCloseAs.size = 12 := rfl
+    have hs3 : sPoolPrefix.size = 6 := rfl
+    have hs4 : sOutPoolPrefix.size = 7 := rfl
     omega)
-  dsimp only [sSqPoolOpen, sSqAsTextJsonObj] at hcat_open
-  rw [hcat_open, result_bind_ok]
   have hloop_p := sliceLoopAux_pool_pairs spec.entity_cols .SQLITE
     ((cb1 ++ joinSep sSpaceUnionSpace spec.id_unions.toList) ++ sCloseClose) #[] false
-    (quoteIdentSpec spec.entity_pk .SQLITE) (quoteIdentSpec spec.entity_table .SQLITE) #[]
-    hcols_len hcols_ok spec.entity_cols.size 0
-    ((sSqPoolOpen ++ quoteIdentSpec spec.entity_pk .SQLITE) ++ sSqAsTextJsonObj) (Nat.sub_zero _)
+    q_out q_pk q_pool q_tbl #[] hcols_len (fun j hj => (hcols_ok j hj).2) spec.entity_cols.size 0
+    ((sSqPoolOpen ++ q_pk) ++ sSqAsTextJsonObj) (Nat.sub_zero _)
   simp only [↓reduceIte, List.drop_zero] at hloop_p
-  dsimp only [cb1, sPoolPrefix, sAsSelect, sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen, sCloseClose, sSqPoolOpen, sSqAsTextJsonObj] at hloop_p
-  rw [hloop_p, result_bind_ok]
-  dsimp only
-  dsimp only [sCloseFromPool, sSqPoolCloseMid] at hcat_close
-  rw [hcat_close, result_bind_ok]
-  rw [result_pure]
-  dsimp only [sPoolPrefix, sAsSelect, sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen, sCloseClose, sSqPoolOpen, sSqAsTextJsonObj, sCloseFromPool, sSqPoolCloseMid]
-  exact congrArg Result.ok (pool_pair_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+  have hnotpg : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
+  dsimp only [cb1] at hloop_u hloop_p
+  cases hhas : spec.entity_cols.contains spec.entity_pk
+  · simp only [Bool.not_false, ↓reduceIte]
+    simp only [q_pool, q_out, q_pk, q_tbl, pkPre, hhas, Bool.false_eq_true, ↓reduceIte,
+      sPoolPrefix, sOutPoolPrefix, sAsSelect, sCommaSpace] at hloop_c hloop_u hloop_p hcat_from hcat_open hcat_close ⊢
+    rw [show (((quoteIdentSpec (#[95, 112, 111, 111, 108, 95] ++ spec.entity_table) .SQLITE ++
+          #[32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32]) ++ quoteIdentSpec spec.entity_pk .SQLITE) ++
+          #[44, 32]) =
+        ((quoteIdentSpec (#[95, 112, 111, 111, 108, 95] ++ spec.entity_table) .SQLITE ++
+          #[32, 65, 83, 32, 40, 83, 69, 76, 69, 67, 84, 32]) ++ (quoteIdentSpec spec.entity_pk .SQLITE ++ #[44, 32]))
+        from by simp only [Array.append_assoc]]
+    rw [hloop_c, result_bind_ok]
+    dsimp only
+    dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hcat_from hloop_u hloop_p
+    rw [hcat_from, result_bind_ok, hloop_u, result_bind_ok]
+    dsimp only
+    simp only [hnotpg, Bool.false_eq_true, ↓reduceIte]
+    dsimp only [sSqPoolOpen, sSqAsTextJsonObj, sCloseClose, sCloseFrom, sSqPoolCloseAs] at hcat_open hcat_close hloop_p
+    rw [hcat_open, result_bind_ok, hloop_p, result_bind_ok]
+    dsimp only
+    rw [hcat_close, result_bind_ok, result_pure]
+    exact congrArg Result.ok (pool_pair_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [q_pool, q_out, q_pk, q_tbl, pkPre, hhas, ↓reduceIte, Array.append_empty,
+      sPoolPrefix, sOutPoolPrefix, sAsSelect, sCommaSpace] at hloop_c hloop_u hloop_p hcat_from hcat_open hcat_close ⊢
+    rw [hloop_c, result_bind_ok]
+    dsimp only
+    dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen] at hcat_from hloop_u hloop_p
+    rw [hcat_from, result_bind_ok, hloop_u, result_bind_ok]
+    dsimp only
+    simp only [hnotpg, Bool.false_eq_true, ↓reduceIte]
+    dsimp only [sSqPoolOpen, sSqAsTextJsonObj, sCloseClose, sCloseFrom, sSqPoolCloseAs] at hcat_open hcat_close hloop_p
+    rw [hcat_open, result_bind_ok, hloop_p, result_bind_ok]
+    dsimp only
+    rw [hcat_close, result_bind_ok, result_pure]
+    dsimp only [sSpaceFromSpace, sSpaceWhereSpace, sSpaceInOpen, sCloseClose,
+      sSqPoolOpen, sSqAsTextJsonObj, sCloseFrom, sSqPoolCloseAs]
+    simp only [Array.append_assoc]
 
-/-- Exact specification for `miss_fuse.odin:emit_factorized_pool_cte` on PostgreSQL and SQLite. -/
+/-- Exact specification for patched `miss_fuse.odin:emit_factorized_pool_cte` on PostgreSQL and SQLite
+    with quoted pool CTE/output aliases, automatic `entity_pk` CTE projection, escaped JSON keys,
+    and non-empty metadata validation. -/
 theorem emit_factorized_pool_cte_exact (spec : Factorized_Pool_Spec) (dial : dialect_Dialect)
     (hdial : dial = .POSTGRES ∨ dial = .SQLITE)
     (hne_cols : 0 < spec.entity_cols.size)
     (hne_unions : 0 < spec.id_unions.size)
     (hcols_len : (spec.entity_cols.size : Int) ≤ i64MaxInt)
     (hunions_len : (spec.id_unions.size : Int) ≤ i64MaxInt)
-    (h_tbl : isAsciiStr spec.entity_table ∧ (2 * spec.entity_table.size + 2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
+    (hne_meta : spec.entity_table ≠ #[] ∧ spec.entity_pk ≠ #[])
+    (h_tbl : isAsciiStr spec.entity_table ∧ (4 * spec.entity_table.size + 2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
     (h_pk : isAsciiStr spec.entity_pk ∧ (2 * spec.entity_pk.size + 128 : Int) ≤ i64MaxInt)
     (hcols_ok : ∀ (j : Nat) (hj : j < spec.entity_cols.size),
-      isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt) :
+      spec.entity_cols[j]'hj ≠ #[] ∧
+      isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt)
+    (hunions_ok : ∀ (j : Nat) (hj : j < spec.id_unions.size), spec.id_unions[j]'hj ≠ #[]) :
     emit_factorized_pool_cte spec dial =
       Result.ok (emitPoolCteSqlSpec spec dial, emitPoolSelectExprSpec spec dial, true) := by
   rcases hdial with rfl | rfl
-  · exact emit_factorized_pool_cte_exact_pg spec hne_cols hne_unions hcols_len hunions_len h_tbl h_pk hcols_ok
-  · exact emit_factorized_pool_cte_exact_sq spec hne_cols hne_unions hcols_len hunions_len h_tbl h_pk hcols_ok
+  · exact emit_factorized_pool_cte_exact_pg spec hne_cols hne_unions hcols_len hunions_len hne_meta h_tbl h_pk hcols_ok hunions_ok
+  · exact emit_factorized_pool_cte_exact_sq spec hne_cols hne_unions hcols_len hunions_len hne_meta h_tbl h_pk hcols_ok hunions_ok
 
 private theorem pool_mk_ok1 (spec : Factorized_Pool_Spec) (c : OdinString)
     (hcol : spec.entity_cols = #[c])
-    (ha : isAsciiStr c) (hsz : (3 * c.size + 16 : Int) ≤ i64MaxInt) :
+    (hne : c ≠ #[]) (ha : isAsciiStr c) (hsz : (3 * c.size + 16 : Int) ≤ i64MaxInt) :
     ∀ (j : Nat) (hj : j < spec.entity_cols.size),
+      spec.entity_cols[j]'hj ≠ #[] ∧
       isAsciiStr (spec.entity_cols[j]'hj) ∧ (3 * (spec.entity_cols[j]'hj).size + 16 : Int) ≤ i64MaxInt := by
   intro j hj
   have hj0 : j = 0 := by rw [hcol] at hj; simp at hj; omega
   subst hj0
   simp only [hcol]
-  exact ⟨ha, hsz⟩
+  exact ⟨hne, ha, hsz⟩
+
+private theorem pool_mk_unions1 (spec : Factorized_Pool_Spec) (u : OdinString)
+    (hu : spec.id_unions = #[u]) (hne : u ≠ #[]) :
+    ∀ (j : Nat) (hj : j < spec.id_unions.size), spec.id_unions[j]'hj ≠ #[] := by
+  intro j hj
+  have hj0 : j = 0 := by rw [hu] at hj; simp at hj; omega
+  subst hj0
+  simp only [hu]; exact hne
 
 private theorem quoteIdent_id_pg : quoteIdentSpec sId .POSTGRES = sId := by decide +kernel
 private theorem quoteIdent_id_sq : quoteIdentSpec sId .SQLITE = sId := by decide +kernel
@@ -2309,74 +2613,109 @@ private theorem quoteIdent_name_pg : quoteIdentSpec sName .POSTGRES = sName := b
 private theorem quoteIdent_name_sq : quoteIdentSpec sName .SQLITE = sName := by decide +kernel
 private theorem quoteIdent_users_pg : quoteIdentSpec sUsers .POSTGRES = sUsers := by decide +kernel
 private theorem quoteIdent_users_sq : quoteIdentSpec sUsers .SQLITE = sUsers := by decide +kernel
+private theorem quoteIdent_pool_users_pg : quoteIdentSpec (sPoolPrefix ++ sUsers) .POSTGRES = sPoolPrefix ++ sUsers := by decide +kernel
+private theorem quoteIdent_pool_users_sq : quoteIdentSpec (sPoolPrefix ++ sUsers) .SQLITE = sPoolPrefix ++ sUsers := by decide +kernel
+private theorem quoteIdent_out_users_pg : quoteIdentSpec (sOutPoolPrefix ++ sUsers) .POSTGRES = sOutPoolPrefix ++ sUsers := by decide +kernel
+private theorem quoteIdent_out_users_sq : quoteIdentSpec (sOutPoolPrefix ++ sUsers) .SQLITE = sOutPoolPrefix ++ sUsers := by decide +kernel
 private theorem quoteIdent_myusers_pg : quoteIdentSpec sMyUsers .POSTGRES = sQuotedMyUsers := by decide
+private theorem quoteIdent_pool_myusers_pg :
+    quoteIdentSpec (sPoolPrefix ++ sMyUsers) .POSTGRES = #[34] ++ sPoolPrefix ++ sMyUsers ++ #[34] := by decide
+private theorem quoteIdent_out_myusers_pg :
+    quoteIdentSpec (sOutPoolPrefix ++ sMyUsers) .POSTGRES = #[34] ++ sOutPoolPrefix ++ sMyUsers ++ #[34] := by decide
+private theorem quoteIdent_pool_sqli_pg :
+    quoteIdentSpec (sPoolPrefix ++ sPoolTableSqli) .POSTGRES = #[34] ++ sPoolPrefix ++ sPoolTableSqli ++ #[34] := by decide
+private theorem quoteIdent_out_sqli_pg :
+    quoteIdentSpec (sOutPoolPrefix ++ sPoolTableSqli) .POSTGRES = #[34] ++ sOutPoolPrefix ++ sPoolTableSqli ++ #[34] := by decide
+private theorem quoteIdent_pool_sqli_sq :
+    quoteIdentSpec (sPoolPrefix ++ sPoolTableSqli) .SQLITE = #[34] ++ sPoolPrefix ++ sPoolTableSqli ++ #[34] := by decide
+private theorem quoteIdent_out_sqli_sq :
+    quoteIdentSpec (sOutPoolPrefix ++ sPoolTableSqli) .SQLITE = #[34] ++ sOutPoolPrefix ++ sPoolTableSqli ++ #[34] := by decide
 
-private theorem pool_table_sqli_pre : sPoolPrefix ++ sPoolTableSqli ++ sAsSelect ++ sId = wPoolTableSqliCtePre := by
+private theorem pool_table_quoted_pre :
+    (#[34] ++ sPoolPrefix ++ sPoolTableSqli ++ #[34]) ++ sAsSelect ++ sId = wPoolTableQuotedCtePre := by
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_table_sqli_suf_pg : sCloseFromPool ++ sPoolTableSqli ++ sPgPoolCloseMid ++ sPoolTableSqli =
-    #[41, 41, 32] ++ wPoolTableSqliSelPgSub := by
+private theorem pool_table_quoted_suf_pg :
+    sCloseFrom ++ (#[34] ++ sPoolPrefix ++ sPoolTableSqli ++ #[34]) ++ sPgPoolCloseAs ++
+      (#[34] ++ sOutPoolPrefix ++ sPoolTableSqli ++ #[34]) =
+    #[41, 41, 32] ++ wPoolTableQuotedSelPgSub := by
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_table_sqli_suf_sq : sCloseFromPool ++ sPoolTableSqli ++ sSqPoolCloseMid ++ sPoolTableSqli =
-    #[41, 41, 32] ++ wPoolTableSqliSelSqSub := by
+private theorem pool_table_quoted_suf_sq :
+    sCloseFrom ++ (#[34] ++ sPoolPrefix ++ sPoolTableSqli ++ #[34]) ++ sSqPoolCloseAs ++
+      (#[34] ++ sOutPoolPrefix ++ sPoolTableSqli ++ #[34]) =
+    #[41, 41, 32] ++ wPoolTableQuotedSelSqSub := by
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_bug_m6a :
+private theorem pool_fix_m6a :
     ∃ cte sel, emit_factorized_pool_cte wPoolHyphenSpec .POSTGRES = .ok (cte, sel, true) ∧
-      cte = wPoolHyphenCte ∧ sel = wPoolHyphenSelPg := by
+      cte = wPoolHyphenCteFixed ∧ sel = wPoolHyphenSelPgFixed := by
   have h := emit_factorized_pool_cte_exact_pg wPoolHyphenSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolHyphenSpec sId rfl (isAscii_of_all _ (by decide)) (by decide))
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolHyphenSpec sId rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolHyphenSpec sSelectAuthorPosts rfl (by decide))
   refine ⟨_, _, h, ?_, ?_⟩
   · unfold emitPoolCteSqlSpec
-    simp only [wPoolHyphenSpec, List.toList_toArray, List.map_cons, List.map_nil, joinSep, List.foldl_nil, quoteIdent_myusers_pg, quoteIdent_id_pg]
+    have hcont : (#[sId] : OdinSlice OdinString).contains sId = true := by simp
+    simp only [wPoolHyphenSpec, hcont, ↓reduceIte, List.toList_toArray, List.map_cons, List.map_nil,
+      joinSep, List.foldl_nil, quoteIdent_myusers_pg, quoteIdent_id_pg, quoteIdent_pool_myusers_pg]
     apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
   · unfold emitPoolSelectExprSpec
     simp only [wPoolHyphenSpec, beq_self_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-      List.map_nil, joinSep, List.foldl_nil, pgJsonPairSpec, quoteIdent_id_pg]
+      List.map_nil, joinSep, List.foldl_nil, pgJsonPairSpec, quoteIdent_id_pg,
+      quoteIdent_pool_myusers_pg, quoteIdent_out_myusers_pg]
     apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_bug_m6b_pg :
+private theorem pool_fix_m6b_pg :
     ∃ cte sel, emit_factorized_pool_cte wPoolTableSqliSpec .POSTGRES = .ok (cte, sel, true) ∧
-      hasSubstringAt cte wPoolTableSqliCtePre 0 ∧
-      ∃ off, hasSubstringAt sel wPoolTableSqliSelPgSub off := by
+      hasSubstringAt cte wPoolTableQuotedCtePre 0 ∧
+      ∃ off, hasSubstringAt sel wPoolTableQuotedSelPgSub off := by
   have h := emit_factorized_pool_cte_exact_pg wPoolTableSqliSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolTableSqliSpec sId rfl (isAscii_of_all _ (by decide)) (by decide))
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolTableSqliSpec sId rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolTableSqliSpec sSelect1 rfl (by decide))
   refine ⟨_, _, h, ?_, ?_⟩
   · unfold emitPoolCteSqlSpec
-    simp only [wPoolTableSqliSpec, List.toList_toArray, List.map_cons, List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_pg]
-    rw [pool_table_sqli_pre]
-    have hsub := hasSubstringAt_append_prefix wPoolTableSqliCtePre
+    have hcont : (#[sId] : OdinSlice OdinString).contains sId = true := by simp
+    simp only [wPoolTableSqliSpec, hcont, ↓reduceIte, List.toList_toArray, List.map_cons, List.map_nil,
+      joinSep, List.foldl_nil, quoteIdent_id_pg, quoteIdent_pool_sqli_pg, Array.append_empty]
+    rw [pool_table_quoted_pre]
+    have hsub := hasSubstringAt_append_prefix wPoolTableQuotedCtePre
       (sSpaceFromSpace ++ quoteIdentSpec sPoolTableSqli .POSTGRES ++
         sSpaceWhereSpace ++ sId ++ sSpaceInOpen ++ sSelect1 ++ sCloseClose)
     simp only [Array.append_assoc] at hsub ⊢
     exact hsub
   · unfold emitPoolSelectExprSpec
     simp only [wPoolTableSqliSpec, beq_self_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-      List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_pg]
+      List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_pg, quoteIdent_pool_sqli_pg, quoteIdent_out_sqli_pg]
     refine ⟨(sPgPoolOpen ++ sId ++ sPgTextBuildObj ++ pgJsonPairSpec sId .POSTGRES ++ #[41, 41, 32]).size, ?_⟩
     have hsub := hasSubstringAt_append_middle
       (sPgPoolOpen ++ sId ++ sPgTextBuildObj ++ pgJsonPairSpec sId .POSTGRES ++ #[41, 41, 32])
-      wPoolTableSqliSelPgSub #[]
+      wPoolTableQuotedSelPgSub #[]
     simp only [Array.append_empty, Array.append_assoc] at hsub ⊢
-    rw [show sCloseFromPool ++ (sPoolTableSqli ++ (sPgPoolCloseMid ++ sPoolTableSqli)) =
-        #[41, 41, 32] ++ wPoolTableSqliSelPgSub from by simpa only [Array.append_assoc] using pool_table_sqli_suf_pg]
+    rw [show sCloseFrom ++ (#[34] ++ (sPoolPrefix ++ (sPoolTableSqli ++ (#[34] ++
+        (sPgPoolCloseAs ++ (#[34] ++ (sOutPoolPrefix ++ (sPoolTableSqli ++ #[34])))))))) =
+        #[41, 41, 32] ++ wPoolTableQuotedSelPgSub from by simpa only [Array.append_assoc] using pool_table_quoted_suf_pg]
     exact hsub
 
-private theorem pool_bug_m6b_sq :
+private theorem pool_fix_m6b_sq :
     ∃ cte sel, emit_factorized_pool_cte wPoolTableSqliSpec .SQLITE = .ok (cte, sel, true) ∧
-      hasSubstringAt cte wPoolTableSqliCtePre 0 ∧
-      ∃ off, hasSubstringAt sel wPoolTableSqliSelSqSub off := by
+      hasSubstringAt cte wPoolTableQuotedCtePre 0 ∧
+      ∃ off, hasSubstringAt sel wPoolTableQuotedSelSqSub off := by
   have h := emit_factorized_pool_cte_exact_sq wPoolTableSqliSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolTableSqliSpec sId rfl (isAscii_of_all _ (by decide)) (by decide))
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolTableSqliSpec sId rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolTableSqliSpec sSelect1 rfl (by decide))
   refine ⟨_, _, h, ?_, ?_⟩
   · unfold emitPoolCteSqlSpec
-    simp only [wPoolTableSqliSpec, List.toList_toArray, List.map_cons, List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_sq]
-    rw [pool_table_sqli_pre]
-    have hsub := hasSubstringAt_append_prefix wPoolTableSqliCtePre
+    have hcont : (#[sId] : OdinSlice OdinString).contains sId = true := by simp
+    simp only [wPoolTableSqliSpec, hcont, ↓reduceIte, List.toList_toArray, List.map_cons, List.map_nil,
+      joinSep, List.foldl_nil, quoteIdent_id_sq, quoteIdent_pool_sqli_sq, Array.append_empty]
+    rw [pool_table_quoted_pre]
+    have hsub := hasSubstringAt_append_prefix wPoolTableQuotedCtePre
       (sSpaceFromSpace ++ quoteIdentSpec sPoolTableSqli .SQLITE ++
         sSpaceWhereSpace ++ sId ++ sSpaceInOpen ++ sSelect1 ++ sCloseClose)
     simp only [Array.append_assoc] at hsub ⊢
@@ -2384,143 +2723,150 @@ private theorem pool_bug_m6b_sq :
   · unfold emitPoolSelectExprSpec
     have hnp : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
     simp only [wPoolTableSqliSpec, hnp, Bool.false_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-      List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_sq]
+      List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_sq, quoteIdent_pool_sqli_sq, quoteIdent_out_sqli_sq]
     refine ⟨(sSqPoolOpen ++ sId ++ sSqAsTextJsonObj ++ pgJsonPairSpec sId .SQLITE ++ #[41, 41, 32]).size, ?_⟩
     have hsub := hasSubstringAt_append_middle
       (sSqPoolOpen ++ sId ++ sSqAsTextJsonObj ++ pgJsonPairSpec sId .SQLITE ++ #[41, 41, 32])
-      wPoolTableSqliSelSqSub #[]
+      wPoolTableQuotedSelSqSub #[]
     simp only [Array.append_empty, Array.append_assoc] at hsub ⊢
-    rw [show sCloseFromPool ++ (sPoolTableSqli ++ (sSqPoolCloseMid ++ sPoolTableSqli)) =
-        #[41, 41, 32] ++ wPoolTableSqliSelSqSub from by simpa only [Array.append_assoc] using pool_table_sqli_suf_sq]
+    rw [show sCloseFrom ++ (#[34] ++ (sPoolPrefix ++ (sPoolTableSqli ++ (#[34] ++
+        (sSqPoolCloseAs ++ (#[34] ++ (sOutPoolPrefix ++ (sPoolTableSqli ++ #[34])))))))) =
+        #[41, 41, 32] ++ wPoolTableQuotedSelSqSub from by simpa only [Array.append_assoc] using pool_table_quoted_suf_sq]
     exact hsub
 
-private theorem pool_bug_m7_pg :
+private theorem pool_fix_m7_pg :
     ∃ cte sel, emit_factorized_pool_cte wPoolColSqliSpec .POSTGRES = .ok (cte, sel, true) ∧
-      ∃ off, hasSubstringAt sel wCteSqliPgSub off := by
+      ∃ off, hasSubstringAt sel wCteEscapedPgSub off := by
   have h := emit_factorized_pool_cte_exact_pg wPoolColSqliSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolColSqliSpec wSqliCol rfl (isAscii_of_all _ (by decide)) (by decide))
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolColSqliSpec wSqliCol rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolColSqliSpec sSelect1 rfl (by decide))
   refine ⟨_, _, h, ?_⟩
   unfold emitPoolSelectExprSpec
   simp only [wPoolColSqliSpec, beq_self_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-    List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_pg, pgJsonPairSpec_sqli_pg]
+    List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_pg, quoteIdent_pool_users_pg,
+    quoteIdent_out_users_pg, pgJsonPairSpec_sqli_pg]
   refine ⟨(sPgPoolOpen ++ sId ++ sPgTextBuildObj).size, ?_⟩
   have hsub := hasSubstringAt_append_middle
     (sPgPoolOpen ++ sId ++ sPgTextBuildObj)
-    wCteSqliPgSub
-    (sCloseFromPool ++ sUsers ++ sPgPoolCloseMid ++ sUsers)
+    wCteEscapedPgSub
+    (sCloseFrom ++ (sPoolPrefix ++ sUsers) ++ sPgPoolCloseAs ++ (sOutPoolPrefix ++ sUsers))
   simp only [Array.append_assoc] at hsub ⊢
   exact hsub
 
-private theorem pool_bug_m7_sq :
+private theorem pool_fix_m7_sq :
     ∃ cte sel, emit_factorized_pool_cte wPoolColSqliSpec .SQLITE = .ok (cte, sel, true) ∧
-      ∃ off, hasSubstringAt sel wCteSqliPgSub off := by
+      ∃ off, hasSubstringAt sel wCteEscapedPgSub off := by
   have h := emit_factorized_pool_cte_exact_sq wPoolColSqliSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolColSqliSpec wSqliCol rfl (isAscii_of_all _ (by decide)) (by decide))
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolColSqliSpec wSqliCol rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolColSqliSpec sSelect1 rfl (by decide))
   refine ⟨_, _, h, ?_⟩
   unfold emitPoolSelectExprSpec
   have hnp : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
   simp only [wPoolColSqliSpec, hnp, Bool.false_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-    List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_sq, pgJsonPairSpec_sqli_sq]
+    List.map_nil, joinSep, List.foldl_nil, quoteIdent_id_sq, quoteIdent_pool_users_sq,
+    quoteIdent_out_users_sq, pgJsonPairSpec_sqli_sq]
   refine ⟨(sSqPoolOpen ++ sId ++ sSqAsTextJsonObj).size, ?_⟩
   have hsub := hasSubstringAt_append_middle
     (sSqPoolOpen ++ sId ++ sSqAsTextJsonObj)
-    wCteSqliPgSub
-    (sCloseFromPool ++ sUsers ++ sSqPoolCloseMid ++ sUsers)
+    wCteEscapedPgSub
+    (sCloseFrom ++ (sPoolPrefix ++ sUsers) ++ sSqPoolCloseAs ++ (sOutPoolPrefix ++ sUsers))
   simp only [Array.append_assoc] at hsub ⊢
   exact hsub
 
-private theorem pool_bug_m8_pg_cte : emitPoolCteSqlSpec wPoolMissingPkSpec .POSTGRES = wPoolMissingPkCte := by
+private theorem pool_fix_m8_pg_cte : emitPoolCteSqlSpec wPoolMissingPkSpec .POSTGRES = wPoolPkProjectedCte := by
   unfold emitPoolCteSqlSpec
-  simp only [wPoolMissingPkSpec, List.toList_toArray, List.map_cons, List.map_nil, joinSep, List.foldl_nil,
-    quoteIdent_users_pg, quoteIdent_id_pg, quoteIdent_name_pg]
+  have hnc : (#[sName] : OdinSlice OdinString).contains sId = false := by
+    have hne : sId ≠ sName := by decide
+    simp [hne]
+  simp only [wPoolMissingPkSpec, hnc, Bool.false_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
+    List.map_nil, joinSep, List.foldl_nil, quoteIdent_users_pg, quoteIdent_id_pg, quoteIdent_name_pg,
+    quoteIdent_pool_users_pg]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_bug_m8_pg_sel : emitPoolSelectExprSpec wPoolMissingPkSpec .POSTGRES = wPoolMissingPkSelPg := by
+private theorem pool_fix_m8_pg_sel : emitPoolSelectExprSpec wPoolMissingPkSpec .POSTGRES = wPoolMissingPkSelPg := by
   unfold emitPoolSelectExprSpec
   simp only [wPoolMissingPkSpec, beq_self_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-    List.map_nil, joinSep, List.foldl_nil, pgJsonPairSpec, quoteIdent_id_pg, quoteIdent_name_pg]
+    List.map_nil, joinSep, List.foldl_nil, pgJsonPairSpec, quoteIdent_id_pg, quoteIdent_name_pg,
+    quoteIdent_pool_users_pg, quoteIdent_out_users_pg]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_bug_m8_pg :
+private theorem pool_fix_m8_pg :
     ∃ cte sel, emit_factorized_pool_cte wPoolMissingPkSpec .POSTGRES = .ok (cte, sel, true) ∧
-      cte = wPoolMissingPkCte ∧ sel = wPoolMissingPkSelPg := by
+      cte = wPoolPkProjectedCte ∧ sel = wPoolMissingPkSelPg := by
   have h := emit_factorized_pool_cte_exact_pg wPoolMissingPkSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolMissingPkSpec sName rfl (isAscii_of_all _ (by decide)) (by decide))
-  exact ⟨_, _, h, pool_bug_m8_pg_cte, pool_bug_m8_pg_sel⟩
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolMissingPkSpec sName rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolMissingPkSpec sSelectAuthorPosts rfl (by decide))
+  exact ⟨_, _, h, pool_fix_m8_pg_cte, pool_fix_m8_pg_sel⟩
 
-private theorem pool_bug_m8_sq_cte : emitPoolCteSqlSpec wPoolMissingPkSpec .SQLITE = wPoolMissingPkCte := by
+private theorem pool_fix_m8_sq_cte : emitPoolCteSqlSpec wPoolMissingPkSpec .SQLITE = wPoolPkProjectedCte := by
   unfold emitPoolCteSqlSpec
-  simp only [wPoolMissingPkSpec, List.toList_toArray, List.map_cons, List.map_nil, joinSep, List.foldl_nil,
-    quoteIdent_users_sq, quoteIdent_id_sq, quoteIdent_name_sq]
+  have hnc : (#[sName] : OdinSlice OdinString).contains sId = false := by
+    have hne : sId ≠ sName := by decide
+    simp [hne]
+  simp only [wPoolMissingPkSpec, hnc, Bool.false_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
+    List.map_nil, joinSep, List.foldl_nil, quoteIdent_users_sq, quoteIdent_id_sq, quoteIdent_name_sq,
+    quoteIdent_pool_users_sq]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_bug_m8_sq_sel : emitPoolSelectExprSpec wPoolMissingPkSpec .SQLITE = wPoolMissingPkSelSq := by
+private theorem pool_fix_m8_sq_sel : emitPoolSelectExprSpec wPoolMissingPkSpec .SQLITE = wPoolMissingPkSelSq := by
   unfold emitPoolSelectExprSpec
   have hnp : (dialect_Dialect.SQLITE == dialect_Dialect.POSTGRES) = false := rfl
   simp only [wPoolMissingPkSpec, hnp, Bool.false_eq_true, ↓reduceIte, List.toList_toArray, List.map_cons,
-    List.map_nil, joinSep, List.foldl_nil, pgJsonPairSpec, quoteIdent_id_sq, quoteIdent_name_sq]
+    List.map_nil, joinSep, List.foldl_nil, pgJsonPairSpec, quoteIdent_id_sq, quoteIdent_name_sq,
+    quoteIdent_pool_users_sq, quoteIdent_out_users_sq]
   apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
 
-private theorem pool_bug_m8_sq :
+private theorem pool_fix_m8_sq :
     ∃ cte sel, emit_factorized_pool_cte wPoolMissingPkSpec .SQLITE = .ok (cte, sel, true) ∧
-      cte = wPoolMissingPkCte ∧ sel = wPoolMissingPkSelSq := by
+      cte = wPoolPkProjectedCte ∧ sel = wPoolMissingPkSelSq := by
   have h := emit_factorized_pool_cte_exact_sq wPoolMissingPkSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolMissingPkSpec sName rfl (isAscii_of_all _ (by decide)) (by decide))
-  exact ⟨_, _, h, pool_bug_m8_sq_cte, pool_bug_m8_sq_sel⟩
+    (by decide) (by decide) ⟨by decide, by decide⟩
+    ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
+    (pool_mk_ok1 wPoolMissingPkSpec sName rfl (by decide) (isAscii_of_all _ (by decide)) (by decide))
+    (pool_mk_unions1 wPoolMissingPkSpec sSelectAuthorPosts rfl (by decide))
+  exact ⟨_, _, h, pool_fix_m8_sq_cte, pool_fix_m8_sq_sel⟩
 
-private theorem pool_bug_m9 :
-    ∃ cte sel, emit_factorized_pool_cte wPoolEmptyMetaSpec .POSTGRES = .ok (cte, sel, true) ∧
-      cte = wPoolEmptyCte := by
-  have h := emit_factorized_pool_cte_exact_pg wPoolEmptyMetaSpec (by decide) (by decide)
-    (by decide) (by decide) ⟨isAscii_of_all _ (by decide), by decide⟩ ⟨isAscii_of_all _ (by decide), by decide⟩
-    (pool_mk_ok1 wPoolEmptyMetaSpec sName rfl (isAscii_of_all _ (by decide)) (by decide))
-  refine ⟨_, _, h, ?_⟩
-  unfold emitPoolCteSqlSpec
-  simp only [wPoolEmptyMetaSpec, List.toList_toArray, List.map_cons, List.map_nil, joinSep, List.foldl_nil,
-    quoteIdent_empty_pg, quoteIdent_name_pg]
-  apply Array.toList_inj.mp; simp only [Array.toList_append]; rfl
-
-/-- Machine-proven real TinyQuery bugs in `emit_factorized_pool_cte` (`miss_fuse.odin:438-483`):
-    - **Bug M6a (Broken SQL on hyphenated/non-ident `entity_table`)**: `"my-users"` is quoted in
-      `FROM "my-users"`, yet spliced UNQUOTED into `_pool_my-users` and `__pool_my-users`!
-    - **Bug M6b (Direct SQL Injection #1 via unquoted `entity_table`)**: adversarial `entity_table`
-      is spliced verbatim into `_pool_{0}` in `cte_sql` AND twice in `select_expr` (`FROM _pool_{0}`
-      and `AS __pool_{0}`), on BOTH Postgres and SQLite!
-    - **Bug M7 (Direct SQL Injection #2 via unescaped `entity_cols` JSON key)**: single quote in
-      `entity_cols` breaks out of `'col'` in `select_expr` on BOTH Postgres and SQLite!
-    - **Bug M8 (Broken SQL when `entity_pk ∉ entity_cols`)**: CTE projects only `SELECT name FROM users ...`
-      without `id`, then `select_expr` references `id::text` / `CAST(id AS TEXT)` from `_pool_users`!
-    - **Bug M9 (Empty metadata & empty `id_unions` accepted)**: empty `entity_table`, `entity_pk`, and
-      `id_unions = [""]` return `ok = true` with invalid `_pool_ AS (SELECT name FROM "" WHERE "" IN ())`! -/
-theorem emit_factorized_pool_cte_real_bugs :
-    -- Bug M6a: hyphenated table name unquoted in CTE name & alias
+/-- Post-fix M6, M7, M8 & M9 soundness for `emit_factorized_pool_cte`:
+    - **M6a fixed**: hyphenated `entity_table = "my-users"` emits double-quoted `"_pool_my-users"`
+      and `"__pool_my-users"` cleanly!
+    - **M6b fixed**: adversarial `entity_table` is double-quoted via `dialect_quote_ident` in
+      BOTH `cte_sql` and `select_expr` on BOTH Postgres and SQLite!
+    - **M7 fixed**: single quote in `entity_cols` JSON key is doubled (`'` -> `''`) on BOTH Postgres
+      and SQLite!
+    - **M8 fixed**: when `entity_pk = "id"` is omitted from `entity_cols = ["name"]`, the CTE
+      automatically projects `SELECT id, name FROM users ...` so the outer `SELECT` resolves `id`!
+    - **M9 fixed**: empty `entity_table`, empty `entity_pk`, or empty `id_unions` entry is rejected
+      cleanly (`("", "", false)`) on BOTH Postgres and SQLite! -/
+theorem emit_factorized_pool_cte_sqli_safe_pk_projected_and_guarded :
     (∃ cte sel, emit_factorized_pool_cte wPoolHyphenSpec .POSTGRES = .ok (cte, sel, true) ∧
-      cte = wPoolHyphenCte ∧ sel = wPoolHyphenSelPg) ∧
-    -- Bug M6b: SQL injection via raw `entity_table` on Postgres & SQLite
+      cte = wPoolHyphenCteFixed ∧ sel = wPoolHyphenSelPgFixed) ∧
     (∃ cte sel, emit_factorized_pool_cte wPoolTableSqliSpec .POSTGRES = .ok (cte, sel, true) ∧
-      hasSubstringAt cte wPoolTableSqliCtePre 0 ∧
-      ∃ off, hasSubstringAt sel wPoolTableSqliSelPgSub off) ∧
+      hasSubstringAt cte wPoolTableQuotedCtePre 0 ∧
+      ∃ off, hasSubstringAt sel wPoolTableQuotedSelPgSub off) ∧
     (∃ cte sel, emit_factorized_pool_cte wPoolTableSqliSpec .SQLITE = .ok (cte, sel, true) ∧
-      hasSubstringAt cte wPoolTableSqliCtePre 0 ∧
-      ∃ off, hasSubstringAt sel wPoolTableSqliSelSqSub off) ∧
-    -- Bug M7: SQL injection via unescaped single quote in `entity_cols` JSON key on Postgres & SQLite
+      hasSubstringAt cte wPoolTableQuotedCtePre 0 ∧
+      ∃ off, hasSubstringAt sel wPoolTableQuotedSelSqSub off) ∧
     (∃ cte sel, emit_factorized_pool_cte wPoolColSqliSpec .POSTGRES = .ok (cte, sel, true) ∧
-      ∃ off, hasSubstringAt sel wCteSqliPgSub off) ∧
+      ∃ off, hasSubstringAt sel wCteEscapedPgSub off) ∧
     (∃ cte sel, emit_factorized_pool_cte wPoolColSqliSpec .SQLITE = .ok (cte, sel, true) ∧
-      ∃ off, hasSubstringAt sel wCteSqliPgSub off) ∧
-    -- Bug M8: `entity_pk = "id"` missing from CTE SELECT list yet referenced by outer SELECT
+      ∃ off, hasSubstringAt sel wCteEscapedPgSub off) ∧
     (∃ cte sel, emit_factorized_pool_cte wPoolMissingPkSpec .POSTGRES = .ok (cte, sel, true) ∧
-      cte = wPoolMissingPkCte ∧ sel = wPoolMissingPkSelPg) ∧
+      cte = wPoolPkProjectedCte ∧ sel = wPoolMissingPkSelPg) ∧
     (∃ cte sel, emit_factorized_pool_cte wPoolMissingPkSpec .SQLITE = .ok (cte, sel, true) ∧
-      cte = wPoolMissingPkCte ∧ sel = wPoolMissingPkSelSq) ∧
-    -- Bug M9: empty table/pk/union query accepted
-    (∃ cte sel, emit_factorized_pool_cte wPoolEmptyMetaSpec .POSTGRES = .ok (cte, sel, true) ∧
-      cte = wPoolEmptyCte) :=
-  ⟨pool_bug_m6a, pool_bug_m6b_pg, pool_bug_m6b_sq, pool_bug_m7_pg, pool_bug_m7_sq,
-   pool_bug_m8_pg, pool_bug_m8_sq, pool_bug_m9⟩
+      cte = wPoolPkProjectedCte ∧ sel = wPoolMissingPkSelSq) ∧
+    (emit_factorized_pool_cte wPoolEmptyMetaSpec .POSTGRES = .ok (#[], #[], false)) ∧
+    (emit_factorized_pool_cte wPoolEmptyMetaSpec .SQLITE = .ok (#[], #[], false)) := by
+  refine ⟨pool_fix_m6a, pool_fix_m6b_pg, pool_fix_m6b_sq, pool_fix_m7_pg, pool_fix_m7_sq,
+    pool_fix_m8_pg, pool_fix_m8_sq, ?_, ?_⟩
+  · exact (emit_factorized_pool_cte_rejects_unsupported_and_empty wPoolEmptyMetaSpec).2.2.2.2.2
+      (by decide) (by decide) (Or.inl rfl) .POSTGRES
+  · exact (emit_factorized_pool_cte_rejects_unsupported_and_empty wPoolEmptyMetaSpec).2.2.2.2.2
+      (by decide) (by decide) (Or.inl rfl) .SQLITE
 
 end TinyQueryVerified.Stage30MissFuseProof

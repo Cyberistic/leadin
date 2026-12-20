@@ -14,6 +14,10 @@ def satAddInt (a b : Int) : Int :=
 def satMulInt (a b : Int) : Int :=
   if a * b > i64MaxInt then i64MaxInt else a * b
 
+/-- Finiteness predicate (non-NaN and non-Inf) matching `math.is_nan`/`math.is_inf` in `ambi.odin`. -/
+def finiteFloat (x : OdinFloat64) : Bool :=
+  !(odinFloatIsNaN x) && !(odinFloatIsInf x (0 : I64))
+
 /-- Single weight validity predicate in `ambi.odin:verify_cover_cert`. -/
 def validWeight (x : OdinFloat64) : Bool :=
   !(odinFloatIsNaN x) && !(odinFloatIsInf x (0 : I64)) && !(x < (0.0 : OdinFloat64))
@@ -67,8 +71,11 @@ def coverCheckLoop (dw : OdinSlice OdinFloat64) (cov : Vector OdinFloat64 16) (v
     if hv : v < dw.size ∧ v < 16 then
       let dv := dw[v]'hv.1
       if !validWeight dv then false
-      else if (cov[v]'hv.2) + dv < (1.0 : OdinFloat64) then false
-      else coverCheckLoop dw cov (v + 1) rem
+      else
+        let cv := cov[v]'hv.2
+        let tot := cv + dv
+        if !finiteFloat cv || !finiteFloat tot || tot < (1.0 : OdinFloat64) then false
+        else coverCheckLoop dw cov (v + 1) rem
     else false
 
 /-- Exact functional specification of `ambi.odin:verify_cover_cert`. -/
@@ -172,7 +179,8 @@ def ambiTriangleBoundSpec (ap : Ambi_Edge_Profile) (out_deg : Vector I64 3) : In
   let d0 := out_deg[0]
   let d1 := out_deg[1]
   let d2 := out_deg[2]
-  if d0.toInt < 0 ∨ d0.toInt > 2 ∨ d1.toInt < 0 ∨ d1.toInt > 2 ∨ d2.toInt < 0 ∨ d2.toInt > 2 then
+  if d0.toInt < 0 ∨ d0.toInt > 2 ∨ d1.toInt < 0 ∨ d1.toInt > 2 ∨ d2.toInt < 0 ∨ d2.toInt > 2 ∨
+     d0.toInt + d1.toInt + d2.toInt ≠ 3 then
     i64MaxInt
   else
     let q0 := (quadMomentSpec ap d0 (2 - d0)).toInt
@@ -209,7 +217,8 @@ def ambiK4BoundSpec (ap : Ambi_Edge_Profile) (out_deg : Vector I64 4) : Int :=
   let d2 := out_deg[2]
   let d3 := out_deg[3]
   if d0.toInt < 0 ∨ d0.toInt > 3 ∨ d1.toInt < 0 ∨ d1.toInt > 3 ∨
-     d2.toInt < 0 ∨ d2.toInt > 3 ∨ d3.toInt < 0 ∨ d3.toInt > 3 then
+     d2.toInt < 0 ∨ d2.toInt > 3 ∨ d3.toInt < 0 ∨ d3.toInt > 3 ∨
+     d0.toInt + d1.toInt + d2.toInt + d3.toInt ≠ 6 then
     i64MaxInt
   else
     let c0 := (cubicMomentSpec ap d0 (3 - d0)).toInt

@@ -6,7 +6,7 @@ open TinyQueryVerified.Stage30FilterBandSpec
 
 namespace TinyQueryVerified.Stage30FilterBandProof
 
-/-! ## Formal Proofs for Unmodified `tinybound/filter_band.odin`
+/-! ## Formal Proofs for Post-Fix `tinybound/filter_band.odin`
 
 Verifies all 4 captured procedures:
 - `uop_sat_add`
@@ -14,9 +14,9 @@ Verifies all 4 captured procedures:
 - `filter_exact_min_support`
 - `filter_exact_has`
 
-Includes both positive soundness/termination/exactness theorems and machine-proven
-counterexamples to real UB, non-termination, overflow, and false-negative bugs
-in unmodified `tinyquery/tinybound/filter_band.odin`.
+Includes full positive soundness, bounded termination, saturating arithmetic, and
+fail-closed bounds/nil/non-power-of-2 safety theorems covering all Stage 31 fixes
+in `tinyquery/tinybound/filter_band.odin`.
 -/
 
 /-! ### Part 0: Core `Result`, `Int64`, `UInt64`, `UInt16`, slice, and loop lemmas -/
@@ -187,29 +187,59 @@ private theorem uop_sat_add_nat_no_sat (a b : Nat) (hab : ((a + b : Nat) : Int) 
   have h2 : ¬ ((a : Int) + (b : Int) < -9223372036854775808) := by omega
   simp [h1, h2]
 
-/-! ### Part 2: `filter_exact_freq` & `filter_exact_has` nil/empty fast-paths -/
+/-! ### Part 2: `filter_exact_freq` & `filter_exact_has` nil / out-of-range `n_cols` fast-paths -/
 
-/-- Nil and zero-column fast-paths for `filter_exact_freq` and `filter_exact_has`. -/
+private theorem n_cols_guard_true {α : Type} (es : Filter_Exact_Set)
+    (hbad : es.n_cols.toInt ≤ 0 ∨ es.n_cols.toInt > 8) (k : OdinBool → Result α) :
+    ((if (some es).isNone = true then pure true
+      else (do pure ((← derefMut (some es)).n_cols <= (0 : I64)))) >>= fun x =>
+     (if x = true then pure true
+      else (do pure ((← derefMut (some es)).n_cols > (8 : I64)))) >>= k) =
+    k true := by
+  have h0 : (0 : I64).toInt = 0 := by decide
+  have h8 : (8 : I64).toInt = 8 := by decide
+  have hle0 : (es.n_cols <= (0 : I64)) ↔ es.n_cols.toInt ≤ 0 := by simp [Int64.le_iff_toInt_le, h0]
+  have hgt8 : (es.n_cols > (8 : I64)) ↔ es.n_cols.toInt > 8 := by simp [Int64.lt_iff_toInt_lt, h8]
+  rcases hbad with h | h
+  · simp [derefMut, hle0.mpr h, result_bind_ok, result_pure]
+  · by_cases hle : es.n_cols <= (0 : I64)
+    · simp [derefMut, hle, result_bind_ok, result_pure]
+    · simp [derefMut, hle, hgt8.mpr h, result_bind_ok, result_pure]
+
+private theorem n_cols_guard_false {α : Type} (es : Filter_Exact_Set)
+    (hlo : 1 ≤ es.n_cols.toInt) (hhi : es.n_cols.toInt ≤ 8) (k : OdinBool → Result α) :
+    ((if (some es).isNone = true then pure true
+      else (do pure ((← derefMut (some es)).n_cols <= (0 : I64)))) >>= fun x =>
+     (if x = true then pure true
+      else (do pure ((← derefMut (some es)).n_cols > (8 : I64)))) >>= k) =
+    k false := by
+  have h0 : (0 : I64).toInt = 0 := by decide
+  have h8 : (8 : I64).toInt = 8 := by decide
+  have hle0 : ¬ (es.n_cols <= (0 : I64)) := by intro h; have := Int64.le_iff_toInt_le.mp h; omega
+  have hgt8 : ¬ (es.n_cols > (8 : I64)) := by intro h; have := Int64.lt_iff_toInt_lt.mp h; omega
+  simp [derefMut, hle0, hgt8, result_bind_ok, result_pure]
+
+/-- Nil and invalid `n_cols` (`≤ 0` or `> 8`) fast-paths for `filter_exact_freq` and `filter_exact_has`. -/
 theorem filter_exact_freq_nil_and_empty (fuel : Nat) (es : Filter_Exact_Set) (h : U64) :
     filter_exact_freq fuel none h = .ok (Int64.ofInt i64MaxInt, false) ∧
     filter_exact_has fuel none h = .ok true ∧
-    (es.n_cols = (0 : I64) →
+    ((es.n_cols.toInt ≤ 0 ∨ es.n_cols.toInt > 8) →
       filter_exact_freq fuel (some es) h = .ok (Int64.ofInt i64MaxInt, false) ∧
       filter_exact_has fuel (some es) h = .ok true) := by
   refine ⟨?_, ?_, ?_⟩
   · unfold filter_exact_freq; rfl
   · unfold filter_exact_has filter_exact_freq; rfl
-  · intro h0
+  · intro hbad
     have hf : filter_exact_freq fuel (some es) h = .ok (Int64.ofInt i64MaxInt, false) := by
       unfold filter_exact_freq
-      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, h0, beq_self_eq_true,
-        result_bind_ok, result_pure]
+      rw [n_cols_guard_true es hbad]
+      rfl
     refine ⟨hf, ?_⟩
     unfold filter_exact_has
     rw [hf]
     rfl
 
-/-! ### Part 3: `pk_ht` exact linear-probe lookup, termination & completeness -/
+/-! ### Part 3: `pk_ht` exact bounded linear-probe lookup, universal termination & completeness -/
 
 private theorem pow2_le_of_lt64 (k : Nat) (hk : 2 ^ k < 2 ^ 64) : k ≤ 64 := by
   by_cases hle : k ≤ 64
@@ -235,129 +265,76 @@ private theorem u64_and_mask_eq_mod (x : U64) (k : Nat) (hk : 2 ^ k < 2 ^ 64) :
   rw [heq]
   exact pow2_and_sub_one x.toNat k hk
 
-private theorem pkHtProbe_some_of_zero (ht : OdinSlice U64) (h : U64) (hsz : 0 < ht.size) :
-    ∀ (steps slot z : Nat), slot < ht.size → (hz : z < ht.size) → ht[z]'hz = (0 : U64) →
-      (z + ht.size - slot) % ht.size < steps →
-      ∃ b : Bool, pkHtProbe ht h slot steps = some b := by
-  intro steps
-  induction steps with
-  | zero => intro _ _ _ _ _ hlt; omega
-  | succ s ih =>
-    intro slot z hslot hz hzero hdist
-    unfold pkHtProbe
-    simp only [hslot, ↓reduceDIte]
-    by_cases hv0 : (ht[slot]'hslot == (0 : U64)) = true
-    · exact ⟨false, by simp [hv0]⟩
-    · simp only [hv0, Bool.false_eq_true, ↓reduceIte]
-      by_cases hvh : (ht[slot]'hslot == h) = true
-      · exact ⟨true, by simp [hvh]⟩
-      · simp only [hvh, Bool.false_eq_true, ↓reduceIte]
-        have hne : slot ≠ z := by
-          intro heq; subst heq; exact hv0 (by simp [hzero])
-        have hnext_lt : (slot + 1) % ht.size < ht.size := Nat.mod_lt _ hsz
-        have hdist' : (z + ht.size - (slot + 1) % ht.size) % ht.size < s := by
-          by_cases hs1 : slot + 1 < ht.size
-          · rw [Nat.mod_eq_of_lt hs1]
-            by_cases hzs : slot < z
-            · have h1 : (z + ht.size - slot) % ht.size = z - slot := by
-                have : z + ht.size - slot = (z - slot) + ht.size := by omega
-                rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-              have h2 : (z + ht.size - (slot + 1)) % ht.size = z - (slot + 1) := by
-                have : z + ht.size - (slot + 1) = (z - (slot + 1)) + ht.size := by omega
-                rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-              omega
-            · have h1 : (z + ht.size - slot) % ht.size = z + ht.size - slot :=
-                Nat.mod_eq_of_lt (by omega)
-              have h2 : (z + ht.size - (slot + 1)) % ht.size = z + ht.size - (slot + 1) :=
-                Nat.mod_eq_of_lt (by omega)
-              omega
-          · have hlast : slot + 1 = ht.size := by omega
-            rw [hlast, Nat.mod_self]
-            have h1 : (z + ht.size - slot) % ht.size = z + 1 := by
-              have : z + ht.size - slot = z + 1 := by omega
-              rw [this, Nat.mod_eq_of_lt (by omega)]
-            have h2 : (z + ht.size - 0) % ht.size = z := by
-              rw [Nat.sub_zero, Nat.add_mod_right, Nat.mod_eq_of_lt hz]
-            omega
-        exact ih ((slot + 1) % ht.size) z hnext_lt hz hzero hdist'
+private theorem pow2_and_sub_one_i64_eq_zero (k : Nat) (hk : ((2 ^ k : Nat) : Int) ≤ i64MaxInt) :
+    ((Int64.ofInt ((2 ^ k : Nat) : Int) &&& (Int64.ofInt ((2 ^ k : Nat) : Int) - (1 : I64))) != (0 : I64)) = false := by
+  have hk_lt : 2 ^ k < 2 ^ 64 := by unfold i64MaxInt at hk; omega
+  have hpos : 0 < 2 ^ k := Nat.two_pow_pos k
+  have hsub : Int64.ofInt ((2 ^ k : Nat) : Int) - (1 : I64) = Int64.ofInt ((2 ^ k - 1 : Nat) : Int) := by
+    apply Int64.toInt_inj.mp
+    rw [Int64.toInt_sub, int64_toInt_ofInt_nat (2 ^ k) hk, int64_toInt_ofInt_nat (2 ^ k - 1) (by omega)]
+    have h1 : (1 : I64).toInt = 1 := by decide
+    rw [h1, Int.bmod_eq_of_le (by unfold i64MaxInt at hk; omega) (by unfold i64MaxInt at hk; omega)]
+    omega
+  have hzero : (Int64.ofInt ((2 ^ k : Nat) : Int) &&& Int64.ofInt ((2 ^ k - 1 : Nat) : Int)) = (0 : I64) := by
+    apply Int64.toBitVec_inj.mp
+    apply BitVec.eq_of_toNat_eq
+    simp only [Int64.toBitVec_and, BitVec.toNat_and, Int64.toBitVec_ofInt]
+    have h1 : (BitVec.ofInt 64 ((2 ^ k : Nat) : Int)).toNat = 2 ^ k := by
+      rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hk_lt]
+    have h2 : (BitVec.ofInt 64 ((2 ^ k - 1 : Nat) : Int)).toNat = 2 ^ k - 1 := by
+      rw [BitVec.ofInt_natCast, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : 2 ^ k - 1 < 2 ^ 64)]
+    have h0bv : (0 : I64).toBitVec.toNat = 0 := by decide
+    rw [h1, h2, h0bv, Nat.and_two_pow_sub_one_eq_mod, Nat.mod_self]
+  rw [hsub, hzero]; decide
 
-private theorem pkHtProbe_mono_fuel (ht : OdinSlice U64) (h : U64) :
-    ∀ (steps1 steps2 slot : Nat) (b : Bool),
-      steps1 ≤ steps2 → pkHtProbe ht h slot steps1 = some b →
-      pkHtProbe ht h slot steps2 = some b := by
-  intro steps1
-  induction steps1 with
-  | zero => intro _ _ _ _ heq; unfold pkHtProbe at heq; contradiction
-  | succ s1 ih =>
-    intro steps2 slot b hle heq
-    cases steps2 with
-    | zero => omega
-    | succ s2 =>
-      unfold pkHtProbe at heq ⊢
-      by_cases hlt : slot < ht.size
-      · simp only [hlt, ↓reduceDIte] at heq ⊢
-        by_cases hv0 : (ht[slot]'hlt == (0 : U64)) = true
-        · simp only [hv0, ↓reduceIte] at heq ⊢; exact heq
-        · simp only [hv0, Bool.false_eq_true, ↓reduceIte] at heq ⊢
-          by_cases hvh : (ht[slot]'hlt == h) = true
-          · simp only [hvh, ↓reduceIte] at heq ⊢; exact heq
-          · simp only [hvh, Bool.false_eq_true, ↓reduceIte] at heq ⊢
-            exact ih s2 ((slot + 1) % ht.size) b (by omega) heq
-      · simp only [hlt, ↓reduceDIte] at heq; contradiction
-
-private theorem pkHt_whileLoop_eq (es : Filter_Exact_Set) (h : U64) (k : Nat)
+private theorem pkHt_rangeLoop_eq (es : Filter_Exact_Set) (h : U64) (k : Nat)
     (hk_eq : es.pk_ht.size = 2 ^ k) (hk_lt : 2 ^ k < 2 ^ 64)
-    (cap : I64) (bounded : OdinBool) :
-    ∀ (fuel : Nat) (slot : U64) (b : Bool),
+    (cap n_ht : I64) (bounded : OdinBool) :
+    ∀ (rem : Nat) (idx : Int) (slot : U64),
       slot.toNat < es.pk_ht.size →
-      pkHtProbe es.pk_ht h slot.toNat fuel = some b →
-      whileLoop fuel
-        (fun (__cst_3 : OdinBool × I64 × U64 × U64) => do
-          let (__cst_3_bounded, __cst_3_cap, __cst_3_mask, __cst_3_slot) := __cst_3
-          let _ := __cst_3_bounded
-          let _ := __cst_3_cap
-          let _ := __cst_3_mask
-          let _ := __cst_3_slot
-          pure true)
-        (fun (__bst_4 : OdinBool × I64 × U64 × U64) => do
-          let (__bst_4_bounded, __bst_4_cap, __bst_4_mask, __bst_4_slot) := __bst_4
-          let mut bounded : OdinBool := __bst_4_bounded
-          let mut cap : I64 := __bst_4_cap
-          let mut mask : U64 := __bst_4_mask
-          let mut slot : U64 := __bst_4_slot
-          let __init_5 : U64 := (← sliceGetU64 es.pk_ht slot)
-          let mut v : U64 := __init_5
+      rangeLoopNat idx rem (bounded, cap, UInt64.ofNat (2 ^ k - 1), n_ht, slot)
+        (fun (__idx_4 : I64) (__bst_5 : OdinBool × I64 × U64 × I64 × U64) => do
+          let (__bst_5_bounded, __bst_5_cap, __bst_5_mask, __bst_5_n_ht, __bst_5_slot) := __bst_5
+          let mut bounded : OdinBool := __bst_5_bounded
+          let mut cap : I64 := __bst_5_cap
+          let mut mask : U64 := __bst_5_mask
+          let mut n_ht : I64 := __bst_5_n_ht
+          let mut slot : U64 := __bst_5_slot
+          let __init_6 : U64 := (← sliceGetU64 es.pk_ht slot)
+          let mut v : U64 := __init_6
           if (v == (0 : U64)) then do
             return LoopStep.ret ((0 : I64), true)
           if (v == h) then do
             return LoopStep.ret (Int64.ofInt i64MaxInt, false)
-          let __asgn_6 : U64 := ((slot + (1 : U64)) &&& mask)
-          slot := __asgn_6
-          return LoopStep.cont (bounded, cap, mask, slot))
-        (bounded, cap, UInt64.ofNat (2 ^ k - 1), slot) =
-      .ok (.ret (if b then (Int64.ofInt i64MaxInt, false) else ((0 : I64), true))) := by
-  intro fuel
-  induction fuel with
-  | zero => intro _ _ _ hprobe; unfold pkHtProbe at hprobe; contradiction
-  | succ f ih =>
-    intro slot b hslot hprobe
-    unfold pkHtProbe at hprobe
-    simp only [hslot, ↓reduceDIte] at hprobe
-    unfold whileLoop
-    simp only [result_pure, result_bind_ok, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          let __asgn_7 : U64 := ((slot + (1 : U64)) &&& mask)
+          slot := __asgn_7
+          return LoopStep.cont (bounded, cap, mask, n_ht, slot)) =
+      match pkHtProbe es.pk_ht h slot.toNat rem with
+      | some true => .ok (.ret (Int64.ofInt i64MaxInt, false))
+      | some false => .ok (.ret ((0 : I64), true))
+      | none => .ok (.done (bounded, cap, UInt64.ofNat (2 ^ k - 1), n_ht,
+          (UInt64.ofNat (slot.toNat + rem)) &&& UInt64.ofNat (2 ^ k - 1))) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro idx slot hslot
+    unfold rangeLoopNat pkHtProbe
+    have hslot_eq : ((UInt64.ofNat (slot.toNat + 0)) &&& UInt64.ofNat (2 ^ k - 1)) = slot := by
+      apply UInt64.toNat_inj.mp
+      rw [Nat.add_zero, pow2_and_sub_one slot.toNat k hk_lt, ← hk_eq, Nat.mod_eq_of_lt hslot]
+    rw [hslot_eq]
+  | succ r ih =>
+    intro idx slot hslot
+    unfold rangeLoopNat pkHtProbe
+    simp only [hslot, ↓reduceDIte]
     rw [sliceGetU64_ok es.pk_ht slot hslot]
     simp only [result_bind_ok]
     by_cases hv0 : (es.pk_ht[slot.toNat]'hslot == (0 : U64)) = true
-    · simp only [hv0, ↓reduceIte, Option.some.injEq] at hprobe
-      subst hprobe
-      simp only [hv0, ↓reduceIte, Bool.false_eq_true, result_bind_ok, result_pure]
-    · simp only [hv0, Bool.false_eq_true, ↓reduceIte] at hprobe ⊢
+    · simp only [hv0, ↓reduceIte, result_bind_ok, result_pure]
+    · simp only [hv0, Bool.false_eq_true, ↓reduceIte]
       by_cases hvh : (es.pk_ht[slot.toNat]'hslot == h) = true
-      · simp only [hvh, ↓reduceIte, Option.some.injEq] at hprobe
-        subst hprobe
-        simp only [hvh, ↓reduceIte, result_bind_ok, result_pure]
-      · simp only [hvh, Bool.false_eq_true, ↓reduceIte] at hprobe ⊢
-        simp only [result_bind_ok, result_pure]
+      · simp only [hvh, ↓reduceIte, result_bind_ok, result_pure]
+      · simp only [hvh, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
         let nextSlot : U64 := (slot + (1 : U64)) &&& UInt64.ofNat (2 ^ k - 1)
         have hnext_to : nextSlot.toNat = (slot.toNat + 1) % es.pk_ht.size := by
           dsimp only [nextSlot]
@@ -368,8 +345,16 @@ private theorem pkHt_whileLoop_eq (es : Filter_Exact_Set) (h : U64) (k : Nat)
           exact Nat.mod_mod_of_dvd (slot.toNat + 1) hdiv
         have hnext_lt : nextSlot.toNat < es.pk_ht.size := by
           rw [hnext_to]; exact Nat.mod_lt _ (by omega)
-        rw [← hnext_to] at hprobe
-        exact ih nextSlot b hnext_lt hprobe
+        have hih := ih (idx + 1) nextSlot hnext_lt
+        rw [hnext_to] at hih
+        dsimp only [nextSlot] at hih
+        erw [hih]
+        have hfin : (UInt64.ofNat ((slot.toNat + 1) % es.pk_ht.size + r) &&& UInt64.ofNat (2 ^ k - 1)) =
+            (UInt64.ofNat (slot.toNat + (r + 1)) &&& UInt64.ofNat (2 ^ k - 1)) := by
+          apply UInt64.toNat_inj.mp
+          rw [pow2_and_sub_one _ k hk_lt, pow2_and_sub_one _ k hk_lt, ← hk_eq]
+          rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_assoc, Nat.add_comm 1 r]
+        rw [hfin]
 
 private theorem pkHtProbe_true_implies_mem (ht : OdinSlice U64) (h : U64) :
     ∀ (steps slot : Nat), pkHtProbe ht h slot steps = some true →
@@ -418,7 +403,6 @@ private theorem pkHtProbe_mem_implies_true (ht : OdinSlice U64) (h : U64)
           rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]; omega
         · rw [Nat.mod_eq_of_lt (by omega)]; omega
       have ⟨hp0, hne0_slot⟩ := hnozero 0 hdist_pos
-      have hslot_mod : (slot + 0) % ht.size = slot := by rw [Nat.add_zero, Nat.mod_eq_of_lt hslot]
       have hv0 : (ht[slot]'hslot == (0 : U64)) = false := by
         apply Bool.eq_false_iff.mpr
         intro heq
@@ -464,11 +448,11 @@ private theorem pkHtProbe_mem_implies_true (ht : OdinSlice U64) (h : U64)
               ht[(slot + (d + 1)) % ht.size]'hp' := by simp [hmod]
           rw [this]; exact hne'⟩
 
-/-- Exact linear-probe lookup, guaranteed termination, zero UB, and membership soundness/completeness
-of the `pk_ht` fast-path in `filter_exact_freq` and `filter_exact_has`. -/
+/-- Exact linear-probe lookup, **fuel-free** guaranteed termination (even on FULL tables with no `0` slot!),
+zero UB, and membership soundness/completeness of the `pk_ht` fast-path in `filter_exact_freq` and `filter_exact_has`. -/
 theorem filter_exact_freq_pk_ht_exact_and_terminates
     (fuel : Nat) (es : Filter_Exact_Set) (h : U64)
-    (hnc : es.n_cols ≠ (0 : I64)) (hpk : ValidPkHt es.pk_ht) (hfuel : es.pk_ht.size ≤ fuel) :
+    (hnc_lo : 1 ≤ es.n_cols.toInt) (hnc_hi : es.n_cols.toInt ≤ 8) (hpk : ValidPkHt es.pk_ht) :
     (h = (0 : U64) →
       filter_exact_freq fuel (some es) h =
         .ok (if es.pk_has_zero then Int64.ofInt i64MaxInt else (0 : I64), !es.pk_has_zero) ∧
@@ -479,23 +463,26 @@ theorem filter_exact_freq_pk_ht_exact_and_terminates
       filter_exact_has fuel (some es) h = .ok (pkHtContains es.pk_ht h) ∧
       (PkHtWellPlaced es.pk_ht →
         (pkHtContains es.pk_ht h = true ↔ ∃ idx, ∃ hidx : idx < es.pk_ht.size, es.pk_ht[idx]'hidx = h))) := by
-  rcases hpk with ⟨hpos, hmax, ⟨k, hk_eq⟩, ⟨z, hz, hzero⟩⟩
-  have hnc_f : (es.n_cols == (0 : I64)) = false :=
-    Bool.eq_false_iff.mpr (fun heq => hnc (beq_iff_eq.mp heq))
+  rcases hpk with ⟨hpos, hmax, ⟨k, hk_eq⟩⟩
+  have hnc_f := @n_cols_guard_false (I64 × OdinBool) es hnc_lo hnc_hi
   have hlen := sliceLen_ok es.pk_ht hmax
   have hlen_gt0 : Int64.ofInt (es.pk_ht.size : Int) > (0 : I64) := by
     apply Int64.lt_iff_toInt_lt.mpr
     rw [int64_toInt_ofInt_nat es.pk_ht.size hmax]
     have h0 : (0 : I64).toInt = 0 := by decide
     omega
+  have hpow_ok : ((Int64.ofInt (es.pk_ht.size : Int) &&& (Int64.ofInt (es.pk_ht.size : Int) - (1 : I64))) != (0 : I64)) = false := by
+    rw [hk_eq]
+    exact pow2_and_sub_one_i64_eq_zero k (by rw [← hk_eq]; exact hmax)
   constructor
   · intro h0
     subst h0
     have hf : filter_exact_freq fuel (some es) (0 : U64) =
         .ok (if es.pk_has_zero then Int64.ofInt i64MaxInt else (0 : I64), !es.pk_has_zero) := by
       unfold filter_exact_freq
-      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, hnc_f,
-        hlen, hlen_gt0, beq_self_eq_true, result_bind_ok, result_pure]
+      rw [hnc_f]
+      simp only [derefMut, hlen, hlen_gt0, hpow_ok, Bool.false_eq_true, ↓reduceIte,
+        beq_self_eq_true, result_bind_ok, result_pure]
     refine ⟨hf, ?_⟩
     unfold filter_exact_has
     rw [hf]
@@ -523,20 +510,21 @@ theorem filter_exact_freq_pk_ht_exact_and_terminates
       rw [u64_and_mask_eq_mod h k hk_lt, hk_eq]
     have hinit_lt : initSlot.toNat < es.pk_ht.size := by
       rw [hinit_to]; exact Nat.mod_lt _ hpos
-    have ⟨b, hb_sz⟩ := pkHtProbe_some_of_zero es.pk_ht h hpos es.pk_ht.size (h.toNat % es.pk_ht.size) z
-      (Nat.mod_lt _ hpos) hz hzero (Nat.mod_lt _ hpos)
-    have hb_fuel : pkHtProbe es.pk_ht h initSlot.toNat fuel = some b := by
-      rw [hinit_to]
-      exact pkHtProbe_mono_fuel es.pk_ht h es.pk_ht.size fuel _ b hfuel hb_sz
-    have hcont : pkHtContains es.pk_ht h = b := by
-      unfold pkHtContains; rw [hb_sz]; rfl
+    have h0to : (0 : I64).toInt = 0 := by decide
+    have hsz_to := int64_toInt_ofInt_nat es.pk_ht.size hmax
     have hf : filter_exact_freq fuel (some es) h =
         if pkHtContains es.pk_ht h then .ok (Int64.ofInt i64MaxInt, false) else .ok ((0 : I64), true) := by
       unfold filter_exact_freq
-      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, hnc_f,
-        hlen, hlen_gt0, hne0_f, result_bind_ok]
-      rw [hmask, pkHt_whileLoop_eq es h k hk_eq hk_lt (0 : I64) false fuel initSlot b hinit_lt hb_fuel, hcont]
-      cases b <;> rfl
+      rw [hnc_f]
+      simp only [derefMut, hlen, hlen_gt0, hpow_ok, Bool.false_eq_true, ↓reduceIte,
+        hne0_f, result_bind_ok]
+      rw [hmask, rangeLoop_eq_nat _ _ _ _ (by rw [h0to, hsz_to]; omega), h0to, hsz_to, Int.sub_zero, Int.toNat_natCast]
+      rw [pkHt_rangeLoop_eq es h k hk_eq hk_lt (0 : I64) (Int64.ofInt (es.pk_ht.size : Int)) false es.pk_ht.size 0 initSlot hinit_lt]
+      unfold pkHtContains
+      rw [hinit_to]
+      cases pkHtProbe es.pk_ht h (h.toNat % es.pk_ht.size) es.pk_ht.size with
+      | none => rfl
+      | some b => cases b <;> rfl
     refine ⟨hf, ?_, ?_⟩
     · unfold filter_exact_has
       rw [hf]
@@ -544,8 +532,14 @@ theorem filter_exact_freq_pk_ht_exact_and_terminates
     · intro hwp
       constructor
       · intro htrue
-        rw [hcont] at htrue; subst htrue
-        exact pkHtProbe_true_implies_mem es.pk_ht h es.pk_ht.size (h.toNat % es.pk_ht.size) hb_sz
+        unfold pkHtContains at htrue
+        cases hp : pkHtProbe es.pk_ht h (h.toNat % es.pk_ht.size) es.pk_ht.size with
+        | none => rw [hp] at htrue; cases htrue
+        | some b =>
+          rw [hp] at htrue
+          cases b
+          · cases htrue
+          · exact pkHtProbe_true_implies_mem es.pk_ht h es.pk_ht.size (h.toNat % es.pk_ht.size) hp
       · rintro ⟨idx, hidx, hval⟩
         have htrue : pkHtProbe es.pk_ht h (h.toNat % es.pk_ht.size) es.pk_ht.size = some true := by
           apply pkHtProbe_mem_implies_true es.pk_ht h hpos hne0 es.pk_ht.size
@@ -686,7 +680,7 @@ theorem tail_mask_bijective_and_zero_fn
     (tailCoords h1 = tailCoords h2 ↔ h1 = h2) ∧
     tailMaskAccepts (tailMaskInsert tm h1) h1 = true ∧
     (TailMaskSubset tm1 tm2 → tailMaskAccepts tm1 h1 = true → tailMaskAccepts tm2 h1 = true) ∧
-    (es.n_cols ≠ (0 : I64) → es.pk_ht.size = 0 → es.has_tail_mask = true →
+    (1 ≤ es.n_cols.toInt → es.n_cols.toInt ≤ 8 → es.pk_ht.size = 0 → es.has_tail_mask = true →
       tailMaskAccepts es.tail_mask h1 = false →
       filter_exact_freq fuel (some es) h1 = .ok ((0 : I64), true) ∧
       filter_exact_has fuel (some es) h1 = .ok false) := by
@@ -736,9 +730,8 @@ theorem tail_mask_bijective_and_zero_fn
     simp only [Bool.and_eq_true] at hacc ⊢
     exact ⟨⟨⟨hrow 0 (by omega) hacc.1.1.1, hrow 1 (by omega) hacc.1.1.2⟩,
             hrow 2 (by omega) hacc.1.2⟩, hrow 3 (by omega) hacc.2⟩
-  · intro hnc hpk0 htm hrej
-    have hnc_f : (es.n_cols == (0 : I64)) = false :=
-      Bool.eq_false_iff.mpr (fun heq => hnc (beq_iff_eq.mp heq))
+  · intro hnc_lo hnc_hi hpk0 htm hrej
+    have hnc_f := @n_cols_guard_false (I64 × OdinBool) es hnc_lo hnc_hi
     have hlen : sliceLen es.pk_ht = .ok (0 : I64) := by
       rw [sliceLen_ok es.pk_ht (by rw [hpk0]; unfold i64MaxInt; omega), hpk0]; rfl
     have hgt0 : ¬ ((0 : I64) > (0 : I64)) := by decide
@@ -784,7 +777,8 @@ theorem tail_mask_bijective_and_zero_fn
       simp only [tailBucket_lt h1 r, ↓reduceDIte, bne, Bool.not_not]
     have hf : filter_exact_freq fuel (some es) h1 = .ok ((0 : I64), true) := by
       unfold filter_exact_freq
-      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, hnc_f,
+      rw [hnc_f]
+      simp only [Bool.false_eq_true, ↓reduceIte, derefMut,
         hlen, hgt0, htm, h4095, hshr48, hshr60, hshr32, hshr44, hshr16, hshr28, hshr12,
         show (0 : I64) = Int64.ofInt ((0 : Nat) : Int) by decide,
         show (1 : I64) = Int64.ofInt ((1 : Nat) : Int) by decide,
@@ -856,39 +850,41 @@ private theorem lowerBound_unique (a : OdinSlice U64) (h : U64) (_hs : SortedU64
 
 private theorem bsearch_whileLoop_exact {ρ : Type} (eh : OdinSlice U64) (h : U64)
     (hsz : (eh.size : Int) ≤ i64MaxInt) (hs : SortedU64 eh)
-    (bounded : OdinBool) (cap : I64) (col_sat : OdinBool) (col_sum : I64) (found : OdinBool) :
+    (bi : I64) (bounded : OdinBool) (cap : I64) (col_sat : OdinBool) (col_sum : I64) (found : OdinBool) (n_ht : I64) :
     ∀ (f lo hi : Nat),
       lo ≤ hi → hi ≤ eh.size → hi - lo < 2 ^ f →
       (∀ i, i < lo → ∀ (hi_lt : i < eh.size), eh[i]'hi_lt < h) →
       (∀ j, hi ≤ j → ∀ (hj : j < eh.size), ¬ (eh[j]'hj < h)) →
       whileLoop (f + 1)
-        (fun (__cst_23 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-          let (_, _, _, _, _, _, __cst_23_hi, __cst_23_lo, _) := __cst_23
-          pure (__cst_23_lo < __cst_23_hi))
-        (fun (__bst_24 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => (do
-          let (__bst_24_bounded, __bst_24_cap, __bst_24_col_sat, __bst_24_col_sum, __bst_24_eh, __bst_24_found, __bst_24_hi, __bst_24_lo, __bst_24_n) := __bst_24
-          let mut bounded : OdinBool := __bst_24_bounded
-          let mut cap : I64 := __bst_24_cap
-          let mut col_sat : OdinBool := __bst_24_col_sat
-          let mut col_sum : I64 := __bst_24_col_sum
-          let mut eh : OdinSlice U64 := __bst_24_eh
-          let mut found : OdinBool := __bst_24_found
-          let mut hi : I64 := __bst_24_hi
-          let mut lo : I64 := __bst_24_lo
-          let mut n : I64 := __bst_24_n
-          let __init_25 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
-          let mut mid : I64 := __init_25
+        (fun (__cst_25 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+          let (_, _, _, _, _, _, _, __cst_25_hi, __cst_25_lo, _, _) := __cst_25
+          pure (__cst_25_lo < __cst_25_hi))
+        (fun (__bst_26 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => (do
+          let (__bst_26_bi, __bst_26_bounded, __bst_26_cap, __bst_26_col_sat, __bst_26_col_sum, __bst_26_eh, __bst_26_found, __bst_26_hi, __bst_26_lo, __bst_26_n, __bst_26_n_ht) := __bst_26
+          let mut bi : I64 := __bst_26_bi
+          let mut bounded : OdinBool := __bst_26_bounded
+          let mut cap : I64 := __bst_26_cap
+          let mut col_sat : OdinBool := __bst_26_col_sat
+          let mut col_sum : I64 := __bst_26_col_sum
+          let mut eh : OdinSlice U64 := __bst_26_eh
+          let mut found : OdinBool := __bst_26_found
+          let mut hi : I64 := __bst_26_hi
+          let mut lo : I64 := __bst_26_lo
+          let mut n : I64 := __bst_26_n
+          let mut n_ht : I64 := __bst_26_n_ht
+          let __init_27 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
+          let mut mid : I64 := __init_27
           if ((← sliceGet eh mid) < h) then do
-            let __asgn_26 : I64 := (mid + (1 : I64))
-            lo := __asgn_26
+            let __asgn_28 : I64 := (mid + (1 : I64))
+            lo := __asgn_28
           else do
-            let __asgn_27 : I64 := mid
-            hi := __asgn_27
-          return LoopStep.cont (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n) :
-            Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) ρ)))
-        (bounded, cap, col_sat, col_sum, eh, found, Int64.ofInt (hi : Int), Int64.ofInt (lo : Int), Int64.ofInt (eh.size : Int)) =
-      .ok (.done (bounded, cap, col_sat, col_sum, eh, found,
-        Int64.ofInt (lowerBound eh h : Int), Int64.ofInt (lowerBound eh h : Int), Int64.ofInt (eh.size : Int))) := by
+            let __asgn_29 : I64 := mid
+            hi := __asgn_29
+          return LoopStep.cont (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht) :
+            Result (LoopStep (I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) ρ)))
+        (bi, bounded, cap, col_sat, col_sum, eh, found, Int64.ofInt (hi : Int), Int64.ofInt (lo : Int), Int64.ofInt (eh.size : Int), n_ht) =
+      .ok (.done (bi, bounded, cap, col_sat, col_sum, eh, found,
+        Int64.ofInt (lowerBound eh h : Int), Int64.ofInt (lowerBound eh h : Int), Int64.ofInt (eh.size : Int), n_ht)) := by
   intro f
   induction f with
   | zero =>
@@ -1032,7 +1028,7 @@ private theorem colLookupSpec_sum_bound (col : Filter_Band_Exact_Col) (h : U64) 
 private theorem rangeLoop_inner_col_eq (fuel : Nat) (col : Filter_Band_Exact_Col)
     (sk : Filter_Band_Sketch) (h : U64) (hfuel : 64 ≤ fuel)
     (hnm : col.nm.toNat ≤ 32) (hsk : col.sk = some sk)
-    (_hbands_sz : (sk.bands.size : Int) ≤ i64MaxInt)
+    (hbands_sz : (sk.bands.size : Int) ≤ i64MaxInt)
     (hvalid : ∀ (mi : Nat) (_ : mi < col.nm.toNat) (hmi32 : mi < 32),
       let bi := (col.matched[mi]'hmi32).toNat
       ∃ hbi : bi < sk.bands.size,
@@ -1040,96 +1036,107 @@ private theorem rangeLoop_inner_col_eq (fuel : Nat) (col : Filter_Band_Exact_Col
         (b.exact_hashes.size : Int) ≤ i64MaxInt ∧
         (b.exact_freqs.size : Int) ≤ i64MaxInt ∧
         SortedU64 b.exact_hashes)
-    (bounded : OdinBool) (cap : I64) :
+    (bounded : OdinBool) (cap n_ht : I64) :
     ∀ (rem mi : Nat) (found : OdinBool) (colSum : Nat) (colSat : OdinBool),
       mi + rem = col.nm.toNat →
       colSum ≤ mi * 65534 →
-      rangeLoopNat (mi : Int) rem (bounded, cap, colSat, Int64.ofInt (colSum : Int), found)
-        (fun (mi_i : I64) (__bst_17 : OdinBool × I64 × OdinBool × I64 × OdinBool) => (do
-          let (__bst_17_bounded, __bst_17_cap, __bst_17_col_sat, __bst_17_col_sum, __bst_17_found) := __bst_17
-          let mut bounded : OdinBool := __bst_17_bounded
-          let mut cap : I64 := __bst_17_cap
-          let mut col_sat : OdinBool := __bst_17_col_sat
-          let mut col_sum : I64 := __bst_17_col_sum
-          let mut found : OdinBool := __bst_17_found
-          let __roaddr_18 : Filter_Band_Cell := (← sliceGetU64 ((← derefMut col.sk).bands) (u8ToU64 (← fixedGetI64 col.matched mi_i)))
-          let band : Option Filter_Band_Cell := some __roaddr_18
-          let __init_19 : OdinSlice U64 := (← derefMut band).exact_hashes
-          let mut eh : OdinSlice U64 := __init_19
-          let __init_20 : I64 := (← sliceLen eh)
-          let mut n : I64 := __init_20
+      rangeLoopNat (mi : Int) rem (bounded, cap, colSat, Int64.ofInt (colSum : Int), found, n_ht)
+        (fun (mi_i : I64) (__bst_18 : OdinBool × I64 × OdinBool × I64 × OdinBool × I64) => (do
+          let (__bst_18_bounded, __bst_18_cap, __bst_18_col_sat, __bst_18_col_sum, __bst_18_found, __bst_18_n_ht) := __bst_18
+          let mut bounded : OdinBool := __bst_18_bounded
+          let mut cap : I64 := __bst_18_cap
+          let mut col_sat : OdinBool := __bst_18_col_sat
+          let mut col_sum : I64 := __bst_18_col_sum
+          let mut found : OdinBool := __bst_18_found
+          let mut n_ht : I64 := __bst_18_n_ht
+          let __init_19 : I64 := (u8ToI64 (← fixedGetI64 col.matched mi_i))
+          let mut bi : I64 := __init_19
+          if (bi >= (← sliceLen ((← derefMut col.sk).bands))) then do
+            return LoopStep.ret ((Int64.ofInt i64MaxInt), false)
+          let __roaddr_20 : Filter_Band_Cell := (← sliceGet ((← derefMut col.sk).bands) bi)
+          let band : Option Filter_Band_Cell := some __roaddr_20
+          let __init_21 : OdinSlice U64 := (← derefMut band).exact_hashes
+          let mut eh : OdinSlice U64 := __init_21
+          let __init_22 : I64 := (← sliceLen eh)
+          let mut n : I64 := __init_22
           if (← (if (← (if (n == (0 : I64)) then pure true else (do pure (h < (← sliceGet eh (0 : I64)))))) then pure true else (do pure (h > (← sliceGet eh (n - (1 : I64))))))) then do
-            return LoopStep.cont (bounded, cap, col_sat, col_sum, found)
-          let __init_21 : I64 := (0 : I64)
-          let __init_22 : I64 := n
-          let mut lo : I64 := __init_21
-          let mut hi : I64 := __init_22
+            return LoopStep.cont (bounded, cap, col_sat, col_sum, found, n_ht)
+          let __init_23 : I64 := (0 : I64)
+          let __init_24 : I64 := n
+          let mut lo : I64 := __init_23
+          let mut hi : I64 := __init_24
           match ← whileLoop fuel
-            (fun (__cst_23 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-              let (__cst_23_bounded, __cst_23_cap, __cst_23_col_sat, __cst_23_col_sum, __cst_23_eh, __cst_23_found, __cst_23_hi, __cst_23_lo, __cst_23_n) := __cst_23
-              let bounded : OdinBool := __cst_23_bounded
-              let cap : I64 := __cst_23_cap
-              let col_sat : OdinBool := __cst_23_col_sat
-              let col_sum : I64 := __cst_23_col_sum
-              let eh : OdinSlice U64 := __cst_23_eh
-              let found : OdinBool := __cst_23_found
-              let hi : I64 := __cst_23_hi
-              let lo : I64 := __cst_23_lo
-              let n : I64 := __cst_23_n
+            (fun (__cst_25 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+              let (__cst_25_bi, __cst_25_bounded, __cst_25_cap, __cst_25_col_sat, __cst_25_col_sum, __cst_25_eh, __cst_25_found, __cst_25_hi, __cst_25_lo, __cst_25_n, __cst_25_n_ht) := __cst_25
+              let _ := __cst_25_bi
+              let _ := __cst_25_bounded
+              let _ := __cst_25_cap
+              let _ := __cst_25_col_sat
+              let _ := __cst_25_col_sum
+              let _ := __cst_25_eh
+              let _ := __cst_25_found
+              let hi : I64 := __cst_25_hi
+              let lo : I64 := __cst_25_lo
+              let _ := __cst_25_n
+              let _ := __cst_25_n_ht
               pure (lo < hi))
-            (fun (__bst_24 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-              let (__bst_24_bounded, __bst_24_cap, __bst_24_col_sat, __bst_24_col_sum, __bst_24_eh, __bst_24_found, __bst_24_hi, __bst_24_lo, __bst_24_n) := __bst_24
-              let mut bounded : OdinBool := __bst_24_bounded
-              let mut cap : I64 := __bst_24_cap
-              let mut col_sat : OdinBool := __bst_24_col_sat
-              let mut col_sum : I64 := __bst_24_col_sum
-              let mut eh : OdinSlice U64 := __bst_24_eh
-              let mut found : OdinBool := __bst_24_found
-              let mut hi : I64 := __bst_24_hi
-              let mut lo : I64 := __bst_24_lo
-              let mut n : I64 := __bst_24_n
-              let __init_25 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
-              let mut mid : I64 := __init_25
+            (fun (__bst_26 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+              let (__bst_26_bi, __bst_26_bounded, __bst_26_cap, __bst_26_col_sat, __bst_26_col_sum, __bst_26_eh, __bst_26_found, __bst_26_hi, __bst_26_lo, __bst_26_n, __bst_26_n_ht) := __bst_26
+              let mut bi : I64 := __bst_26_bi
+              let mut bounded : OdinBool := __bst_26_bounded
+              let mut cap : I64 := __bst_26_cap
+              let mut col_sat : OdinBool := __bst_26_col_sat
+              let mut col_sum : I64 := __bst_26_col_sum
+              let mut eh : OdinSlice U64 := __bst_26_eh
+              let mut found : OdinBool := __bst_26_found
+              let mut hi : I64 := __bst_26_hi
+              let mut lo : I64 := __bst_26_lo
+              let mut n : I64 := __bst_26_n
+              let mut n_ht : I64 := __bst_26_n_ht
+              let __init_27 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
+              let mut mid : I64 := __init_27
               if ((← sliceGet eh mid) < h) then do
-                let __asgn_26 : I64 := (mid + (1 : I64))
-                lo := __asgn_26
+                let __asgn_28 : I64 := (mid + (1 : I64))
+                lo := __asgn_28
               else do
-                let __asgn_27 : I64 := mid
-                hi := __asgn_27
-              return LoopStep.cont (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n))
-            (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n) with
-          | .ret __lret_28 => return LoopStep.ret __lret_28
-          | .done __ldone_29 => do
-            let (__ldone_29_bounded, __ldone_29_cap, __ldone_29_col_sat, __ldone_29_col_sum, __ldone_29_eh, __ldone_29_found, __ldone_29_hi, __ldone_29_lo, __ldone_29_n) := __ldone_29
-            bounded := __ldone_29_bounded
-            cap := __ldone_29_cap
-            col_sat := __ldone_29_col_sat
-            col_sum := __ldone_29_col_sum
-            eh := __ldone_29_eh
-            found := __ldone_29_found
-            hi := __ldone_29_hi
-            lo := __ldone_29_lo
-            n := __ldone_29_n
+                let __asgn_29 : I64 := mid
+                hi := __asgn_29
+              return LoopStep.cont (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht))
+            (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht) with
+          | .ret __lret_30 => return LoopStep.ret __lret_30
+          | .done __ldone_31 => do
+            let (__ldone_31_bi, __ldone_31_bounded, __ldone_31_cap, __ldone_31_col_sat, __ldone_31_col_sum, __ldone_31_eh, __ldone_31_found, __ldone_31_hi, __ldone_31_lo, __ldone_31_n, __ldone_31_n_ht) := __ldone_31
+            bi := __ldone_31_bi
+            bounded := __ldone_31_bounded
+            cap := __ldone_31_cap
+            col_sat := __ldone_31_col_sat
+            col_sum := __ldone_31_col_sum
+            eh := __ldone_31_eh
+            found := __ldone_31_found
+            hi := __ldone_31_hi
+            lo := __ldone_31_lo
+            n := __ldone_31_n
+            n_ht := __ldone_31_n_ht
           if (← (if (lo < n) then (do pure ((← sliceGet eh lo) == h)) else pure false)) then do
-            let __asgn_30 : OdinBool := true
-            found := __asgn_30
+            let __asgn_32 : OdinBool := true
+            found := __asgn_32
             if ((← sliceLen (← derefMut band).exact_freqs) == n) then do
-              let __init_31 : U16 := (← sliceGet (← derefMut band).exact_freqs lo)
-              let mut v : U16 := __init_31
+              let __init_33 : U16 := (← sliceGet (← derefMut band).exact_freqs lo)
+              let mut v : U16 := __init_33
               if (v >= (65535 : U16)) then do
-                let __asgn_32 : OdinBool := true
-                col_sat := __asgn_32
+                let __asgn_34 : OdinBool := true
+                col_sat := __asgn_34
               else do
-                let __asgn_33 : I64 := (← uop_sat_add col_sum (u16ToI64 v))
-                col_sum := __asgn_33
+                let __asgn_35 : I64 := (← uop_sat_add col_sum (u16ToI64 v))
+                col_sum := __asgn_35
             else do
-              let __asgn_34 : OdinBool := true
-              col_sat := __asgn_34
-          return LoopStep.cont (bounded, cap, col_sat, col_sum, found) :
-            Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool) (I64 × OdinBool)))) =
+              let __asgn_36 : OdinBool := true
+              col_sat := __asgn_36
+          return LoopStep.cont (bounded, cap, col_sat, col_sum, found, n_ht) :
+            Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) (I64 × OdinBool)))) =
       let res := colLookupAux sk col.matched h mi rem found colSum colSat
-      (.ok (.done (bounded, cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1)) :
-        Result (LoopOut (OdinBool × I64 × OdinBool × I64 × OdinBool) (I64 × OdinBool))) := by
+      (.ok (.done (bounded, cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1, n_ht)) :
+        Result (LoopOut (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) (I64 × OdinBool))) := by
   intro rem
   induction rem with
   | zero => intro _ _ _ _ _ _; unfold rangeLoopNat colLookupAux; rfl
@@ -1146,93 +1153,166 @@ private theorem rangeLoop_inner_col_eq (fuel : Nat) (col : Filter_Band_Exact_Col
     simp only [hmi32, hbi, ↓reduceDIte]
     have hstep_done :
         ((do
-          let __roaddr_18 : Filter_Band_Cell := (← sliceGetU64 ((← derefMut col.sk).bands) (u8ToU64 (← fixedGetI64 col.matched (Int64.ofInt (mi : Int)))))
-          let band' : Option Filter_Band_Cell := some __roaddr_18
-          let __init_19 : OdinSlice U64 := (← derefMut band').exact_hashes
-          let mut eh' : OdinSlice U64 := __init_19
-          let __init_20 : I64 := (← sliceLen eh')
-          let mut n : I64 := __init_20
+          let __init_19 : I64 := (u8ToI64 (← fixedGetI64 col.matched (Int64.ofInt (mi : Int))))
+          let mut bi : I64 := __init_19
+          if (bi >= (← sliceLen ((← derefMut col.sk).bands))) then do
+            return LoopStep.ret ((Int64.ofInt i64MaxInt), false)
+          let __roaddr_20 : Filter_Band_Cell := (← sliceGet ((← derefMut col.sk).bands) bi)
+          let band' : Option Filter_Band_Cell := some __roaddr_20
+          let __init_21 : OdinSlice U64 := (← derefMut band').exact_hashes
+          let mut eh' : OdinSlice U64 := __init_21
+          let __init_22 : I64 := (← sliceLen eh')
+          let mut n : I64 := __init_22
           if (← (if (← (if (n == (0 : I64)) then pure true else (do pure (h < (← sliceGet eh' (0 : I64)))))) then pure true else (do pure (h > (← sliceGet eh' (n - (1 : I64))))))) then do
-            return LoopStep.cont (bounded, cap, colSat, Int64.ofInt (colSum : Int), found)
-          let __init_21 : I64 := (0 : I64)
-          let __init_22 : I64 := n
-          let mut lo : I64 := __init_21
-          let mut hi : I64 := __init_22
+            return LoopStep.cont (bounded, cap, colSat, Int64.ofInt (colSum : Int), found, n_ht)
+          let __init_23 : I64 := (0 : I64)
+          let __init_24 : I64 := n
+          let mut lo : I64 := __init_23
+          let mut hi : I64 := __init_24
           match ← whileLoop fuel
-            (fun (__cst_23 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-              let (__cst_23_bounded, __cst_23_cap, __cst_23_col_sat, __cst_23_col_sum, __cst_23_eh, __cst_23_found, __cst_23_hi, __cst_23_lo, __cst_23_n) := __cst_23
-              let _ := __cst_23_bounded
-              let _ := __cst_23_cap
-              let _ := __cst_23_col_sat
-              let _ := __cst_23_col_sum
-              let _ := __cst_23_eh
-              let _ := __cst_23_found
-              let hi : I64 := __cst_23_hi
-              let lo : I64 := __cst_23_lo
-              let _ := __cst_23_n
-              pure (lo < hi))
-            (fun (__bst_24 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-              let (__bst_24_bounded, __bst_24_cap, __bst_24_col_sat, __bst_24_col_sum, __bst_24_eh, __bst_24_found, __bst_24_hi, __bst_24_lo, __bst_24_n) := __bst_24
-              let mut bounded : OdinBool := __bst_24_bounded
-              let mut cap : I64 := __bst_24_cap
-              let mut col_sat : OdinBool := __bst_24_col_sat
-              let mut col_sum : I64 := __bst_24_col_sum
-              let mut eh : OdinSlice U64 := __bst_24_eh
-              let mut found : OdinBool := __bst_24_found
-              let mut hi : I64 := __bst_24_hi
-              let mut lo : I64 := __bst_24_lo
-              let mut n : I64 := __bst_24_n
-              let __init_25 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
-              let mut mid : I64 := __init_25
+            (fun (__cst_25 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+              let (_, _, _, _, _, _, _, __cst_25_hi, __cst_25_lo, _, _) := __cst_25
+              pure (__cst_25_lo < __cst_25_hi))
+            (fun (__bst_26 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+              let (__bst_26_bi, __bst_26_bounded, __bst_26_cap, __bst_26_col_sat, __bst_26_col_sum, __bst_26_eh, __bst_26_found, __bst_26_hi, __bst_26_lo, __bst_26_n, __bst_26_n_ht) := __bst_26
+              let mut bi : I64 := __bst_26_bi
+              let mut bounded : OdinBool := __bst_26_bounded
+              let mut cap : I64 := __bst_26_cap
+              let mut col_sat : OdinBool := __bst_26_col_sat
+              let mut col_sum : I64 := __bst_26_col_sum
+              let mut eh : OdinSlice U64 := __bst_26_eh
+              let mut found : OdinBool := __bst_26_found
+              let mut hi : I64 := __bst_26_hi
+              let mut lo : I64 := __bst_26_lo
+              let mut n : I64 := __bst_26_n
+              let mut n_ht : I64 := __bst_26_n_ht
+              let __init_27 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
+              let mut mid : I64 := __init_27
               if ((← sliceGet eh mid) < h) then do
-                let __asgn_26 : I64 := (mid + (1 : I64))
-                lo := __asgn_26
+                let __asgn_28 : I64 := (mid + (1 : I64))
+                lo := __asgn_28
               else do
-                let __asgn_27 : I64 := mid
-                hi := __asgn_27
-              return LoopStep.cont (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n))
-            (bounded, cap, colSat, Int64.ofInt (colSum : Int), eh', found, hi, lo, n) with
-          | .ret __lret_28 => return LoopStep.ret __lret_28
-          | .done __ldone_29 => do
-            let (__ldone_29_bounded, __ldone_29_cap, __ldone_29_col_sat, __ldone_29_col_sum, __ldone_29_eh, __ldone_29_found, __ldone_29_hi, __ldone_29_lo, __ldone_29_n) := __ldone_29
-            let mut bounded' : OdinBool := __ldone_29_bounded
-            let mut cap' : I64 := __ldone_29_cap
-            let mut col_sat' : OdinBool := __ldone_29_col_sat
-            let mut col_sum' : I64 := __ldone_29_col_sum
-            eh' := __ldone_29_eh
-            let mut found' : OdinBool := __ldone_29_found
-            hi := __ldone_29_hi
-            lo := __ldone_29_lo
-            n := __ldone_29_n
+                let __asgn_29 : I64 := mid
+                hi := __asgn_29
+              return LoopStep.cont (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht))
+            (bi, bounded, cap, colSat, Int64.ofInt (colSum : Int), eh', found, hi, lo, n, n_ht) with
+          | .ret __lret_30 => return LoopStep.ret __lret_30
+          | .done __ldone_31 => do
+            let (__ldone_31_bi, __ldone_31_bounded, __ldone_31_cap, __ldone_31_col_sat, __ldone_31_col_sum, __ldone_31_eh, __ldone_31_found, __ldone_31_hi, __ldone_31_lo, __ldone_31_n, __ldone_31_n_ht) := __ldone_31
+            bi := __ldone_31_bi
+            let mut bounded' : OdinBool := __ldone_31_bounded
+            let mut cap' : I64 := __ldone_31_cap
+            let mut col_sat' : OdinBool := __ldone_31_col_sat
+            let mut col_sum' : I64 := __ldone_31_col_sum
+            eh' := __ldone_31_eh
+            let mut found' : OdinBool := __ldone_31_found
+            hi := __ldone_31_hi
+            lo := __ldone_31_lo
+            n := __ldone_31_n
+            let mut n_ht' : I64 := __ldone_31_n_ht
             if (← (if (lo < n) then (do pure ((← sliceGet eh' lo) == h)) else pure false)) then do
-              let __asgn_30 : OdinBool := true
-              found' := __asgn_30
+              let __asgn_32 : OdinBool := true
+              found' := __asgn_32
               if ((← sliceLen (← derefMut band').exact_freqs) == n) then do
-                let __init_31 : U16 := (← sliceGet (← derefMut band').exact_freqs lo)
-                let mut v : U16 := __init_31
+                let __init_33 : U16 := (← sliceGet (← derefMut band').exact_freqs lo)
+                let mut v : U16 := __init_33
                 if (v >= (65535 : U16)) then do
-                  let __asgn_32 : OdinBool := true
-                  col_sat' := __asgn_32
+                  let __asgn_34 : OdinBool := true
+                  col_sat' := __asgn_34
                 else do
-                  let __asgn_33 : I64 := (← uop_sat_add col_sum' (u16ToI64 v))
-                  col_sum' := __asgn_33
+                  let __asgn_35 : I64 := (← uop_sat_add col_sum' (u16ToI64 v))
+                  col_sum' := __asgn_35
               else do
-                let __asgn_34 : OdinBool := true
-                col_sat' := __asgn_34
-            return LoopStep.cont (bounded', cap', col_sat', col_sum', found')) :
-          Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool) (I64 × OdinBool))) =
+                let __asgn_36 : OdinBool := true
+                col_sat' := __asgn_36
+            return LoopStep.cont (bounded', cap', col_sat', col_sum', found', n_ht')) :
+          Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) (I64 × OdinBool))) =
         let (bf, bv, bsat) := bandLookupSpec band h
         .ok (.cont (bounded, cap, if bf then (colSat || bsat) else colSat,
           Int64.ofInt ((if bf then (if bsat then colSum else colSum + bv) else colSum : Nat) : Int),
-          if bf then true else found)) := by
+          if bf then true else found, n_ht)) := by
       simp only [hsk, derefMut, result_bind_ok]
       rw [fixedGetI64_ofInt_ok col.matched mi hmi32 (by unfold i64MaxInt; omega)]
+      simp only [result_bind_ok, u8ToI64_eq]
+      rw [sliceLen_ok sk.bands hbands_sz]
       simp only [result_bind_ok]
-      rw [sliceGetU64_ok sk.bands (u8ToU64 (col.matched[mi]'hmi32)) (by rw [u8ToU64_toNat]; exact hbi)]
-      have hband_eq : sk.bands[(u8ToU64 (col.matched[mi]'hmi32)).toNat]'(by rw [u8ToU64_toNat]; exact hbi) = band := by
-        dsimp only [band]; simp [u8ToU64_toNat]
-      rw [hband_eq]
+      have hbi_not_ge : ¬ (Int64.ofInt ((col.matched[mi]'hmi32).toNat : Int) >= Int64.ofInt (sk.bands.size : Int)) := by
+        intro hge
+        have hle := Int64.le_iff_toInt_le.mp hge
+        rw [int64_toInt_ofInt_nat sk.bands.size hbands_sz, int64_toInt_ofInt_nat _ (by omega)] at hle
+        omega
+      simp only [hbi_not_ge, ↓reduceIte]
+      rw [sliceGet_ofInt_ok sk.bands (col.matched[mi]'hmi32).toNat hbi hbands_sz]
       simp only [result_bind_ok, derefMut]
+      change (do
+        let __init_21 : OdinSlice U64 := band.exact_hashes
+        let mut eh' : OdinSlice U64 := __init_21
+        let __init_22 : I64 := (← sliceLen eh')
+        let mut n : I64 := __init_22
+        if (← (if (← (if (n == (0 : I64)) then pure true else (do pure (h < (← sliceGet eh' (0 : I64)))))) then pure true else (do pure (h > (← sliceGet eh' (n - (1 : I64))))))) then do
+          return LoopStep.cont (bounded, cap, colSat, Int64.ofInt (colSum : Int), found, n_ht)
+        let __init_23 : I64 := (0 : I64)
+        let __init_24 : I64 := n
+        let mut lo : I64 := __init_23
+        let mut hi : I64 := __init_24
+        match ← whileLoop fuel
+          (fun (__cst_25 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+            let (_, _, _, _, _, _, _, __cst_25_hi, __cst_25_lo, _, _) := __cst_25
+            pure (__cst_25_lo < __cst_25_hi))
+          (fun (__bst_26 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+            let (__bst_26_bi, __bst_26_bounded, __bst_26_cap, __bst_26_col_sat, __bst_26_col_sum, __bst_26_eh, __bst_26_found, __bst_26_hi, __bst_26_lo, __bst_26_n, __bst_26_n_ht) := __bst_26
+            let mut bi : I64 := __bst_26_bi
+            let mut bounded : OdinBool := __bst_26_bounded
+            let mut cap : I64 := __bst_26_cap
+            let mut col_sat : OdinBool := __bst_26_col_sat
+            let mut col_sum : I64 := __bst_26_col_sum
+            let mut eh : OdinSlice U64 := __bst_26_eh
+            let mut found : OdinBool := __bst_26_found
+            let mut hi : I64 := __bst_26_hi
+            let mut lo : I64 := __bst_26_lo
+            let mut n : I64 := __bst_26_n
+            let mut n_ht : I64 := __bst_26_n_ht
+            let __init_27 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
+            let mut mid : I64 := __init_27
+            if ((← sliceGet eh mid) < h) then do
+              let __asgn_28 : I64 := (mid + (1 : I64))
+              lo := __asgn_28
+            else do
+              let __asgn_29 : I64 := mid
+              hi := __asgn_29
+            return LoopStep.cont (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht))
+          (Int64.ofInt ((col.matched[mi]'hmi32).toNat : Int), bounded, cap, colSat, Int64.ofInt (colSum : Int), eh', found, hi, lo, n, n_ht) with
+        | .ret __lret_30 => return LoopStep.ret __lret_30
+        | .done __ldone_31 => do
+          let (_, __ldone_31_bounded, __ldone_31_cap, __ldone_31_col_sat, __ldone_31_col_sum, __ldone_31_eh, __ldone_31_found, __ldone_31_hi, __ldone_31_lo, __ldone_31_n, __ldone_31_n_ht) := __ldone_31
+          let mut bounded' : OdinBool := __ldone_31_bounded
+          let mut cap' : I64 := __ldone_31_cap
+          let mut col_sat' : OdinBool := __ldone_31_col_sat
+          let mut col_sum' : I64 := __ldone_31_col_sum
+          eh' := __ldone_31_eh
+          let mut found' : OdinBool := __ldone_31_found
+          hi := __ldone_31_hi
+          lo := __ldone_31_lo
+          n := __ldone_31_n
+          let mut n_ht' : I64 := __ldone_31_n_ht
+          if (← (if (lo < n) then (do pure ((← sliceGet eh' lo) == h)) else pure false)) then do
+            let __asgn_32 : OdinBool := true
+            found' := __asgn_32
+            if ((← sliceLen band.exact_freqs) == n) then do
+              let __init_33 : U16 := (← sliceGet band.exact_freqs lo)
+              let mut v : U16 := __init_33
+              if (v >= (65535 : U16)) then do
+                let __asgn_34 : OdinBool := true
+                col_sat' := __asgn_34
+              else do
+                let __asgn_35 : I64 := (← uop_sat_add col_sum' (u16ToI64 v))
+                col_sum' := __asgn_35
+            else do
+              let __asgn_36 : OdinBool := true
+              col_sat' := __asgn_36
+          return LoopStep.cont (bounded', cap', col_sat', col_sum', found', n_ht') :
+            Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) (I64 × OdinBool))) = _
+      dsimp only
       rw [sliceLen_ok band.exact_hashes heh_sz']
       simp only [result_bind_ok]
       by_cases h0 : band.exact_hashes.size = 0
@@ -1296,7 +1376,7 @@ private theorem rangeLoop_inner_col_eq (fuel : Nat) (col : Filter_Band_Exact_Col
               omega
             have hfuel_eq : fuel = (fuel - 1) + 1 := by omega
             have hbs := bsearch_whileLoop_exact (ρ := I64 × OdinBool) band.exact_hashes h heh_sz' hsorted'
-              bounded cap colSat (Int64.ofInt (colSum : Int)) found
+              (Int64.ofInt ((col.matched[mi]'hmi32).toNat : Int)) bounded cap colSat (Int64.ofInt (colSum : Int)) found n_ht
               (fuel - 1) 0 band.exact_hashes.size (by omega) (Nat.le_refl _) hpow
               (by intro _ hi _; omega) (by intro _ hj1 hj2; omega)
             rw [← hfuel_eq] at hbs
@@ -1357,24 +1437,24 @@ private theorem rangeLoop_inner_col_eq (fuel : Nat) (col : Filter_Band_Exact_Col
     have hfb := bandLookupSpec_freq_bound band h
     have hcast : ((mi : Int) + 1) = ((mi + 1 : Nat) : Int) := by omega
     rw [hcast]
-    have hfinish : ∀ (body : I64 → (OdinBool × I64 × OdinBool × I64 × OdinBool) →
-          Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool) (I64 × OdinBool)))
+    have hfinish : ∀ (body : I64 → (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) →
+          Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) (I64 × OdinBool)))
         (hih : ∀ (f' : OdinBool) (s' : Nat) (st' : OdinBool), s' ≤ (mi + 1) * 65534 →
-          rangeLoopNat ((mi + 1 : Nat) : Int) r (bounded, cap, st', Int64.ofInt (s' : Int), f') body =
+          rangeLoopNat ((mi + 1 : Nat) : Int) r (bounded, cap, st', Int64.ofInt (s' : Int), f', n_ht) body =
             let res := colLookupAux sk col.matched h (mi + 1) r f' s' st'
-            .ok (.done (bounded, cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1)))
+            .ok (.done (bounded, cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1, n_ht)))
         (bl : Bool × Nat × Bool), bl.2.1 ≤ 65534 →
         rangeLoopNat ((mi + 1 : Nat) : Int) r
           (bounded, cap, if bl.1 then (colSat || bl.2.2) else colSat,
            Int64.ofInt ((if bl.1 then (if bl.2.2 then colSum else colSum + bl.2.1) else colSum : Nat) : Int),
-           if bl.1 then true else found) body =
+           if bl.1 then true else found, n_ht) body =
         let res :=
           let (bf, bv, bsat) := bl
           if bf then
             colLookupAux sk col.matched h (mi + 1) r true (if bsat then colSum else colSum + bv) (colSat || bsat)
           else
             colLookupAux sk col.matched h (mi + 1) r found colSum colSat
-        .ok (.done (bounded, cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1)) := by
+        .ok (.done (bounded, cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1, n_ht)) := by
       intro body hih
       rintro ⟨bf, bv, bsat⟩ hbv
       cases bf
@@ -1492,12 +1572,7 @@ theorem filter_exact_freq_and_has_exact_and_no_sat
         (exactColsSpec es h).2 = true)) := by
   classical
   rcases hvalid with ⟨hnc_lo, hnc_hi, _, hcols_valid⟩
-  have hnc_ne0 : (es.n_cols == (0 : I64)) = false := by
-    apply Bool.eq_false_iff.mpr
-    intro heq
-    have hto := congrArg Int64.toInt (beq_iff_eq.mp heq)
-    have h0to : (0 : I64).toInt = 0 := by decide
-    omega
+  have hnc_f := @n_cols_guard_false (I64 × OdinBool) es hnc_lo hnc_hi
   have hlen0 : sliceLen es.pk_ht = .ok (0 : I64) := by
     rw [sliceLen_ok es.pk_ht (by rw [hpk0]; unfold i64MaxInt; omega), hpk0]; rfl
   have hgt0 : ¬ ((0 : I64) > (0 : I64)) := by decide
@@ -1505,111 +1580,124 @@ theorem filter_exact_freq_and_has_exact_and_no_sat
       ∀ (rem ci : Nat) (cap : Int) (bounded : OdinBool),
         ci + rem = es.n_cols.toInt.toNat →
         0 ≤ cap → cap ≤ i64MaxInt →
-        rangeLoopNat (ci : Int) rem (bounded, Int64.ofInt cap)
-          (fun (ci_i : I64) (__bst_11 : OdinBool × I64) => (do
-            let (__bst_11_bounded, __bst_11_cap) := __bst_11
-            let mut bounded : OdinBool := __bst_11_bounded
-            let mut cap : I64 := __bst_11_cap
-            let __roaddr_12 : Filter_Band_Exact_Col := (← fixedGetI64 es.cols ci_i)
-            let col : Option Filter_Band_Exact_Col := some __roaddr_12
+        rangeLoopNat (ci : Int) rem (bounded, Int64.ofInt cap, (0 : I64))
+          (fun (ci_i : I64) (__bst_12 : OdinBool × I64 × I64) => (do
+            let (__bst_12_bounded, __bst_12_cap, __bst_12_n_ht) := __bst_12
+            let mut bounded : OdinBool := __bst_12_bounded
+            let mut cap : I64 := __bst_12_cap
+            let mut n_ht : I64 := __bst_12_n_ht
+            let __roaddr_13 : Filter_Band_Exact_Col := (← fixedGetI64 es.cols ci_i)
+            let col : Option Filter_Band_Exact_Col := some __roaddr_13
+            if (← (if ((← derefMut col).sk).isNone then pure true else (do pure (u8ToI64 (← derefMut col).nm > (32 : I64))))) then do
+              return LoopStep.ret ((Int64.ofInt i64MaxInt), false)
             let mut found : OdinBool := false
             let mut col_sum : I64 := (0 : I64)
             let mut col_sat : OdinBool := false
-            match ← rangeLoop (0 : I64) (u8ToI64 (← derefMut col).nm) (bounded, cap, col_sat, col_sum, found)
-              (fun (mi : I64) (__bst_17 : OdinBool × I64 × OdinBool × I64 × OdinBool) => do
-                let (__bst_17_bounded, __bst_17_cap, __bst_17_col_sat, __bst_17_col_sum, __bst_17_found) := __bst_17
-                let mut bounded : OdinBool := __bst_17_bounded
-                let mut cap : I64 := __bst_17_cap
-                let mut col_sat : OdinBool := __bst_17_col_sat
-                let mut col_sum : I64 := __bst_17_col_sum
-                let mut found : OdinBool := __bst_17_found
-                let __roaddr_18 : Filter_Band_Cell := (← sliceGetU64 ((← derefMut ((← derefMut col).sk)).bands) (u8ToU64 (← fixedGetI64 ((← derefMut col).matched) mi)))
-                let band : Option Filter_Band_Cell := some __roaddr_18
-                let __init_19 : OdinSlice U64 := (← derefMut band).exact_hashes
-                let mut eh : OdinSlice U64 := __init_19
-                let __init_20 : I64 := (← sliceLen eh)
-                let mut n : I64 := __init_20
+            match ← rangeLoop (0 : I64) (u8ToI64 (← derefMut col).nm) (bounded, cap, col_sat, col_sum, found, n_ht)
+              (fun (mi : I64) (__bst_18 : OdinBool × I64 × OdinBool × I64 × OdinBool × I64) => do
+                let (__bst_18_bounded, __bst_18_cap, __bst_18_col_sat, __bst_18_col_sum, __bst_18_found, __bst_18_n_ht) := __bst_18
+                let mut bounded : OdinBool := __bst_18_bounded
+                let mut cap : I64 := __bst_18_cap
+                let mut col_sat : OdinBool := __bst_18_col_sat
+                let mut col_sum : I64 := __bst_18_col_sum
+                let mut found : OdinBool := __bst_18_found
+                let mut n_ht : I64 := __bst_18_n_ht
+                let __init_19 : I64 := (u8ToI64 (← fixedGetI64 ((← derefMut col).matched) mi))
+                let mut bi : I64 := __init_19
+                if (bi >= (← sliceLen ((← derefMut ((← derefMut col).sk)).bands))) then do
+                  return LoopStep.ret ((Int64.ofInt i64MaxInt), false)
+                let __roaddr_20 : Filter_Band_Cell := (← sliceGet ((← derefMut ((← derefMut col).sk)).bands) bi)
+                let band : Option Filter_Band_Cell := some __roaddr_20
+                let __init_21 : OdinSlice U64 := (← derefMut band).exact_hashes
+                let mut eh : OdinSlice U64 := __init_21
+                let __init_22 : I64 := (← sliceLen eh)
+                let mut n : I64 := __init_22
                 if (← (if (← (if (n == (0 : I64)) then pure true else (do pure (h < (← sliceGet eh (0 : I64)))))) then pure true else (do pure (h > (← sliceGet eh (n - (1 : I64))))))) then do
-                  return LoopStep.cont (bounded, cap, col_sat, col_sum, found)
-                let __init_21 : I64 := (0 : I64)
-                let __init_22 : I64 := n
-                let mut lo : I64 := __init_21
-                let mut hi : I64 := __init_22
+                  return LoopStep.cont (bounded, cap, col_sat, col_sum, found, n_ht)
+                let __init_23 : I64 := (0 : I64)
+                let __init_24 : I64 := n
+                let mut lo : I64 := __init_23
+                let mut hi : I64 := __init_24
                 match ← whileLoop fuel
-                  (fun (__cst_23 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-                    let (_, _, _, _, _, _, __cst_23_hi, __cst_23_lo, _) := __cst_23
-                    pure (__cst_23_lo < __cst_23_hi))
-                  (fun (__bst_24 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-                    let (__bst_24_bounded, __bst_24_cap, __bst_24_col_sat, __bst_24_col_sum, __bst_24_eh, __bst_24_found, __bst_24_hi, __bst_24_lo, __bst_24_n) := __bst_24
-                    let mut bounded : OdinBool := __bst_24_bounded
-                    let mut cap : I64 := __bst_24_cap
-                    let mut col_sat : OdinBool := __bst_24_col_sat
-                    let mut col_sum : I64 := __bst_24_col_sum
-                    let mut eh : OdinSlice U64 := __bst_24_eh
-                    let mut found : OdinBool := __bst_24_found
-                    let mut hi : I64 := __bst_24_hi
-                    let mut lo : I64 := __bst_24_lo
-                    let mut n : I64 := __bst_24_n
-                    let __init_25 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
-                    let mut mid : I64 := __init_25
+                  (fun (__cst_25 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+                    let (_, _, _, _, _, _, _, __cst_25_hi, __cst_25_lo, _, _) := __cst_25
+                    pure (__cst_25_lo < __cst_25_hi))
+                  (fun (__bst_26 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+                    let (__bst_26_bi, __bst_26_bounded, __bst_26_cap, __bst_26_col_sat, __bst_26_col_sum, __bst_26_eh, __bst_26_found, __bst_26_hi, __bst_26_lo, __bst_26_n, __bst_26_n_ht) := __bst_26
+                    let mut bi : I64 := __bst_26_bi
+                    let mut bounded : OdinBool := __bst_26_bounded
+                    let mut cap : I64 := __bst_26_cap
+                    let mut col_sat : OdinBool := __bst_26_col_sat
+                    let mut col_sum : I64 := __bst_26_col_sum
+                    let mut eh : OdinSlice U64 := __bst_26_eh
+                    let mut found : OdinBool := __bst_26_found
+                    let mut hi : I64 := __bst_26_hi
+                    let mut lo : I64 := __bst_26_lo
+                    let mut n : I64 := __bst_26_n
+                    let mut n_ht : I64 := __bst_26_n_ht
+                    let __init_27 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
+                    let mut mid : I64 := __init_27
                     if ((← sliceGet eh mid) < h) then do
-                      let __asgn_26 : I64 := (mid + (1 : I64))
-                      lo := __asgn_26
+                      let __asgn_28 : I64 := (mid + (1 : I64))
+                      lo := __asgn_28
                     else do
-                      let __asgn_27 : I64 := mid
-                      hi := __asgn_27
-                    return LoopStep.cont (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n))
-                  (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n) with
-                | .ret __lret_28 => return LoopStep.ret __lret_28
-                | .done __ldone_29 => do
-                  let (__ldone_29_bounded, __ldone_29_cap, __ldone_29_col_sat, __ldone_29_col_sum, __ldone_29_eh, __ldone_29_found, __ldone_29_hi, __ldone_29_lo, __ldone_29_n) := __ldone_29
-                  bounded := __ldone_29_bounded
-                  cap := __ldone_29_cap
-                  col_sat := __ldone_29_col_sat
-                  col_sum := __ldone_29_col_sum
-                  eh := __ldone_29_eh
-                  found := __ldone_29_found
-                  hi := __ldone_29_hi
-                  lo := __ldone_29_lo
-                  n := __ldone_29_n
+                      let __asgn_29 : I64 := mid
+                      hi := __asgn_29
+                    return LoopStep.cont (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht))
+                  (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht) with
+                | .ret __lret_30 => return LoopStep.ret __lret_30
+                | .done __ldone_31 => do
+                  let (__ldone_31_bi, __ldone_31_bounded, __ldone_31_cap, __ldone_31_col_sat, __ldone_31_col_sum, __ldone_31_eh, __ldone_31_found, __ldone_31_hi, __ldone_31_lo, __ldone_31_n, __ldone_31_n_ht) := __ldone_31
+                  bi := __ldone_31_bi
+                  bounded := __ldone_31_bounded
+                  cap := __ldone_31_cap
+                  col_sat := __ldone_31_col_sat
+                  col_sum := __ldone_31_col_sum
+                  eh := __ldone_31_eh
+                  found := __ldone_31_found
+                  hi := __ldone_31_hi
+                  lo := __ldone_31_lo
+                  n := __ldone_31_n
+                  n_ht := __ldone_31_n_ht
                 if (← (if (lo < n) then (do pure ((← sliceGet eh lo) == h)) else pure false)) then do
-                  let __asgn_30 : OdinBool := true
-                  found := __asgn_30
+                  let __asgn_32 : OdinBool := true
+                  found := __asgn_32
                   if ((← sliceLen (← derefMut band).exact_freqs) == n) then do
-                    let __init_31 : U16 := (← sliceGet (← derefMut band).exact_freqs lo)
-                    let mut v : U16 := __init_31
+                    let __init_33 : U16 := (← sliceGet (← derefMut band).exact_freqs lo)
+                    let mut v : U16 := __init_33
                     if (v >= (65535 : U16)) then do
-                      let __asgn_32 : OdinBool := true
-                      col_sat := __asgn_32
+                      let __asgn_34 : OdinBool := true
+                      col_sat := __asgn_34
                     else do
-                      let __asgn_33 : I64 := (← uop_sat_add col_sum (u16ToI64 v))
-                      col_sum := __asgn_33
+                      let __asgn_35 : I64 := (← uop_sat_add col_sum (u16ToI64 v))
+                      col_sum := __asgn_35
                   else do
-                    let __asgn_34 : OdinBool := true
-                    col_sat := __asgn_34
-                return LoopStep.cont (bounded, cap, col_sat, col_sum, found)) with
-            | .ret __lret_35 => return LoopStep.ret __lret_35
-            | .done __ldone_36 => do
-              let (__ldone_36_bounded, __ldone_36_cap, __ldone_36_col_sat, __ldone_36_col_sum, __ldone_36_found) := __ldone_36
-              bounded := __ldone_36_bounded
-              cap := __ldone_36_cap
-              col_sat := __ldone_36_col_sat
-              col_sum := __ldone_36_col_sum
-              found := __ldone_36_found
+                    let __asgn_36 : OdinBool := true
+                    col_sat := __asgn_36
+                return LoopStep.cont (bounded, cap, col_sat, col_sum, found, n_ht)) with
+            | .ret __lret_37 => return LoopStep.ret __lret_37
+            | .done __ldone_38 => do
+              let (__ldone_38_bounded, __ldone_38_cap, __ldone_38_col_sat, __ldone_38_col_sum, __ldone_38_found, __ldone_38_n_ht) := __ldone_38
+              bounded := __ldone_38_bounded
+              cap := __ldone_38_cap
+              col_sat := __ldone_38_col_sat
+              col_sum := __ldone_38_col_sum
+              found := __ldone_38_found
+              n_ht := __ldone_38_n_ht
             if (!(found)) then do
               return LoopStep.ret ((0 : I64), true)
             if ((!(col_sat)) && (col_sum < cap)) then do
-              let __asgn_37 : I64 := col_sum
-              cap := __asgn_37
-              let __asgn_38 : OdinBool := true
-              bounded := __asgn_38
-            return LoopStep.cont (bounded, cap) :
-              Result (LoopStep (OdinBool × I64) (I64 × OdinBool)))) =
+              let __asgn_39 : I64 := col_sum
+              cap := __asgn_39
+              let __asgn_40 : OdinBool := true
+              bounded := __asgn_40
+            return LoopStep.cont (bounded, cap, n_ht) :
+              Result (LoopStep (OdinBool × I64 × I64) (I64 × OdinBool)))) =
         let res := exactColsSpecAux es.cols h ci rem cap bounded
         if (∀ j, ci ≤ j → j < ci + rem → ∀ hj : j < 8, (colLookupSpec (es.cols[j]'hj) h).1 = true) then
-          (.ok (.done (res.2, Int64.ofInt res.1)) : Result (LoopOut (OdinBool × I64) (I64 × OdinBool)))
+          (.ok (.done (res.2, Int64.ofInt res.1, (0 : I64))) : Result (LoopOut (OdinBool × I64 × I64) (I64 × OdinBool)))
         else
-          (.ok (.ret ((0 : I64), true)) : Result (LoopOut (OdinBool × I64) (I64 × OdinBool))) := by
+          (.ok (.ret ((0 : I64), true)) : Result (LoopOut (OdinBool × I64 × I64) (I64 × OdinBool))) := by
     intro rem
     induction rem with
     | zero =>
@@ -1627,88 +1715,102 @@ theorem filter_exact_freq_and_has_exact_and_no_sat
       rw [fixedGetI64_ofInt_ok es.cols ci hci8 (by unfold i64MaxInt; omega)]
       simp only [result_bind_ok]
       have hderef_col : derefMut (some (es.cols[ci]'hci8)) = .ok (es.cols[ci]'hci8) := rfl
-      rw [hderef_col]
-      simp only [result_bind_ok]
+      simp only [hderef_col, result_bind_ok]
       have h0to : (0 : I64).toInt = 0 := by decide
+      have h32to : (32 : I64).toInt = 32 := by decide
       have hnm_to : (u8ToI64 (es.cols[ci]'hci8).nm).toInt = ((es.cols[ci]'hci8).nm.toNat : Int) := by
         rw [u8ToI64_eq, int64_toInt_ofInt_nat _ (by unfold i64MaxInt; omega)]
+      have hnm_not_gt32 : ¬ (u8ToI64 (es.cols[ci]'hci8).nm > (32 : I64)) := by
+        intro hgt; have := Int64.lt_iff_toInt_lt.mp hgt; omega
+      have hsk_none : ((es.cols[ci]'hci8).sk).isNone = false := by rw [hsk]; rfl
+      simp only [hsk_none, hnm_not_gt32, decide_false, Bool.false_eq_true, ↓reduceIte,
+        show (pure false : Result OdinBool) = .ok false from rfl, result_bind_ok]
       have hinner_res :
-          rangeLoop (0 : I64) (u8ToI64 (es.cols[ci]'hci8).nm) (bounded, Int64.ofInt cap, false, (0 : I64), false)
-            (fun (mi : I64) (__bst_17 : OdinBool × I64 × OdinBool × I64 × OdinBool) => (do
-              let (__bst_17_bounded, __bst_17_cap, __bst_17_col_sat, __bst_17_col_sum, __bst_17_found) := __bst_17
-              let mut bounded : OdinBool := __bst_17_bounded
-              let mut cap : I64 := __bst_17_cap
-              let mut col_sat : OdinBool := __bst_17_col_sat
-              let mut col_sum : I64 := __bst_17_col_sum
-              let mut found : OdinBool := __bst_17_found
-              let __roaddr_18 : Filter_Band_Cell := (← sliceGetU64 ((← derefMut (es.cols[ci]'hci8).sk).bands) (u8ToU64 (← fixedGetI64 (es.cols[ci]'hci8).matched mi)))
-              let band : Option Filter_Band_Cell := some __roaddr_18
-              let __init_19 : OdinSlice U64 := (← derefMut band).exact_hashes
-              let mut eh : OdinSlice U64 := __init_19
-              let __init_20 : I64 := (← sliceLen eh)
-              let mut n : I64 := __init_20
+          rangeLoop (0 : I64) (u8ToI64 (es.cols[ci]'hci8).nm) (bounded, Int64.ofInt cap, false, (0 : I64), false, (0 : I64))
+            (fun (mi : I64) (__bst_18 : OdinBool × I64 × OdinBool × I64 × OdinBool × I64) => (do
+              let (__bst_18_bounded, __bst_18_cap, __bst_18_col_sat, __bst_18_col_sum, __bst_18_found, __bst_18_n_ht) := __bst_18
+              let mut bounded : OdinBool := __bst_18_bounded
+              let mut cap : I64 := __bst_18_cap
+              let mut col_sat : OdinBool := __bst_18_col_sat
+              let mut col_sum : I64 := __bst_18_col_sum
+              let mut found : OdinBool := __bst_18_found
+              let mut n_ht : I64 := __bst_18_n_ht
+              let __init_19 : I64 := (u8ToI64 (← fixedGetI64 (es.cols[ci]'hci8).matched mi))
+              let mut bi : I64 := __init_19
+              if (bi >= (← sliceLen ((← derefMut (es.cols[ci]'hci8).sk).bands))) then do
+                return LoopStep.ret ((Int64.ofInt i64MaxInt), false)
+              let __roaddr_20 : Filter_Band_Cell := (← sliceGet ((← derefMut (es.cols[ci]'hci8).sk).bands) bi)
+              let band : Option Filter_Band_Cell := some __roaddr_20
+              let __init_21 : OdinSlice U64 := (← derefMut band).exact_hashes
+              let mut eh : OdinSlice U64 := __init_21
+              let __init_22 : I64 := (← sliceLen eh)
+              let mut n : I64 := __init_22
               if (← (if (← (if (n == (0 : I64)) then pure true else (do pure (h < (← sliceGet eh (0 : I64)))))) then pure true else (do pure (h > (← sliceGet eh (n - (1 : I64))))))) then do
-                return LoopStep.cont (bounded, cap, col_sat, col_sum, found)
-              let __init_21 : I64 := (0 : I64)
-              let __init_22 : I64 := n
-              let mut lo : I64 := __init_21
-              let mut hi : I64 := __init_22
+                return LoopStep.cont (bounded, cap, col_sat, col_sum, found, n_ht)
+              let __init_23 : I64 := (0 : I64)
+              let __init_24 : I64 := n
+              let mut lo : I64 := __init_23
+              let mut hi : I64 := __init_24
               match ← whileLoop fuel
-                (fun (__cst_23 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-                  let (_, _, _, _, _, _, __cst_23_hi, __cst_23_lo, _) := __cst_23
-                  pure (__cst_23_lo < __cst_23_hi))
-                (fun (__bst_24 : OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64) => do
-                  let (__bst_24_bounded, __bst_24_cap, __bst_24_col_sat, __bst_24_col_sum, __bst_24_eh, __bst_24_found, __bst_24_hi, __bst_24_lo, __bst_24_n) := __bst_24
-                  let mut bounded : OdinBool := __bst_24_bounded
-                  let mut cap : I64 := __bst_24_cap
-                  let mut col_sat : OdinBool := __bst_24_col_sat
-                  let mut col_sum : I64 := __bst_24_col_sum
-                  let mut eh : OdinSlice U64 := __bst_24_eh
-                  let mut found : OdinBool := __bst_24_found
-                  let mut hi : I64 := __bst_24_hi
-                  let mut lo : I64 := __bst_24_lo
-                  let mut n : I64 := __bst_24_n
-                  let __init_25 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
-                  let mut mid : I64 := __init_25
+                (fun (__cst_25 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+                  let (_, _, _, _, _, _, _, __cst_25_hi, __cst_25_lo, _, _) := __cst_25
+                  pure (__cst_25_lo < __cst_25_hi))
+                (fun (__bst_26 : I64 × OdinBool × I64 × OdinBool × I64 × OdinSlice U64 × OdinBool × I64 × I64 × I64 × I64) => do
+                  let (__bst_26_bi, __bst_26_bounded, __bst_26_cap, __bst_26_col_sat, __bst_26_col_sum, __bst_26_eh, __bst_26_found, __bst_26_hi, __bst_26_lo, __bst_26_n, __bst_26_n_ht) := __bst_26
+                  let mut bi : I64 := __bst_26_bi
+                  let mut bounded : OdinBool := __bst_26_bounded
+                  let mut cap : I64 := __bst_26_cap
+                  let mut col_sat : OdinBool := __bst_26_col_sat
+                  let mut col_sum : I64 := __bst_26_col_sum
+                  let mut eh : OdinSlice U64 := __bst_26_eh
+                  let mut found : OdinBool := __bst_26_found
+                  let mut hi : I64 := __bst_26_hi
+                  let mut lo : I64 := __bst_26_lo
+                  let mut n : I64 := __bst_26_n
+                  let mut n_ht : I64 := __bst_26_n_ht
+                  let __init_27 : I64 := (lo + (← i64Div (hi - lo) (2 : I64)))
+                  let mut mid : I64 := __init_27
                   if ((← sliceGet eh mid) < h) then do
-                    let __asgn_26 : I64 := (mid + (1 : I64))
-                    lo := __asgn_26
+                    let __asgn_28 : I64 := (mid + (1 : I64))
+                    lo := __asgn_28
                   else do
-                    let __asgn_27 : I64 := mid
-                    hi := __asgn_27
-                  return LoopStep.cont (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n))
-                (bounded, cap, col_sat, col_sum, eh, found, hi, lo, n) with
-              | .ret __lret_28 => return LoopStep.ret __lret_28
-              | .done __ldone_29 => do
-                let (__ldone_29_bounded, __ldone_29_cap, __ldone_29_col_sat, __ldone_29_col_sum, __ldone_29_eh, __ldone_29_found, __ldone_29_hi, __ldone_29_lo, __ldone_29_n) := __ldone_29
-                bounded := __ldone_29_bounded
-                cap := __ldone_29_cap
-                col_sat := __ldone_29_col_sat
-                col_sum := __ldone_29_col_sum
-                eh := __ldone_29_eh
-                found := __ldone_29_found
-                hi := __ldone_29_hi
-                lo := __ldone_29_lo
-                n := __ldone_29_n
+                    let __asgn_29 : I64 := mid
+                    hi := __asgn_29
+                  return LoopStep.cont (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht))
+                (bi, bounded, cap, col_sat, col_sum, eh, found, hi, lo, n, n_ht) with
+              | .ret __lret_30 => return LoopStep.ret __lret_30
+              | .done __ldone_31 => do
+                let (__ldone_31_bi, __ldone_31_bounded, __ldone_31_cap, __ldone_31_col_sat, __ldone_31_col_sum, __ldone_31_eh, __ldone_31_found, __ldone_31_hi, __ldone_31_lo, __ldone_31_n, __ldone_31_n_ht) := __ldone_31
+                bi := __ldone_31_bi
+                bounded := __ldone_31_bounded
+                cap := __ldone_31_cap
+                col_sat := __ldone_31_col_sat
+                col_sum := __ldone_31_col_sum
+                eh := __ldone_31_eh
+                found := __ldone_31_found
+                hi := __ldone_31_hi
+                lo := __ldone_31_lo
+                n := __ldone_31_n
+                n_ht := __ldone_31_n_ht
               if (← (if (lo < n) then (do pure ((← sliceGet eh lo) == h)) else pure false)) then do
-                let __asgn_30 : OdinBool := true
-                found := __asgn_30
+                let __asgn_32 : OdinBool := true
+                found := __asgn_32
                 if ((← sliceLen (← derefMut band).exact_freqs) == n) then do
-                  let __init_31 : U16 := (← sliceGet (← derefMut band).exact_freqs lo)
-                  let mut v : U16 := __init_31
+                  let __init_33 : U16 := (← sliceGet (← derefMut band).exact_freqs lo)
+                  let mut v : U16 := __init_33
                   if (v >= (65535 : U16)) then do
-                    let __asgn_32 : OdinBool := true
-                    col_sat := __asgn_32
+                    let __asgn_34 : OdinBool := true
+                    col_sat := __asgn_34
                   else do
-                    let __asgn_33 : I64 := (← uop_sat_add col_sum (u16ToI64 v))
-                    col_sum := __asgn_33
+                    let __asgn_35 : I64 := (← uop_sat_add col_sum (u16ToI64 v))
+                    col_sum := __asgn_35
                 else do
-                  let __asgn_34 : OdinBool := true
-                  col_sat := __asgn_34
-              return LoopStep.cont (bounded, cap, col_sat, col_sum, found) :
-                Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool) (I64 × OdinBool)))) =
+                  let __asgn_36 : OdinBool := true
+                  col_sat := __asgn_36
+              return LoopStep.cont (bounded, cap, col_sat, col_sum, found, n_ht) :
+                Result (LoopStep (OdinBool × I64 × OdinBool × I64 × OdinBool × I64) (I64 × OdinBool)))) =
             let res := colLookupSpec (es.cols[ci]'hci8) h
-            .ok (.done (bounded, Int64.ofInt cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1)) := by
+            .ok (.done (bounded, Int64.ofInt cap, res.2.2, Int64.ofInt (res.2.1 : Int), res.1, (0 : I64))) := by
         have hrhs : colLookupSpec (es.cols[ci]'hci8) h =
             colLookupAux sk (es.cols[ci]'hci8).matched h 0 (es.cols[ci]'hci8).nm.toNat false 0 false := by
           unfold colLookupSpec; rw [hsk]
@@ -1721,7 +1823,7 @@ theorem filter_exact_freq_and_has_exact_and_no_sat
           have h0c : (0 : Int) = ((0 : Nat) : Int) := rfl
           rw [h0c, show (0 : I64) = Int64.ofInt ((0 : Nat) : Int) by decide]
           exact rangeLoop_inner_col_eq fuel (es.cols[ci]'hci8) sk h hfuel hnm hsk hbands_sz hcol_v
-            bounded (Int64.ofInt cap) (es.cols[ci]'hci8).nm.toNat 0 false 0 false (by omega) (by omega)
+            bounded (Int64.ofInt cap) (0 : I64) (es.cols[ci]'hci8).nm.toNat 0 false 0 false (by omega) (by omega)
       dsimp only at hinner_res
       erw [hinner_res]
       simp only [result_bind_ok]
@@ -1785,11 +1887,9 @@ theorem filter_exact_freq_and_has_exact_and_no_sat
   have hf_eq : filter_exact_freq fuel (some es) h =
       .ok (Int64.ofInt (exactColsSpec es h).1, (exactColsSpec es h).2) := by
     unfold filter_exact_freq
+    rw [hnc_f]
     have hdes : derefMut (some es) = .ok es := rfl
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, hdes, hnc_ne0,
-      hlen0, hgt0, result_bind_ok]
-    rw [show (pure false : Result OdinBool) = .ok false from rfl]
-    simp only [result_bind_ok, Bool.false_eq_true, ↓reduceIte]
+    simp only [Bool.false_eq_true, ↓reduceIte, hdes, hlen0, hgt0, result_bind_ok]
     have htm_branch :
         ∀ (k : Result (I64 × OdinBool)),
           (if es.has_tail_mask = true then do
@@ -1949,98 +2049,98 @@ private theorem colSupportAux_add (sk : Filter_Band_Sketch) (matched : Vector U8
       · omega
     · omega
 
+private theorem colSupportSat_bounds (col : Filter_Band_Exact_Col) :
+    0 ≤ colSupportSat col ∧ colSupportSat col ≤ i64MaxInt := by
+  unfold colSupportSat i64MaxInt; omega
+
+private theorem satAddInt_min_nat (a b : Nat) :
+    satAddInt (min (a : Int) i64MaxInt) (b : Int) = min ((a + b : Nat) : Int) i64MaxInt := by
+  unfold satAddInt i64MaxInt i64MinInt
+  split
+  · omega
+  · split <;> omega
+
 private theorem minSupportSpecAux_opt (cols : Vector Filter_Band_Exact_Col 8) :
     ∀ (rem ci : Nat) (bestIdx bestSum : Int),
       ci + rem ≤ 8 →
-      bestIdx < (ci : Int) →
-      (bestIdx = -1 ∨ (0 ≤ bestIdx ∧ bestIdx < (ci : Int))) →
-      (∀ j, ci ≤ j → j < ci + rem → ∀ hj : j < 8, (colSupportSpec (cols[j]'hj) : Int) < i64MaxInt) →
+      ((bestIdx = -1 ∧ bestSum = i64MaxInt) ∨ (0 ≤ bestIdx ∧ bestIdx < (ci : Int))) →
+      0 ≤ bestSum → bestSum ≤ i64MaxInt →
       (minSupportSpecAux cols ci rem bestIdx bestSum).2 ≤ bestSum ∧
       (∀ j, ci ≤ j → j < ci + rem → ∀ hj : j < 8,
-        (minSupportSpecAux cols ci rem bestIdx bestSum).2 ≤ (colSupportSpec (cols[j]'hj) : Int)) ∧
-      ((rem > 0 ∧ bestSum = i64MaxInt) →
+        (minSupportSpecAux cols ci rem bestIdx bestSum).2 ≤ colSupportSat (cols[j]'hj)) ∧
+      ((0 ≤ bestIdx ∨ rem > 0) →
         0 ≤ (minSupportSpecAux cols ci rem bestIdx bestSum).1 ∧
         (minSupportSpecAux cols ci rem bestIdx bestSum).1 < ((ci + rem : Nat) : Int)) := by
   intro rem
   induction rem with
   | zero =>
-    intro ci bestIdx bestSum _ _ _ _
+    intro ci bestIdx bestSum _ hinv _ _
     unfold minSupportSpecAux
-    exact ⟨Int.le_refl _, fun _ _ _ _ => by omega, fun ⟨h, _⟩ => by omega⟩
+    refine ⟨Int.le_refl _, fun _ _ _ _ => by omega, ?_⟩
+    rintro (h0 | hgt)
+    · rcases hinv with ⟨rfl, _⟩ | ⟨hbi0, hbi1⟩
+      · omega
+      · omega
+    · omega
   | succ r ih =>
-    intro ci bestIdx bestSum hle hlt hinv hall
+    intro ci bestIdx bestSum hle hinv hbs0 hbsMax
     unfold minSupportSpecAux
     have hci : ci < 8 := by omega
     simp only [hci, ↓reduceDIte]
-    have hall' : ∀ j, ci + 1 ≤ j → j < ci + 1 + r → ∀ hj : j < 8, (colSupportSpec (cols[j]'hj) : Int) < i64MaxInt :=
-      fun j h1 h2 hj => hall j (by omega) (by omega) hj
-    by_cases hbetter : (colSupportSpec (cols[ci]'hci) : Int) < bestSum
+    have ⟨hs0, hsMax⟩ := colSupportSat_bounds (cols[ci]'hci)
+    by_cases hbetter : bestIdx < 0 ∨ colSupportSat (cols[ci]'hci) < bestSum
     · simp only [hbetter, ↓reduceIte]
-      have ⟨h1, h2, _⟩ := ih (ci + 1) (ci : Int) (colSupportSpec (cols[ci]'hci) : Int) (by omega) (by omega) (Or.inr ⟨by omega, by omega⟩) hall'
-      have hidx_range : ∀ (rem' ci' : Nat) (bi bs : Int),
-          ci' + rem' ≤ 8 → 0 ≤ bi → bi < (ci' : Int) →
-          0 ≤ (minSupportSpecAux cols ci' rem' bi bs).1 ∧
-          (minSupportSpecAux cols ci' rem' bi bs).1 < ((ci' + rem' : Nat) : Int) := by
-        intro rem'
-        induction rem' with
-        | zero => intro _ _ _ _ h0 hlt'; unfold minSupportSpecAux; omega
-        | succ r' ih' =>
-          intro ci' bi bs hle' h0 hlt'
-          unfold minSupportSpecAux
-          have hci' : ci' < 8 := by omega
-          simp only [hci', ↓reduceDIte]
-          split
-          · have := ih' (ci' + 1) (ci' : Int) (colSupportSpec (cols[ci']'hci') : Int) (by omega) (by omega) (by omega); omega
-          · have := ih' (ci' + 1) bi bs (by omega) h0 (by omega); omega
-      refine ⟨by omega, ?_, fun _ => ?_⟩
+      have hs_le : colSupportSat (cols[ci]'hci) ≤ bestSum := by
+        rcases hbetter with hneg | hlt
+        · rcases hinv with ⟨_, rfl⟩ | ⟨hbi0, _⟩
+          · exact hsMax
+          · omega
+        · omega
+      have ⟨h1, h2, h3⟩ := ih (ci + 1) (ci : Int) (colSupportSat (cols[ci]'hci)) (by omega)
+        (Or.inr ⟨by omega, by omega⟩) hs0 hsMax
+      refine ⟨Int.le_trans h1 hs_le, ?_, fun _ => ?_⟩
       · intro j hge hltj hj
         by_cases heq : j = ci
         · subst heq; exact h1
         · exact h2 j (by omega) (by omega) hj
-      · have := hidx_range r (ci + 1) (ci : Int) (colSupportSpec (cols[ci]'hci) : Int) (by omega) (by omega) (by omega)
+      · have := h3 (Or.inl (by omega))
         omega
     · simp only [hbetter, ↓reduceIte]
-      have hinv' : bestIdx = -1 ∨ (0 ≤ bestIdx ∧ bestIdx < ((ci + 1 : Nat) : Int)) := by
-        rcases hinv with rfl | ⟨hbi0, hbi1⟩
-        · exact Or.inl rfl
+      have hbi_ge0 : 0 ≤ bestIdx := by omega
+      have hinv' : (bestIdx = -1 ∧ bestSum = i64MaxInt) ∨ (0 ≤ bestIdx ∧ bestIdx < ((ci + 1 : Nat) : Int)) := by
+        rcases hinv with ⟨rfl, _⟩ | ⟨hbi0, hbi1⟩
+        · omega
         · exact Or.inr ⟨hbi0, by omega⟩
-      have ⟨h1, h2, _⟩ := ih (ci + 1) bestIdx bestSum (by omega) (by omega) hinv' hall'
-      refine ⟨h1, ?_, ?_⟩
+      have ⟨h1, h2, h3⟩ := ih (ci + 1) bestIdx bestSum (by omega) hinv' hbs0 hbsMax
+      refine ⟨h1, ?_, fun _ => ?_⟩
       · intro j hge hltj hj
         by_cases heq : j = ci
         · subst heq; omega
         · exact h2 j (by omega) (by omega) hj
-      · intro ⟨_, hmax⟩
-        have hcur := hall ci (Nat.le_refl _) (by omega) hci
+      · have := h3 (Or.inl hbi_ge0)
         omega
 
-/-- Exact specification, UB-freedom, valid index bounds, and global optimality of
-`filter_exact_min_support` on all well-formed non-overflowing `Filter_Exact_Set` inputs. -/
+/-- Exact specification, UB-freedom, valid index bounds, and global saturating optimality of
+`filter_exact_min_support` on all well-formed `Filter_Exact_Set` inputs (no overflow precondition). -/
 theorem filter_exact_min_support_exact_and_bounds (es : Filter_Exact_Set) :
     filter_exact_min_support none = .ok ((-1 : I64), Int64.ofInt i64MaxInt) ∧
-    (es.n_cols = (0 : I64) →
+    ((es.n_cols.toInt ≤ 0 ∨ es.n_cols.toInt > 8) →
       filter_exact_min_support (some es) = .ok ((-1 : I64), Int64.ofInt i64MaxInt)) ∧
     (ValidExactSet es →
-      (∀ (ci : Nat) (_ : ci < es.n_cols.toInt.toNat) (hci8 : ci < 8),
-        (colSupportSpec (es.cols[ci]'hci8) : Int) < i64MaxInt) →
       filter_exact_min_support (some es) =
         .ok (Int64.ofInt (minSupportSpec es).1, Int64.ofInt (minSupportSpec es).2) ∧
       0 ≤ (minSupportSpec es).1 ∧ (minSupportSpec es).1 < es.n_cols.toInt ∧
       ∀ (ci : Nat) (_ : ci < es.n_cols.toInt.toNat) (hci8 : ci < 8),
-        (minSupportSpec es).2 ≤ (colSupportSpec (es.cols[ci]'hci8) : Int)) := by
+        (minSupportSpec es).2 ≤ colSupportSat (es.cols[ci]'hci8)) := by
   refine ⟨by unfold filter_exact_min_support; rfl, ?_, ?_⟩
-  · intro h0; unfold filter_exact_min_support
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, h0, beq_self_eq_true,
-      result_bind_ok, result_pure]
-  · intro hvalid hno_ovf
+  · intro hbad
+    unfold filter_exact_min_support
+    rw [n_cols_guard_true es hbad]
+    rfl
+  · intro hvalid
     classical
-  rcases hvalid with ⟨hnc_lo, hnc_hi, _, hcols_valid⟩
-    have hnc_ne0 : (es.n_cols == (0 : I64)) = false := by
-      apply Bool.eq_false_iff.mpr
-      intro heq
-      have hto := congrArg Int64.toInt (beq_iff_eq.mp heq)
-      have h0to : (0 : I64).toInt = 0 := by decide
-      omega
+    rcases hvalid with ⟨hnc_lo, hnc_hi, _, hcols_valid⟩
+    have hnc_f := @n_cols_guard_false (I64 × I64) es hnc_lo hnc_hi
     have hinner : ∀ (col : Filter_Band_Exact_Col) (sk : Filter_Band_Sketch)
         (hnm : col.nm.toNat ≤ 32) (hsk : col.sk = some sk)
         (hbands_sz : (sk.bands.size : Int) ≤ i64MaxInt)
@@ -2053,81 +2153,104 @@ theorem filter_exact_min_support_exact_and_bounds (es : Filter_Exact_Set) :
             SortedU64 b.exact_hashes)
         (cidx th : I64) (rem mi acc : Nat),
         mi + rem = col.nm.toNat →
-        (colSupportAux sk col.matched mi rem acc : Int) < i64MaxInt →
-        rangeLoopNat (mi : Int) rem (cidx, Int64.ofInt (acc : Int), th)
-          (fun (mi_i : I64) (__bst_48 : I64 × I64 × I64) => (do
-            let (__bst_48_col_idx, __bst_48_s, __bst_48_total_hashes) := __bst_48
-            let __asgn_49 : I64 := (← sliceLen ((← sliceGetU64 ((← derefMut col.sk).bands) (u8ToU64 (← fixedGetI64 col.matched mi_i)))).exact_hashes)
-            return LoopStep.cont (__bst_48_col_idx, __bst_48_s + __asgn_49, __bst_48_total_hashes) :
+        rangeLoopNat (mi : Int) rem (cidx, Int64.ofInt (min (acc : Int) i64MaxInt), th)
+          (fun (mi_i : I64) (__bst_50 : I64 × I64 × I64) => (do
+            let (__bst_50_col_idx, __bst_50_s, __bst_50_total_hashes) := __bst_50
+            let mut col_idx : I64 := __bst_50_col_idx
+            let mut s : I64 := __bst_50_s
+            let mut total_hashes : I64 := __bst_50_total_hashes
+            let __init_51 : I64 := (u8ToI64 (← fixedGetI64 col.matched mi_i))
+            let mut bi : I64 := __init_51
+            if (bi >= (← sliceLen ((← derefMut col.sk).bands))) then do
+              return LoopStep.ret ((-((1 : I64))), (Int64.ofInt i64MaxInt))
+            let __asgn_52 : I64 := (← uop_sat_add s (← sliceLen ((← sliceGet ((← derefMut col.sk).bands) bi)).exact_hashes))
+            s := __asgn_52
+            return LoopStep.cont (col_idx, s, total_hashes) :
               Result (LoopStep (I64 × I64 × I64) (I64 × I64)))) =
-        (.ok (.done (cidx, Int64.ofInt (colSupportAux sk col.matched mi rem acc : Int), th)) :
+        (.ok (.done (cidx, Int64.ofInt (min (colSupportAux sk col.matched mi rem acc : Int) i64MaxInt), th)) :
           Result (LoopOut (I64 × I64 × I64) (I64 × I64))) := by
       intro col sk hnm hsk hbands_sz hcv cidx th rem
       induction rem with
-      | zero => intro _ _ _ _; unfold rangeLoopNat colSupportAux; rfl
+      | zero => intro _ _ _; unfold rangeLoopNat colSupportAux; rfl
       | succ r ih =>
-        intro mi acc hsum hlt_max
+        intro mi acc hsum
         have hmi_lt : mi < col.nm.toNat := by omega
         have hmi32 : mi < 32 := by omega
         rcases hcv mi hmi_lt hmi32 with ⟨hbi, heh_sz, _, _⟩
-        unfold colSupportAux at hlt_max ⊢
-        simp only [hmi32, hbi, ↓reduceDIte] at hlt_max ⊢
-        have hsub_le : acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size ≤
-            colSupportAux sk col.matched (mi + 1) r (acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size) := by
-          rw [colSupportAux_add]; omega
-        have hadd : Int64.ofInt (acc : Int) + Int64.ofInt ((sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size : Int) =
-            Int64.ofInt ((acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size : Nat) : Int) := by
-          apply Int64.toInt_inj.mp
-          rw [Int64.toInt_add, int64_toInt_ofInt_nat acc (by omega),
-              int64_toInt_ofInt_nat _ heh_sz,
-              int64_toInt_ofInt_nat (acc + _) (by omega)]
-          have hsz' : (Int64.size : Int) = 2 ^ 64 := rfl
-          rw [Int.bmod_eq_of_le (by rw [hsz']; unfold i64MaxInt at hlt_max; omega) (by rw [hsz']; unfold i64MaxInt at hlt_max; omega)]
-          omega
+        unfold colSupportAux
+        simp only [hmi32, hbi, ↓reduceDIte]
         have hstep :
             ((do
-              let __asgn_49 : I64 := (← sliceLen ((← sliceGetU64 ((← derefMut col.sk).bands) (u8ToU64 (← fixedGetI64 col.matched (Int64.ofInt (mi : Int)))))).exact_hashes)
-              return LoopStep.cont (cidx, Int64.ofInt (acc : Int) + __asgn_49, th)) :
+              let __init_51 : I64 := (u8ToI64 (← fixedGetI64 col.matched (Int64.ofInt (mi : Int))))
+              let mut bi : I64 := __init_51
+              if (bi >= (← sliceLen ((← derefMut col.sk).bands))) then do
+                return LoopStep.ret ((-((1 : I64))), (Int64.ofInt i64MaxInt))
+              let __asgn_52 : I64 := (← uop_sat_add (Int64.ofInt (min (acc : Int) i64MaxInt))
+                (← sliceLen ((← sliceGet ((← derefMut col.sk).bands) bi)).exact_hashes))
+              return LoopStep.cont (cidx, __asgn_52, th)) :
               Result (LoopStep (I64 × I64 × I64) (I64 × I64))) =
-            .ok (.cont (cidx, Int64.ofInt ((acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size : Nat) : Int), th)) := by
+            .ok (.cont (cidx, Int64.ofInt (min ((acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size : Nat) : Int) i64MaxInt), th)) := by
           simp only [hsk, derefMut, result_bind_ok]
           rw [fixedGetI64_ofInt_ok col.matched mi hmi32 (by unfold i64MaxInt; omega)]
+          simp only [result_bind_ok, u8ToI64_eq]
+          rw [sliceLen_ok sk.bands hbands_sz]
           simp only [result_bind_ok]
-          rw [sliceGetU64_ok sk.bands (u8ToU64 (col.matched[mi]'hmi32)) (by rw [u8ToU64_toNat]; exact hbi)]
-          have hband_eq : sk.bands[(u8ToU64 (col.matched[mi]'hmi32)).toNat]'(by rw [u8ToU64_toNat]; exact hbi) =
-              sk.bands[(col.matched[mi]'hmi32).toNat]'hbi := by simp [u8ToU64_toNat]
-          rw [hband_eq]
+          have hbi_not_ge : ¬ (Int64.ofInt ((col.matched[mi]'hmi32).toNat : Int) >= Int64.ofInt (sk.bands.size : Int)) := by
+            intro hge
+            have hle := Int64.le_iff_toInt_le.mp hge
+            rw [int64_toInt_ofInt_nat sk.bands.size hbands_sz, int64_toInt_ofInt_nat _ (by omega)] at hle
+            omega
+          simp only [hbi_not_ge, ↓reduceIte]
+          rw [sliceGet_ofInt_ok sk.bands (col.matched[mi]'hmi32).toNat hbi hbands_sz]
           simp only [result_bind_ok]
           rw [sliceLen_ok (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes heh_sz]
-          simp only [result_bind_ok, result_pure, hadd]
+          simp only [result_bind_ok]
+          rw [(uop_sat_add_exact_and_bounds _ _).1,
+              int64_toInt_ofInt_inRange (min (acc : Int) i64MaxInt) (by unfold i64MinInt i64MaxInt; omega) (by omega),
+              int64_toInt_ofInt_nat _ heh_sz,
+              satAddInt_min_nat]
+          rfl
         rw [rangeLoopNat_step_cont _ _ _ _ _ hstep, show ((mi : Int) + 1) = ((mi + 1 : Nat) : Int) by omega]
-        exact ih (mi + 1) (acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size) (by omega) hlt_max
+        exact ih (mi + 1) (acc + (sk.bands[(col.matched[mi]'hmi32).toNat]'hbi).exact_hashes.size) (by omega)
     have houter : ∀ (rem ci : Nat) (bestIdx bestSum : Int),
         ci + rem = es.n_cols.toInt.toNat →
         (-1 : Int) ≤ bestIdx → bestIdx ≤ 8 →
         0 ≤ bestSum → bestSum ≤ i64MaxInt →
         rangeLoopNat (ci : Int) rem (Int64.ofInt bestIdx, Int64.ofInt bestSum)
-          (fun (ci_i : I64) (__bst_44 : I64 × I64) => (do
-            let (__bst_44_col_idx, __bst_44_total_hashes) := __bst_44
-            let mut col_idx : I64 := __bst_44_col_idx
-            let mut total_hashes : I64 := __bst_44_total_hashes
-            let __roaddr_45 : Filter_Band_Exact_Col := (← fixedGetI64 es.cols ci_i)
-            let col : Option Filter_Band_Exact_Col := some __roaddr_45
-            let mut s : I64 := (0 : I64)
+          (fun (ci_i : I64) (__bst_46 : I64 × I64) => (do
+            let (__bst_46_col_idx, __bst_46_total_hashes) := __bst_46
+            let mut col_idx : I64 := __bst_46_col_idx
+            let mut total_hashes : I64 := __bst_46_total_hashes
+            let __roaddr_47 : Filter_Band_Exact_Col := (← fixedGetI64 es.cols ci_i)
+            let col : Option Filter_Band_Exact_Col := some __roaddr_47
+            if (← (if ((← derefMut col).sk).isNone then pure true else (do pure (u8ToI64 (← derefMut col).nm > (32 : I64))))) then do
+              return LoopStep.ret ((-((1 : I64))), (Int64.ofInt i64MaxInt))
+            let __init_48 : I64 := (0 : I64)
+            let mut s : I64 := __init_48
             match ← rangeLoop (0 : I64) (u8ToI64 (← derefMut col).nm) (col_idx, s, total_hashes)
-              (fun (mi : I64) (__bst_48 : I64 × I64 × I64) => do
-                let (__bst_48_col_idx, __bst_48_s, __bst_48_total_hashes) := __bst_48
-                let __asgn_49 : I64 := (← sliceLen ((← sliceGetU64 ((← derefMut ((← derefMut col).sk)).bands) (u8ToU64 (← fixedGetI64 ((← derefMut col).matched) mi)))).exact_hashes)
-                return LoopStep.cont (__bst_48_col_idx, __bst_48_s + __asgn_49, __bst_48_total_hashes)) with
-            | .ret __lret_51 => return LoopStep.ret __lret_51
-            | .done __ldone_52 => do
-              let (__ldone_52_col_idx, __ldone_52_s, __ldone_52_total_hashes) := __ldone_52
-              col_idx := __ldone_52_col_idx
-              s := __ldone_52_s
-              total_hashes := __ldone_52_total_hashes
-            if (s < total_hashes) then do
-              total_hashes := s
-              col_idx := ci_i
+              (fun (mi : I64) (__bst_50 : I64 × I64 × I64) => do
+                let (__bst_50_col_idx, __bst_50_s, __bst_50_total_hashes) := __bst_50
+                let mut col_idx : I64 := __bst_50_col_idx
+                let mut s : I64 := __bst_50_s
+                let mut total_hashes : I64 := __bst_50_total_hashes
+                let __init_51 : I64 := (u8ToI64 (← fixedGetI64 ((← derefMut col).matched) mi))
+                let mut bi : I64 := __init_51
+                if (bi >= (← sliceLen ((← derefMut ((← derefMut col).sk)).bands))) then do
+                  return LoopStep.ret ((-((1 : I64))), (Int64.ofInt i64MaxInt))
+                let __asgn_52 : I64 := (← uop_sat_add s (← sliceLen ((← sliceGet ((← derefMut ((← derefMut col).sk)).bands) bi)).exact_hashes))
+                s := __asgn_52
+                return LoopStep.cont (col_idx, s, total_hashes)) with
+            | .ret __lret_53 => return LoopStep.ret __lret_53
+            | .done __ldone_54 => do
+              let (__ldone_54_col_idx, __ldone_54_s, __ldone_54_total_hashes) := __ldone_54
+              col_idx := __ldone_54_col_idx
+              s := __ldone_54_s
+              total_hashes := __ldone_54_total_hashes
+            if ((col_idx < (0 : I64)) || (s < total_hashes)) then do
+              let __asgn_55 : I64 := s
+              total_hashes := __asgn_55
+              let __asgn_56 : I64 := ci_i
+              col_idx := __asgn_56
             return LoopStep.cont (col_idx, total_hashes) :
               Result (LoopStep (I64 × I64) (I64 × I64)))) =
         let res := minSupportSpecAux es.cols ci rem bestIdx bestSum
@@ -2141,64 +2264,82 @@ theorem filter_exact_min_support_exact_and_bounds (es : Filter_Exact_Set) :
         have hci_lt : ci < es.n_cols.toInt.toNat := by omega
         have hci8 : ci < 8 := by omega
         rcases hcols_valid ci hci_lt hci8 with ⟨hnm, sk, hsk, hbands_sz, hcv⟩
-        have hcs_lt := hno_ovf ci hci_lt hci8
         unfold rangeLoopNat minSupportSpecAux
         simp only [hci8, ↓reduceDIte]
         rw [fixedGetI64_ofInt_ok es.cols ci hci8 (by unfold i64MaxInt; omega)]
         simp only [result_bind_ok]
         have hderef_col : derefMut (some (es.cols[ci]'hci8)) = .ok (es.cols[ci]'hci8) := rfl
-        rw [hderef_col]
-        simp only [result_bind_ok]
+        simp only [hderef_col, result_bind_ok]
         have h0to : (0 : I64).toInt = 0 := by decide
+        have h32to : (32 : I64).toInt = 32 := by decide
         have hnm_to : (u8ToI64 (es.cols[ci]'hci8).nm).toInt = ((es.cols[ci]'hci8).nm.toNat : Int) := by
           rw [u8ToI64_eq, int64_toInt_ofInt_nat _ (by unfold i64MaxInt; omega)]
+        have hnm_not_gt32 : ¬ (u8ToI64 (es.cols[ci]'hci8).nm > (32 : I64)) := by
+          intro hgt; have := Int64.lt_iff_toInt_lt.mp hgt; omega
+        have hsk_none : ((es.cols[ci]'hci8).sk).isNone = false := by rw [hsk]; rfl
+        simp only [hsk_none, hnm_not_gt32, decide_false, Bool.false_eq_true, ↓reduceIte,
+          show (pure false : Result OdinBool) = .ok false from rfl, result_bind_ok]
         have hcol_loop :
             rangeLoop (0 : I64) (u8ToI64 (es.cols[ci]'hci8).nm) (Int64.ofInt bestIdx, (0 : I64), Int64.ofInt bestSum)
-              (fun (mi : I64) (__bst_48 : I64 × I64 × I64) => (do
-                let (__bst_48_col_idx, __bst_48_s, __bst_48_total_hashes) := __bst_48
-                let __asgn_49 : I64 := (← sliceLen ((← sliceGetU64 ((← derefMut (es.cols[ci]'hci8).sk).bands) (u8ToU64 (← fixedGetI64 (es.cols[ci]'hci8).matched mi)))).exact_hashes)
-                return LoopStep.cont (__bst_48_col_idx, __bst_48_s + __asgn_49, __bst_48_total_hashes) :
+              (fun (mi : I64) (__bst_50 : I64 × I64 × I64) => (do
+                let (__bst_50_col_idx, __bst_50_s, __bst_50_total_hashes) := __bst_50
+                let mut col_idx : I64 := __bst_50_col_idx
+                let mut s : I64 := __bst_50_s
+                let mut total_hashes : I64 := __bst_50_total_hashes
+                let __init_51 : I64 := (u8ToI64 (← fixedGetI64 (es.cols[ci]'hci8).matched mi))
+                let mut bi : I64 := __init_51
+                if (bi >= (← sliceLen ((← derefMut (es.cols[ci]'hci8).sk).bands))) then do
+                  return LoopStep.ret ((-((1 : I64))), (Int64.ofInt i64MaxInt))
+                let __asgn_52 : I64 := (← uop_sat_add s (← sliceLen ((← sliceGet ((← derefMut (es.cols[ci]'hci8).sk).bands) bi)).exact_hashes))
+                s := __asgn_52
+                return LoopStep.cont (col_idx, s, total_hashes) :
                   Result (LoopStep (I64 × I64 × I64) (I64 × I64)))) =
-              .ok (.done (Int64.ofInt bestIdx, Int64.ofInt (colSupportSpec (es.cols[ci]'hci8) : Int), Int64.ofInt bestSum)) := by
-          have hrhs : colSupportSpec (es.cols[ci]'hci8) =
-              colSupportAux sk (es.cols[ci]'hci8).matched 0 (es.cols[ci]'hci8).nm.toNat 0 := by
-            unfold colSupportSpec; rw [hsk]
+              .ok (.done (Int64.ofInt bestIdx, Int64.ofInt (colSupportSat (es.cols[ci]'hci8)), Int64.ofInt bestSum)) := by
+          have hrhs : colSupportSat (es.cols[ci]'hci8) =
+              min (colSupportAux sk (es.cols[ci]'hci8).matched 0 (es.cols[ci]'hci8).nm.toNat 0 : Int) i64MaxInt := by
+            unfold colSupportSat colSupportSpec; rw [hsk]
           rw [hrhs]
           by_cases hnm0 : (es.cols[ci]'hci8).nm.toNat = 0
           · rw [rangeLoop_eq_done _ _ _ _ (by rw [h0to, hnm_to]; omega)]
-            simp [hnm0, colSupportAux]
+            simp only [hnm0, colSupportAux, Int.ofNat_zero]
+            have hmin0 : min (0 : Int) i64MaxInt = 0 := by unfold i64MaxInt; omega
+            rw [hmin0]; rfl
           · rw [rangeLoop_eq_nat _ _ _ _ (by rw [h0to, hnm_to]; omega)]
             rw [h0to, hnm_to, Int.sub_zero, Int.toNat_natCast]
             have h0c : (0 : Int) = ((0 : Nat) : Int) := rfl
-            rw [h0c, show (0 : I64) = Int64.ofInt ((0 : Nat) : Int) by decide]
-            have hcs_lt' : (colSupportAux sk (es.cols[ci]'hci8).matched 0 (es.cols[ci]'hci8).nm.toNat 0 : Int) < i64MaxInt := by
-              unfold colSupportSpec at hcs_lt; rw [hsk] at hcs_lt; exact hcs_lt
+            have hmin0 : (0 : I64) = Int64.ofInt (min ((0 : Nat) : Int) i64MaxInt) := by
+              have : min ((0 : Nat) : Int) i64MaxInt = 0 := by unfold i64MaxInt; omega
+              rw [this]; decide
+            rw [h0c, hmin0]
             exact hinner (es.cols[ci]'hci8) sk hnm hsk hbands_sz hcv (Int64.ofInt bestIdx) (Int64.ofInt bestSum)
-              (es.cols[ci]'hci8).nm.toNat 0 0 (by omega) hcs_lt'
+              (es.cols[ci]'hci8).nm.toNat 0 0 (by omega)
         dsimp only at hcol_loop
         erw [hcol_loop]
         simp only [result_bind_ok]
-        have hcs_to := int64_toInt_ofInt_nat (colSupportSpec (es.cols[ci]'hci8)) (by omega)
+        have ⟨hcs0, hcsMax⟩ := colSupportSat_bounds (es.cols[ci]'hci8)
+        have hcs_to := int64_toInt_ofInt_inRange (colSupportSat (es.cols[ci]'hci8)) (by unfold i64MinInt; omega) hcsMax
         have hbs_to := int64_toInt_ofInt_inRange bestSum (by unfold i64MinInt; omega) hbs2
-        have hcmp_iff : (Int64.ofInt (colSupportSpec (es.cols[ci]'hci8) : Int) < Int64.ofInt bestSum) ↔
-            (colSupportSpec (es.cols[ci]'hci8) : Int) < bestSum := by
-          rw [Int64.lt_iff_toInt_lt, hcs_to, hbs_to]
+        have hbi_to := int64_toInt_ofInt_inRange bestIdx (by unfold i64MinInt; omega) (by unfold i64MaxInt; omega)
+        have hcond_iff : (decide (Int64.ofInt bestIdx < (0 : I64)) ||
+            decide (Int64.ofInt (colSupportSat (es.cols[ci]'hci8)) < Int64.ofInt bestSum)) = true ↔
+            (bestIdx < 0 ∨ colSupportSat (es.cols[ci]'hci8) < bestSum) := by
+          simp only [Bool.or_eq_true, decide_eq_true_eq, Int64.lt_iff_toInt_lt, hbi_to, h0to, hcs_to, hbs_to]
         rw [show ((ci : Int) + 1) = ((ci + 1 : Nat) : Int) by omega]
-        by_cases hlt : (colSupportSpec (es.cols[ci]'hci8) : Int) < bestSum
-        · have hlt_i := hcmp_iff.mpr hlt
-          simp only [hlt_i, hlt, ↓reduceIte, result_bind_ok, result_pure]
-          exact ih (ci + 1) (ci : Int) (colSupportSpec (es.cols[ci]'hci8) : Int) (by omega) (by omega) (by omega) (by omega) (by omega)
-        · have hlt_f : ¬ (Int64.ofInt (colSupportSpec (es.cols[ci]'hci8) : Int) < Int64.ofInt bestSum) :=
-            fun ht => hlt (hcmp_iff.mp ht)
-          simp only [hlt_f, hlt, ↓reduceIte, result_bind_ok, result_pure]
+        by_cases hupd : bestIdx < 0 ∨ colSupportSat (es.cols[ci]'hci8) < bestSum
+        · have hupd_t := hcond_iff.mpr hupd
+          simp only [hupd_t, hupd, ↓reduceIte, result_bind_ok, result_pure]
+          exact ih (ci + 1) (ci : Int) (colSupportSat (es.cols[ci]'hci8)) (by omega) (by omega) (by omega) hcs0 hcsMax
+        · have hupd_f : (decide (Int64.ofInt bestIdx < (0 : I64)) ||
+              decide (Int64.ofInt (colSupportSat (es.cols[ci]'hci8)) < Int64.ofInt bestSum)) = false :=
+            Bool.eq_false_iff.mpr (fun ht => hupd (hcond_iff.mp ht))
+          simp only [hupd_f, Bool.false_eq_true, hupd, ↓reduceIte, result_bind_ok, result_pure]
           exact ih (ci + 1) bestIdx bestSum (by omega) hbi1 hbi2 hbs1 hbs2
     have hms_eq : filter_exact_min_support (some es) =
         .ok (Int64.ofInt (minSupportSpec es).1, Int64.ofInt (minSupportSpec es).2) := by
       unfold filter_exact_min_support
+      rw [hnc_f]
       have hdes : derefMut (some es) = .ok es := rfl
-      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, hdes, hnc_ne0, result_bind_ok]
-      rw [show (pure false : Result OdinBool) = .ok false from rfl]
-      simp only [result_bind_ok, Bool.false_eq_true, ↓reduceIte]
+      simp only [Bool.false_eq_true, ↓reduceIte, hdes, result_bind_ok]
       have h0to : (0 : I64).toInt = 0 := by decide
       rw [rangeLoop_eq_nat _ _ _ _ (by rw [h0to]; omega)]
       rw [h0to, Int.sub_zero]
@@ -2208,193 +2349,129 @@ theorem filter_exact_min_support_exact_and_bounds (es : Filter_Exact_Set) :
       erw [houter']
       rfl
     have ⟨_, hmin, hlo⟩ := minSupportSpecAux_opt es.cols es.n_cols.toInt.toNat 0 (-1) i64MaxInt
-      (by omega) (by omega) (Or.inl rfl) (fun j _ h2 hj => hno_ovf j (by omega) hj)
-    have ⟨hlo', hhi'⟩ := hlo ⟨by omega, rfl⟩
+      (by omega) (Or.inl ⟨rfl, rfl⟩) (by unfold i64MaxInt; omega) (Int.le_refl _)
+    have ⟨hlo', hhi'⟩ := hlo (Or.inr (by omega))
     unfold minSupportSpec at hms_eq ⊢
     exact ⟨hms_eq, hlo', by omega, fun ci hci hci8 => hmin ci (by omega) (by omega) hci8⟩
 
-/-! ### Part 7: Machine-proven real bugs in unmodified `tinybound/filter_band.odin` -/
+/-! ### Part 7: Machine-proven Stage 31 post-fix safety, termination, and soundness theorems -/
 
-/-- **Machine-proven Bugs F1b, F3a, F3b, F3c (OOB & nil-deref UB):**
-In unmodified `tinybound/filter_band.odin`, neither `filter_exact_freq` nor
-`filter_exact_min_support` validates `n_cols ≤ 8`, `col.nm ≤ 32`, `col.sk != nil`,
-or `col.matched[mi] < len(col.sk.bands)`, causing immediate runtime UB on all 4 paths. -/
-theorem filter_exact_oob_and_nil_ub_bugs :
-    filter_exact_freq 8 (some bugNColsOOBSet) (7 : U64) = .ub "fixed array index out of bounds (i64)" ∧
-    filter_exact_min_support (some bugNColsOOBSet) = .ub "fixed array index out of bounds (i64)" ∧
-    filter_exact_freq 8 (some bugNmOOBSet) (7 : U64) = .ub "fixed array index out of bounds (i64)" ∧
-    filter_exact_min_support (some bugNmOOBSet) = .ub "fixed array index out of bounds (i64)" ∧
-    filter_exact_freq 8 (some bugNilSkSet) (7 : U64) = .ub "nil pointer dereference" ∧
-    filter_exact_min_support (some bugNilSkSet) = .ub "nil pointer dereference" ∧
-    filter_exact_freq 8 (some bugBandIdxOOBSet) (7 : U64) = .ub "slice index out of bounds (u64)" ∧
-    filter_exact_min_support (some bugBandIdxOOBSet) = .ub "slice index out of bounds (u64)" := by
+/-- **Post-fix Safety (F1b, F3a, F3b, F3c):**
+After validating `1 ≤ n_cols ≤ 8`, `col.sk != nil`, `col.nm ≤ 32`, and `bi < len(col.sk.bands)`,
+all four formerly-UB witnesses (`bugNColsOOBSet`, `bugNmOOBSet`, `bugNilSkSet`, `bugBandIdxOOBSet`)
+fail closed cleanly in BOTH `filter_exact_freq` (returning `(max(i64), false)`) and
+`filter_exact_min_support` (returning `(-1, max(i64))`) with zero UB. -/
+theorem filter_exact_oob_and_nil_safe_fix :
+    filter_exact_freq 8 (some bugNColsOOBSet) (7 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_min_support (some bugNColsOOBSet) = .ok ((-1 : I64), Int64.ofInt i64MaxInt) ∧
+    filter_exact_freq 8 (some bugNmOOBSet) (7 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_min_support (some bugNmOOBSet) = .ok ((-1 : I64), Int64.ofInt i64MaxInt) ∧
+    filter_exact_freq 8 (some bugNilSkSet) (7 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_min_support (some bugNilSkSet) = .ok ((-1 : I64), Int64.ofInt i64MaxInt) ∧
+    filter_exact_freq 8 (some bugBandIdxOOBSet) (7 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_min_support (some bugBandIdxOOBSet) = .ok ((-1 : I64), Int64.ofInt i64MaxInt) := by
   refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
 
-/-- **Machine-proven Bugs F1a & F5 (negative `n_cols` guard bypass & unsorted `exact_hashes` FN):**
-- (F1a) `filter_exact_freq` checks `es.n_cols == 0` instead of `es.n_cols <= 0`; for `n_cols = -1`,
-  it falls through into `pk_ht` / `tail_mask` and erroneously returns `(0, true)` (`filter_exact_has = false`)
-  for EVERY hash `h` instead of `(i64Max, false)` (`true`).
-- (F5) When `exact_hashes` is unsorted (`#[20, 10]`), the range guard `h < eh[0]` skips `h = 10`
-  and returns `(0, true)` (false negative even though `10 ∈ exact_hashes`). -/
-theorem filter_exact_neg_ncols_and_unsorted_bugs (fuel : Nat) (h : U64) :
-    filter_exact_freq fuel (some bugNegNColsSet) h = .ok ((0 : I64), true) ∧
-    filter_exact_has fuel (some bugNegNColsSet) h = .ok false ∧
-    filter_exact_freq 8 (some bugUnsortedBandSet) (10 : U64) = .ok ((0 : I64), true) ∧
-    filter_exact_has 8 (some bugUnsortedBandSet) (10 : U64) = .ok false := by
-  have hneg : filter_exact_freq fuel (some bugNegNColsSet) h = .ok ((0 : I64), true) ∧
-      filter_exact_has fuel (some bugNegNColsSet) h = .ok false := by
-    have htm_zero : tailMaskAccepts bugNegNColsSet.tail_mask h = false := by
-      unfold tailMaskAccepts tailMaskRowHit bugNegNColsSet
-      have hb0 := tailBucket_lt h 0
-      simp only [hb0, ↓reduceDIte, Vector.getElem_replicate]
-      have : ((0 : U16) &&& ((1 : U16) <<< UInt16.ofNat (tailBit h 0))) = (0 : U16) := by
-        apply UInt16.toBitVec_inj.mp
-        apply BitVec.eq_of_getLsbD_eq
-        intro i hi
-        simp only [UInt16.toBitVec_and, BitVec.getLsbD_and, UInt16.toBitVec_ofNat, BitVec.getLsbD_zero, Bool.false_and]
-      simp [this]
-    exact (tail_mask_bijective_and_zero_fn h h bugNegNColsSet.tail_mask bugNegNColsSet.tail_mask
-      bugNegNColsSet.tail_mask fuel bugNegNColsSet).2.2.2
-      (by decide) rfl rfl htm_zero
-  exact ⟨hneg.1, hneg.2, by decide, by decide⟩
+/-- **Post-fix Safety (F1a — negative and out-of-range `n_cols`):**
+For ANY `es` with `es.n_cols ≤ 0 ∨ es.n_cols > 8` (including `bugNegNColsSet` with `n_cols = -1`
+and `has_tail_mask = true`), `filter_exact_freq` fails closed with `(max(i64), false)`,
+`filter_exact_has` returns `true` (never a false negative), and `filter_exact_min_support`
+returns `(-1, max(i64))`. -/
+theorem filter_exact_neg_ncols_safe_fix (fuel : Nat) (es : Filter_Exact_Set) (h : U64) :
+    ((es.n_cols.toInt ≤ 0 ∨ es.n_cols.toInt > 8) →
+      filter_exact_freq fuel (some es) h = .ok (Int64.ofInt i64MaxInt, false) ∧
+      filter_exact_has fuel (some es) h = .ok true ∧
+      filter_exact_min_support (some es) = .ok ((-1 : I64), Int64.ofInt i64MaxInt)) ∧
+    filter_exact_freq fuel (some bugNegNColsSet) h = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_has fuel (some bugNegNColsSet) h = .ok true := by
+  have hgen : (es.n_cols.toInt ≤ 0 ∨ es.n_cols.toInt > 8) →
+      filter_exact_freq fuel (some es) h = .ok (Int64.ofInt i64MaxInt, false) ∧
+      filter_exact_has fuel (some es) h = .ok true ∧
+      filter_exact_min_support (some es) = .ok ((-1 : I64), Int64.ofInt i64MaxInt) := by
+    intro hbad
+    have h1 := (filter_exact_freq_nil_and_empty fuel es h).2.2 hbad
+    have h2 := (filter_exact_min_support_exact_and_bounds es).2.1 hbad
+    exact ⟨h1.1, h1.2, h2⟩
+  have hneg := (filter_exact_freq_nil_and_empty fuel bugNegNColsSet h).2.2 (by
+    left; change (-1 : I64).toInt ≤ 0; decide)
+  exact ⟨hgen, hneg.1, hneg.2⟩
 
-/-- **Machine-proven Bugs F2a, F2b, F2c (`pk_ht` infinite loop & non-power-of-2 false negative):**
-In `filter_exact_freq:67-76`, the open-addressing `for {}` loop lacks both an iteration cap and
-a power-of-2 length invariant:
-- (F2a) Full `pk_ht = #[1, 2]` with `h = 3` diverges (`.ub "while loop fuel exhausted"`) for EVERY `fuel`.
-- (F2b) Non-power-of-2 `pk_ht = #[99, 0, 0]` (`len = 3`, `mask = 2`) with `h = 4` oscillates at
-  `slot = 0` (`(0 + 1) & 2 = 0`) and diverges for EVERY `fuel` despite having two empty slots!
-- (F2c) Non-power-of-2 `pk_ht = #[0, 1, 0]` (`len = 3`, `mask = 2`) with `h = 1` hashes to `1 & 2 = 0`,
-  hits `0`, and returns `(0, true)` (`filter_exact_has = false`) — a false negative even though `1` is at index 1! -/
-theorem filter_exact_pk_ht_nonterm_and_nonpow2_bugs (fuel : Nat) :
-    filter_exact_freq fuel (some bugFullPkHtSet) (3 : U64) = .ub "loop fuel exhausted" ∧
-    filter_exact_freq fuel (some bugNonPow2LoopPkHtSet) (4 : U64) = .ub "loop fuel exhausted" ∧
-    (1 ≤ fuel →
-      filter_exact_freq fuel (some bugNonPow2MissPkHtSet) (1 : U64) = .ok ((0 : I64), true) ∧
-      filter_exact_has fuel (some bugNonPow2MissPkHtSet) (1 : U64) = .ok false) := by
-  refine ⟨?_, ?_, ?_⟩
-  · have hloop : ∀ (f : Nat) (slot : U64),
-        (slot = (0 : U64) ∨ slot = (1 : U64)) →
-        whileLoop f
-          (fun (__cst_3 : OdinBool × I64 × U64 × U64) => do
-            let (__cst_3_bounded, __cst_3_cap, __cst_3_mask, __cst_3_slot) := __cst_3
-            let _ := __cst_3_bounded
-            let _ := __cst_3_cap
-            let _ := __cst_3_mask
-            let _ := __cst_3_slot
-            pure true)
-          (fun (__bst_4 : OdinBool × I64 × U64 × U64) => (do
-            let (__bst_4_bounded, __bst_4_cap, __bst_4_mask, __bst_4_slot) := __bst_4
-            let mut bounded : OdinBool := __bst_4_bounded
-            let mut cap : I64 := __bst_4_cap
-            let mut mask : U64 := __bst_4_mask
-            let mut slot : U64 := __bst_4_slot
-            let __init_5 : U64 := (← sliceGetU64 bugFullPkHtSet.pk_ht slot)
-            let mut v : U64 := __init_5
-            if (v == (0 : U64)) then do
-              return LoopStep.ret ((0 : I64), true)
-            if (v == (3 : U64)) then do
-              return LoopStep.ret (Int64.ofInt i64MaxInt, false)
-            let __asgn_6 : U64 := ((slot + (1 : U64)) &&& mask)
-            slot := __asgn_6
-            return LoopStep.cont (bounded, cap, mask, slot) :
-              Result (LoopStep (OdinBool × I64 × U64 × U64) (I64 × OdinBool))))
-          (false, (0 : I64), (1 : U64), slot) = .ub "loop fuel exhausted" := by
-      intro f
-      induction f with
-      | zero => intro _ _; unfold whileLoop; rfl
-      | succ f' ih =>
-        intro slot hs
-        unfold whileLoop
-        rcases hs with rfl | rfl
-        · exact ih (1 : U64) (Or.inr rfl)
-        · exact ih (0 : U64) (Or.inl rfl)
-    unfold filter_exact_freq
-    have hlen2 : sliceLen bugFullPkHtSet.pk_ht = .ok (2 : I64) := by decide
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-      show (bugFullPkHtSet.n_cols == (0 : I64)) = false by decide,
-      hlen2, show ((2 : I64) > (0 : I64)) = true by decide,
-      show ((3 : U64) == (0 : U64)) = false by decide,
-      show i64ToU64 ((2 : I64) - (1 : I64)) = (1 : U64) by decide,
-      show ((3 : U64) &&& (1 : U64)) = (1 : U64) by decide,
-      result_bind_ok]
-    rw [hloop fuel (1 : U64) (Or.inr rfl)]
+/-- **Post-fix Termination & Safety (F2a, F2b, F2c — full and non-power-of-2 `pk_ht`):**
+- Full power-of-2 `pk_ht = #[1, 2]` (`bugFullPkHtSet`) terminates in `2` probes (for ANY `fuel`,
+  even `fuel = 0`!) returning `(0, true)` on absent `h = 3` and `(max(i64), false)` on present `h = 1`.
+- Non-power-of-2 `pk_ht` (`bugNonPow2LoopPkHtSet`, `bugNonPow2MissPkHtSet`, and universally ANY
+  `es` with `1 ≤ n_cols ≤ 8`, `0 < pk_ht.size ≤ i64MaxInt`, and `(n_ht & (n_ht - 1)) != 0`)
+  never loops and never false-negatives: it fails closed with `(max(i64), false)` (`has = true`). -/
+theorem filter_exact_pk_ht_full_and_nonpow2_safe_fix (fuel : Nat) (es : Filter_Exact_Set) (h : U64) :
+    filter_exact_freq fuel (some bugFullPkHtSet) (3 : U64) = .ok ((0 : I64), true) ∧
+    filter_exact_freq fuel (some bugFullPkHtSet) (1 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_freq fuel (some bugNonPow2LoopPkHtSet) (4 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_freq fuel (some bugNonPow2MissPkHtSet) (1 : U64) = .ok (Int64.ofInt i64MaxInt, false) ∧
+    filter_exact_has fuel (some bugNonPow2MissPkHtSet) (1 : U64) = .ok true ∧
+    (1 ≤ es.n_cols.toInt → es.n_cols.toInt ≤ 8 →
+      0 < es.pk_ht.size → (es.pk_ht.size : Int) ≤ i64MaxInt →
+      (Int64.ofInt (es.pk_ht.size : Int) &&& (Int64.ofInt (es.pk_ht.size : Int) - (1 : I64))) ≠ (0 : I64) →
+      filter_exact_freq fuel (some es) h = .ok (Int64.ofInt i64MaxInt, false) ∧
+      filter_exact_has fuel (some es) h = .ok true) := by
+  have hgen : ∀ (es' : Filter_Exact_Set) (h' : U64),
+      1 ≤ es'.n_cols.toInt → es'.n_cols.toInt ≤ 8 →
+      0 < es'.pk_ht.size → (es'.pk_ht.size : Int) ≤ i64MaxInt →
+      (Int64.ofInt (es'.pk_ht.size : Int) &&& (Int64.ofInt (es'.pk_ht.size : Int) - (1 : I64))) ≠ (0 : I64) →
+      filter_exact_freq fuel (some es') h' = .ok (Int64.ofInt i64MaxInt, false) ∧
+      filter_exact_has fuel (some es') h' = .ok true := by
+    intro es' h' hnc_lo hnc_hi hpos hmax hnpow2
+    have hf : filter_exact_freq fuel (some es') h' = .ok (Int64.ofInt i64MaxInt, false) := by
+      unfold filter_exact_freq
+      rw [n_cols_guard_false es' hnc_lo hnc_hi]
+      have hdes : derefMut (some es') = .ok es' := rfl
+      have hlen : sliceLen es'.pk_ht = .ok (Int64.ofInt (es'.pk_ht.size : Int)) := sliceLen_ok es'.pk_ht hmax
+      have hgt0 : Int64.ofInt (es'.pk_ht.size : Int) > (0 : I64) := by
+        rw [gt_iff_lt, Int64.lt_iff_toInt_lt, int64_toInt_ofInt_nat es'.pk_ht.size hmax]
+        have h0to : (0 : I64).toInt = 0 := by decide
+        omega
+      have hne0 : ((Int64.ofInt (es'.pk_ht.size : Int) &&& (Int64.ofInt (es'.pk_ht.size : Int) - (1 : I64))) != (0 : I64)) = true :=
+        bne_iff_ne.mpr hnpow2
+      simp only [Bool.false_eq_true, ↓reduceIte, hdes, hlen, hgt0, hne0, result_bind_ok, result_pure]
+    refine ⟨hf, ?_⟩
+    unfold filter_exact_has
+    rw [hf]
     rfl
-  · have hloop : ∀ (f : Nat),
-        whileLoop f
-          (fun (__cst_3 : OdinBool × I64 × U64 × U64) => do
-            let (__cst_3_bounded, __cst_3_cap, __cst_3_mask, __cst_3_slot) := __cst_3
-            let _ := __cst_3_bounded
-            let _ := __cst_3_cap
-            let _ := __cst_3_mask
-            let _ := __cst_3_slot
-            pure true)
-          (fun (__bst_4 : OdinBool × I64 × U64 × U64) => (do
-            let (__bst_4_bounded, __bst_4_cap, __bst_4_mask, __bst_4_slot) := __bst_4
-            let mut bounded : OdinBool := __bst_4_bounded
-            let mut cap : I64 := __bst_4_cap
-            let mut mask : U64 := __bst_4_mask
-            let mut slot : U64 := __bst_4_slot
-            let __init_5 : U64 := (← sliceGetU64 bugNonPow2LoopPkHtSet.pk_ht slot)
-            let mut v : U64 := __init_5
-            if (v == (0 : U64)) then do
-              return LoopStep.ret ((0 : I64), true)
-            if (v == (4 : U64)) then do
-              return LoopStep.ret (Int64.ofInt i64MaxInt, false)
-            let __asgn_6 : U64 := ((slot + (1 : U64)) &&& mask)
-            slot := __asgn_6
-            return LoopStep.cont (bounded, cap, mask, slot) :
-              Result (LoopStep (OdinBool × I64 × U64 × U64) (I64 × OdinBool))))
-          (false, (0 : I64), (2 : U64), (0 : U64)) = .ub "loop fuel exhausted" := by
-      intro f
-      induction f with
-      | zero => unfold whileLoop; rfl
-      | succ f' ih => unfold whileLoop; exact ih
-    unfold filter_exact_freq
-    have hlen3 : sliceLen bugNonPow2LoopPkHtSet.pk_ht = .ok (3 : I64) := by decide
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-      show (bugNonPow2LoopPkHtSet.n_cols == (0 : I64)) = false by decide,
-      hlen3, show ((3 : I64) > (0 : I64)) = true by decide,
-      show ((4 : U64) == (0 : U64)) = false by decide,
-      show i64ToU64 ((3 : I64) - (1 : I64)) = (2 : U64) by decide,
-      show ((4 : U64) &&& (2 : U64)) = (0 : U64) by decide,
-      result_bind_ok]
-    rw [hloop fuel]
-    rfl
-  · intro hf1
-    cases fuel with
-    | zero => omega
-    | succ f' =>
-      have hf : filter_exact_freq (f' + 1) (some bugNonPow2MissPkHtSet) (1 : U64) = .ok ((0 : I64), true) := by
-        unfold filter_exact_freq
-        have hlen3 : sliceLen bugNonPow2MissPkHtSet.pk_ht = .ok (3 : I64) := by decide
-        simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut,
-          show (bugNonPow2MissPkHtSet.n_cols == (0 : I64)) = false by decide,
-          hlen3, show ((3 : I64) > (0 : I64)) = true by decide,
-          show ((1 : U64) == (0 : U64)) = false by decide,
-          show i64ToU64 ((3 : I64) - (1 : I64)) = (2 : U64) by decide,
-          show ((1 : U64) &&& (2 : U64)) = (0 : U64) by decide,
-          result_bind_ok]
-        unfold whileLoop
-        rfl
-      refine ⟨hf, ?_⟩
-      unfold filter_exact_has
-      rw [hf]
-      rfl
+  have hfull_valid : ValidPkHt bugFullPkHtSet.pk_ht :=
+    ⟨by decide, by unfold i64MaxInt; decide, ⟨1, by decide⟩⟩
+  have hfull3 : filter_exact_freq fuel (some bugFullPkHtSet) (3 : U64) = .ok ((0 : I64), true) := by
+    have h1 := ((filter_exact_freq_pk_ht_exact_and_terminates fuel bugFullPkHtSet (3 : U64)
+      (by change (1 : Int) ≤ (1 : I64).toInt; decide) (by change (1 : I64).toInt ≤ 8; decide)
+      hfull_valid).2 (by decide)).1
+    have hnot : pkHtContains bugFullPkHtSet.pk_ht (3 : U64) = false := by decide
+    rw [hnot] at h1; exact h1
+  have hfull1 : filter_exact_freq fuel (some bugFullPkHtSet) (1 : U64) = .ok (Int64.ofInt i64MaxInt, false) := by
+    have h1 := ((filter_exact_freq_pk_ht_exact_and_terminates fuel bugFullPkHtSet (1 : U64)
+      (by change (1 : Int) ≤ (1 : I64).toInt; decide) (by change (1 : I64).toInt ≤ 8; decide)
+      hfull_valid).2 (by decide)).1
+    have hhas : pkHtContains bugFullPkHtSet.pk_ht (1 : U64) = true := by decide
+    rw [hhas] at h1; exact h1
+  have hnp1 : filter_exact_freq fuel (some bugNonPow2LoopPkHtSet) (4 : U64) = .ok (Int64.ofInt i64MaxInt, false) :=
+    (hgen bugNonPow2LoopPkHtSet (4 : U64)
+      (by change (1 : Int) ≤ (1 : I64).toInt; decide) (by change (1 : I64).toInt ≤ 8; decide)
+      (by decide) (by unfold i64MaxInt; decide) (by decide)).1
+  have hnp2_both := hgen bugNonPow2MissPkHtSet (1 : U64)
+      (by change (1 : Int) ≤ (1 : I64).toInt; decide) (by change (1 : I64).toInt ≤ 8; decide)
+      (by decide) (by unfold i64MaxInt; decide) (by decide)
+  exact ⟨hfull3, hfull1, hnp1, hnp2_both.1, hnp2_both.2, hgen es h⟩
 
-/-- **Machine-proven Bugs F4a & F4b (`filter_exact_min_support` signed `i64` overflow & `max(int)` sentinel collision):**
-- (F4a) `s += len(...)` uses wrapping `i64` addition: when column 0 has support `1` and column 1 has
-  2 bands each of size `2^62` (total `2^63` hashes!), `s` wraps to `-2^63 = i64Min < 1`, causing
-  `filter_exact_min_support` to select the HUGE column 1 (`2^63` hashes) over column 0 (`1` hash)!
-- (F4b) When column 0 has support `i64Max`, `s < total_hashes` evaluates `i64Max < i64Max = false`,
-  returning invalid `col_idx = -1` despite `n_cols = 1`! -/
-theorem filter_exact_min_support_overflow_and_max_int_bugs
+/-- **Post-fix Soundness (F4a & F4b — saturating support sum & `max(int)` first-column selection):**
+- (F4a) On `bugWrapSet h1 hBig` (column 0 has `1` hash; column 1 has `2 × 2^62 = 2^63` hashes),
+  `uop_sat_add` saturates column 1 at `i64MaxInt` instead of wrapping to `i64MinInt`, so
+  `filter_exact_min_support` selects column `0` with support `1`!
+- (F4b) On `bugMaxSet hMax` (single column 0 with `i64MaxInt` hashes), `col_idx < 0 || s < total_hashes`
+  selects column `0` unconditionally instead of returning `-1`! -/
+theorem filter_exact_min_support_saturating_and_max_int_fix
     (h1 hBig hMax : OdinSlice U64)
     (hh1 : h1.size = 1)
     (hhBig : hBig.size = 4611686018427387904)
     (hhMax : hMax.size = i64MaxInt.toNat) :
-    filter_exact_min_support (some (bugWrapSet h1 hBig)) = .ok ((1 : I64), Int64.ofInt i64MinInt) ∧
-    filter_exact_min_support (some (bugMaxSet hMax)) = .ok ((-1 : I64), Int64.ofInt i64MaxInt) := by
+    filter_exact_min_support (some (bugWrapSet h1 hBig)) = .ok ((0 : I64), (1 : I64)) ∧
+    filter_exact_min_support (some (bugMaxSet hMax)) = .ok ((0 : I64), Int64.ofInt i64MaxInt) := by
   let colSmall : Filter_Band_Exact_Col :=
     { sk := some { bands := #[{ exact_hashes := h1 }] },
       matched := Vector.replicate 32 (0 : U8), nm := (1 : U8) }
@@ -2415,7 +2492,24 @@ theorem filter_exact_min_support_overflow_and_max_int_bugs
     rw [sliceLen_ok hMax (by rw [hhMax]; unfold i64MaxInt; omega), hhMax]; rfl
   have h0n : (0 : Int) = ((0 : Nat) : Int) := rfl
   have h1n : (1 : Int) = ((1 : Nat) : Int) := rfl
-  have h0u : (u8ToU64 (0 : U8)).toNat = 0 := by decide
+  have hlen1 : sliceLen (#[{ exact_hashes := h1 }] : OdinSlice Filter_Band_Cell) = .ok (1 : I64) := by
+    rw [sliceLen_ok _ (by simp [i64MaxInt])]; rfl
+  have hlenBig : sliceLen (#[{ exact_hashes := hBig }] : OdinSlice Filter_Band_Cell) = .ok (1 : I64) := by
+    rw [sliceLen_ok _ (by simp [i64MaxInt])]; rfl
+  have hlenMax : sliceLen (#[{ exact_hashes := hMax }] : OdinSlice Filter_Band_Cell) = .ok (1 : I64) := by
+    rw [sliceLen_ok _ (by simp [i64MaxInt])]; rfl
+  have hsg_sm : sliceGet (#[{ exact_hashes := h1 }] : OdinSlice Filter_Band_Cell) (0 : I64) =
+      .ok { exact_hashes := h1 } := by
+    rw [show (0 : I64) = Int64.ofInt ((0 : Nat) : Int) by decide]
+    exact sliceGet_ofInt_ok _ 0 (by simp) (by simp [i64MaxInt])
+  have hsg_hg : sliceGet (#[{ exact_hashes := hBig }] : OdinSlice Filter_Band_Cell) (0 : I64) =
+      .ok { exact_hashes := hBig } := by
+    rw [show (0 : I64) = Int64.ofInt ((0 : Nat) : Int) by decide]
+    exact sliceGet_ofInt_ok _ 0 (by simp) (by simp [i64MaxInt])
+  have hsg_max : sliceGet (#[{ exact_hashes := hMax }] : OdinSlice Filter_Band_Cell) (0 : I64) =
+      .ok { exact_hashes := hMax } := by
+    rw [show (0 : I64) = Int64.ofInt ((0 : Nat) : Int) by decide]
+    exact sliceGet_ofInt_ok _ 0 (by simp) (by simp [i64MaxInt])
   constructor
   · have hfg0 : fixedGetI64 esWrap.cols (Int64.ofInt 0) = .ok colSmall := by
       rw [h0n, fixedGetI64_ofInt_ok esWrap.cols 0 (by omega) (by unfold i64MaxInt; omega)]
@@ -2432,49 +2526,56 @@ theorem filter_exact_min_support_overflow_and_max_int_bugs
     have hhg_m1 : fixedGetI64 colHuge.matched (Int64.ofInt 1) = .ok (0 : U8) := by
       rw [h1n, fixedGetI64_ofInt_ok colHuge.matched 1 (by omega) (by unfold i64MaxInt; omega)]
       simp [colHuge]
-    have hsg_sm : sliceGetU64 (#[{ exact_hashes := h1 }] : OdinSlice Filter_Band_Cell) (u8ToU64 (0 : U8)) =
-        .ok { exact_hashes := h1 } := by
-      rw [sliceGetU64_ok _ _ (by rw [h0u]; simp)]; simp [h0u]
-    have hsg_hg : sliceGetU64 (#[{ exact_hashes := hBig }] : OdinSlice Filter_Band_Cell) (u8ToU64 (0 : U8)) =
-        .ok { exact_hashes := hBig } := by
-      rw [sliceGetU64_ok _ _ (by rw [h0u]; simp)]; simp [h0u]
+    have hnc_f := @n_cols_guard_false (I64 × I64) esWrap (by change (1 : Int) ≤ (2 : I64).toInt; decide) (by change (2 : I64).toInt ≤ 8; decide)
     have hnc_w : esWrap.n_cols = (2 : I64) := rfl
     have hnm_sm : u8ToI64 colSmall.nm = (1 : I64) := by dsimp only [colSmall]; decide
     have hnm_hg : u8ToI64 colHuge.nm = (2 : I64) := by dsimp only [colHuge]; decide
-    unfold filter_exact_min_support rangeLoop
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, hnc_w,
-      show ((2 : I64) == (0 : I64)) = false by decide,
-      show (0 : I64).toInt = 0 by decide, show (2 : I64).toInt = 2 by decide,
-      show (0 : Int) < 2 by omega, Int.sub_zero,
-      show ((2 : Int).toNat) = 2 by decide,
-      result_bind_ok, result_pure]
+    have hsat1 : uop_sat_add (0 : I64) (1 : I64) = .ok (1 : I64) := by decide
+    have hsatBig1 : uop_sat_add (0 : I64) (Int64.ofInt 4611686018427387904) =
+        .ok (Int64.ofInt 4611686018427387904) := by decide
+    have hsatBig2 : uop_sat_add (Int64.ofInt 4611686018427387904) (Int64.ofInt 4611686018427387904) =
+        .ok (Int64.ofInt i64MaxInt) := by decide
+    unfold filter_exact_min_support
+    rw [hnc_f]
+    simp only [Bool.false_eq_true, ↓reduceIte, derefMut, hnc_w, result_bind_ok]
+    unfold rangeLoop
+    simp only [show (0 : I64).toInt = 0 by decide, show (2 : I64).toInt = 2 by decide,
+      show (0 : Int) < 2 by omega, ↓reduceIte, Int.sub_zero,
+      show ((2 : Int).toNat) = 2 by decide]
     unfold rangeLoopNat
     simp only [hfg0, derefMut, result_bind_ok, result_pure, hnm_sm,
+      show colSmall.sk = some { bands := #[{ exact_hashes := h1 }] } from rfl,
+      Option.isNone_some, show ¬ ((1 : I64) > (32 : I64)) by decide, decide_false, Bool.false_eq_true, ↓reduceIte,
       show (0 : I64).toInt = 0 by decide, show (1 : I64).toInt = 1 by decide,
-      show (0 : Int) < 1 by omega, Int.sub_zero,
-      show ((1 : Int).toNat) = 1 by decide,
-      hsm_m0, show colSmall.sk = some { bands := #[{ exact_hashes := h1 }] } from rfl,
-      hsg_sm, hl1, show ((0 : Int) + 1) = 1 by omega]
+      show (0 : Int) < 1 by omega, Int.sub_zero, show ((1 : Int).toNat) = 1 by decide,
+      show ((0 : Int) + 1) = 1 by omega]
+    unfold rangeLoopNat
+    simp only [hsm_m0, show u8ToI64 (0 : U8) = (0 : I64) by decide, hlen1,
+      show ¬ ((0 : I64) >= (1 : I64)) by decide, hsg_sm, hl1, hsat1,
+      result_bind_ok, result_pure,
+      show (-((1 : I64)) < (0 : I64)) by decide, decide_true, Bool.true_or, ↓reduceIte,
+      hfg1, derefMut, hnm_hg,
+      show colHuge.sk = some { bands := #[{ exact_hashes := hBig }] } from rfl,
+      Option.isNone_some, show ¬ ((2 : I64) > (32 : I64)) by decide, decide_false, Bool.false_eq_true,
+      show (0 : I64).toInt = 0 by decide, show (2 : I64).toInt = 2 by decide,
+      show (0 : Int) < 2 by omega, Int.sub_zero, show ((2 : Int).toNat) = 2 by decide,
+      show ((0 : Int) + 1) = 1 by omega]
+    unfold rangeLoopNat
+    simp only [hhg_m0, show u8ToI64 (0 : U8) = (0 : I64) by decide, hlenBig,
+      show ¬ ((0 : I64) >= (1 : I64)) by decide, ↓reduceIte, hsg_hg, hlBig, hsatBig1,
+      result_bind_ok, result_pure, show ((0 : Int) + 1) = 1 by omega, show ((1 : Int) + 1) = 2 by omega]
+    unfold rangeLoopNat
+    simp only [hhg_m1, show u8ToI64 (0 : U8) = (0 : I64) by decide, hlenBig,
+      show ¬ ((0 : I64) >= (1 : I64)) by decide, ↓reduceIte, hsg_hg, hlBig, hsatBig2,
+      result_bind_ok, result_pure,
+      show ¬ (Int64.ofInt 0 < (0 : I64)) by decide,
+      show ¬ (Int64.ofInt i64MaxInt < (1 : I64)) by decide,
+      decide_false, Bool.false_or, Bool.false_eq_true]
     unfold rangeLoopNat
     simp only [result_bind_ok, result_pure,
-      show ((0 : I64) + (1 : I64)) < Int64.ofInt i64MaxInt by decide, ↓reduceIte,
-      hfg1, derefMut, hnm_hg,
-      show (0 : I64).toInt = 0 by decide, show (2 : I64).toInt = 2 by decide,
-      show (0 : Int) < 2 by omega, Int.sub_zero,
-      show ((2 : Int).toNat) = 2 by decide,
-      hhg_m0, show colHuge.sk = some { bands := #[{ exact_hashes := hBig }] } from rfl,
-      hsg_hg, hlBig, show ((0 : Int) + 1) = 1 by omega]
-    unfold rangeLoopNat
-    simp only [hhg_m1, hsg_hg, hlBig, result_bind_ok, result_pure,
-      show ((1 : Int) + 1) = 2 by omega]
-    unfold rangeLoopNat
-    have hwrap : ((0 : I64) + Int64.ofInt 4611686018427387904) + Int64.ofInt 4611686018427387904 =
-        Int64.ofInt i64MinInt := by decide
-    have hlt1 : ((0 : I64) + (1 : I64)) < Int64.ofInt i64MaxInt := by decide
-    have hlt2 : Int64.ofInt i64MinInt < ((0 : I64) + (1 : I64)) := by decide
-    simp only [show ((0 : Int) + 1) = 1 by omega, hsm_m0, hhg_m0, hhg_m1, hsg_sm, hsg_hg, hl1, hlBig, hwrap, hlt1, hlt2, ↓reduceIte, result_bind_ok, result_pure]
-    unfold rangeLoopNat
-    simp only [result_bind_ok, result_pure, hwrap, hlt2, ↓reduceIte]
+      show ¬ (Int64.ofInt 0 < (0 : I64)) by decide,
+      show ¬ (Int64.ofInt i64MaxInt < (1 : I64)) by decide,
+      decide_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
     rfl
   · have hfg0 : fixedGetI64 esMax.cols (Int64.ofInt 0) = .ok colMax := by
       rw [h0n, fixedGetI64_ofInt_ok esMax.cols 0 (by omega) (by unfold i64MaxInt; omega)]
@@ -2482,28 +2583,32 @@ theorem filter_exact_min_support_overflow_and_max_int_bugs
     have hm0 : fixedGetI64 colMax.matched (Int64.ofInt 0) = .ok (0 : U8) := by
       rw [h0n, fixedGetI64_ofInt_ok colMax.matched 0 (by omega) (by unfold i64MaxInt; omega)]
       simp [colMax]
-    have hsg : sliceGetU64 (#[{ exact_hashes := hMax }] : OdinSlice Filter_Band_Cell) (u8ToU64 (0 : U8)) =
-        .ok { exact_hashes := hMax } := by
-      rw [sliceGetU64_ok _ _ (by rw [h0u]; simp)]; simp [h0u]
+    have hnc_f := @n_cols_guard_false (I64 × I64) esMax (by change (1 : Int) ≤ (1 : I64).toInt; decide) (by change (1 : I64).toInt ≤ 8; decide)
     have hnc_m : esMax.n_cols = (1 : I64) := rfl
     have hnm_m : u8ToI64 colMax.nm = (1 : I64) := by dsimp only [colMax]; decide
-    unfold filter_exact_min_support rangeLoop
-    simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte, derefMut, hnc_m,
-      show ((1 : I64) == (0 : I64)) = false by decide,
-      show (0 : I64).toInt = 0 by decide, show (1 : I64).toInt = 1 by decide,
-      show (0 : Int) < 1 by omega, Int.sub_zero,
-      show ((1 : Int).toNat) = 1 by decide,
-      result_bind_ok, result_pure]
+    have hsatMax : uop_sat_add (0 : I64) (Int64.ofInt i64MaxInt) = .ok (Int64.ofInt i64MaxInt) := by decide
+    unfold filter_exact_min_support
+    rw [hnc_f]
+    simp only [Bool.false_eq_true, ↓reduceIte, derefMut, hnc_m, result_bind_ok]
+    unfold rangeLoop
+    simp only [show (0 : I64).toInt = 0 by decide, show (1 : I64).toInt = 1 by decide,
+      show (0 : Int) < 1 by omega, ↓reduceIte, Int.sub_zero,
+      show ((1 : Int).toNat) = 1 by decide]
     unfold rangeLoopNat
     simp only [hfg0, derefMut, result_bind_ok, result_pure, hnm_m,
+      show colMax.sk = some { bands := #[{ exact_hashes := hMax }] } from rfl,
+      Option.isNone_some, show ¬ ((1 : I64) > (32 : I64)) by decide, decide_false, Bool.false_eq_true, ↓reduceIte,
       show (0 : I64).toInt = 0 by decide, show (1 : I64).toInt = 1 by decide,
-      show (0 : Int) < 1 by omega, Int.sub_zero,
-      show ((1 : Int).toNat) = 1 by decide,
-      hm0, show colMax.sk = some { bands := #[{ exact_hashes := hMax }] } from rfl,
-      hsg, hlMax, show ((0 : Int) + 1) = 1 by omega]
+      show (0 : Int) < 1 by omega, Int.sub_zero, show ((1 : Int).toNat) = 1 by decide,
+      show ((0 : Int) + 1) = 1 by omega]
     unfold rangeLoopNat
-    have hnotlt : ¬ (((0 : I64) + Int64.ofInt i64MaxInt) < Int64.ofInt i64MaxInt) := by decide
-    simp only [hm0, hsg, hlMax, result_bind_ok, result_pure, hnotlt, ↓reduceIte]
+    simp only [hm0, show u8ToI64 (0 : U8) = (0 : I64) by decide, hlenMax,
+      show ¬ ((0 : I64) >= (1 : I64)) by decide, hsg_max, hlMax, hsatMax,
+      result_bind_ok, result_pure,
+      show (-((1 : I64)) < (0 : I64)) by decide, decide_true, Bool.true_or, ↓reduceIte]
+    unfold rangeLoopNat
+    simp only [result_bind_ok, result_pure,
+      show (-((1 : I64)) < (0 : I64)) by decide, decide_true, Bool.true_or, ↓reduceIte]
     rfl
 
 end TinyQueryVerified.Stage30FilterBandProof

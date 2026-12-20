@@ -221,7 +221,7 @@ theorem atoms_connected_exact_and_symmetric (a b : Atom_Info)
       atoms_connected (some x) (some y) = .ok (atomsConnectedSpec x y) := by
     intro x y hxt hyt hxp hyp
     unfold atoms_connected atomsConnectedSpec
-    simp only [derefMut, bind, pure]
+    simp only [Option.isNone_some, Bool.or_self, Bool.false_eq_true, ↓reduceIte, derefMut, bind, pure]
     have hcongr1 : ∀ f : OdinString → I64 → Unit → Result (LoopStep Unit Bool),
         (∀ a i u, f a i u = nestedEqBody y.tables a i u) →
         sliceLoop x.tables () f =
@@ -277,34 +277,15 @@ theorem atoms_connected_exact_and_symmetric (a b : Atom_Info)
     · have h0 : 0 < a.param_slots.size := hp
       exact Or.inr ⟨a.param_slots[0]'h0, Array.getElem_mem_toList h0, Array.getElem_mem_toList h0⟩
 
-/-- **Machine-proven TinyQuery Bug B6 (`uop/batch.odin:327-340`)**:
-`atoms_connected(a, b)` dereferences `a` and `b` without nil checks — crashing
-unconditionally when `a == nil`, crashing when `b == nil` and `a.tables` is non-empty,
-yet silently returning `.ok false` when `b == nil` and `a` has empty tables & param_slots. -/
-theorem bug_b6_atoms_connected_nil_deref (a : Atom_Info) (b : Option Atom_Info)
-    (hat : (a.tables.size : Int) ≤ i64MaxInt) :
-    (atoms_connected none b = .ub "nil pointer dereference") ∧
-    (a.tables.size > 0 → atoms_connected (some a) none = .ub "nil pointer dereference") ∧
-    (a.tables = #[] → a.param_slots = #[] → atoms_connected (some a) none = .ok false) := by
-  refine ⟨?_, ?_, ?_⟩
-  · unfold atoms_connected derefMut
-    rfl
-  · intro hpos
-    unfold atoms_connected derefMut sliceLoop
-    have hnot : ¬ ((a.tables.size : Int) > i64MaxInt) := by omega
-    simp only [hnot, ↓reduceIte, bind, pure]
-    rw [sliceLoopAux]
-    simp only [hpos, ↓reduceDIte]
-    rfl
-  · intro ht hp
-    unfold atoms_connected derefMut sliceLoop
-    have h0 : ¬ (((#[] : OdinSlice OdinString).size : Int) > i64MaxInt) := by unfold i64MaxInt; decide
-    have h0p : ¬ (((#[] : OdinSlice I64).size : Int) > i64MaxInt) := by unfold i64MaxInt; decide
-    simp only [ht, hp, h0, h0p, ↓reduceIte, bind, pure]
-    rw [sliceLoopAux]
-    simp only [Array.size_empty, Nat.not_lt_zero, ↓reduceDIte]
-    rw [sliceLoopAux]
-    simp
+/-- Post-fix B6 soundness (`uop/batch.odin:atoms_connected`):
+`atoms_connected(a, b)` cleanly returns `.ok false` whenever either `a` or `b` is `nil`
+(total UB-freedom on nil pointers). -/
+theorem atoms_connected_nil_safe (a b : Option Atom_Info) :
+    (atoms_connected none b = .ok false) ∧
+    (atoms_connected a none = .ok false) := by
+  constructor
+  · unfold atoms_connected; simp [pure]
+  · unfold atoms_connected; cases a <;> simp [pure]
 
 -- ---- 3. append_unique (T = i64) ---------------------------------------------
 
@@ -372,63 +353,92 @@ theorem append_unique_exact_idempotent_and_nodup (dst : OdinSlice I64) (val : I6
 
 -- ---- 4. Dar '96 Interval Primitives & Core Q ∧ ¬V Soundness/Completeness ----
 
-/-- Unconditional total UB-freedom & exact specification for `interval_is_empty`
-and `interval_contains_value`, plus emptiness soundness over non-NaN floats (`Ord`). -/
+/-- Unconditional total UB-freedom & exact specification for patched `interval_is_empty`
+and `interval_contains_value`, plus unconditional emptiness soundness (even without `Ord`!). -/
 theorem interval_is_empty_and_contains_exact (r : Semantic_Interval) (v : OdinFloat64) :
     (interval_is_empty r = .ok (intervalEmptySpec r)) ∧
     (interval_contains_value r v = .ok (intervalContainsSpec r v)) ∧
-    (∀ {Ord : OdinFloat64 → Prop}, FloatOrdered Ord →
-      IntervalOrdered Ord r → Ord v →
-      interval_is_empty r = .ok true → interval_contains_value r v = .ok false) := by
+    (interval_is_empty r = .ok true → interval_contains_value r v = .ok false) := by
   have he : interval_is_empty r = .ok (intervalEmptySpec r) := by
     unfold interval_is_empty intervalEmptySpec
-    cases h1 : r.has_lo <;> cases h2 : r.has_hi
-    · rfl
-    · rfl
-    · rfl
-    · simp only [Bool.true_and, ↓reduceIte]
-      by_cases hgt : r.lo > r.hi
-      · simp [hgt, pure]
-      · simp only [hgt, ↓reduceIte, decide_false, Bool.false_or]
-        cases (r.lo == r.hi) <;> cases r.lo_inc <;> cases r.hi_inc <;> simp [pure]
-  have hc : interval_contains_value r v = .ok (intervalContainsSpec r v) := by
-    unfold interval_contains_value intervalContainsSpec
     cases r.has_lo <;> cases r.has_hi <;>
-    by_cases hlt : v < r.lo <;> by_cases hgt : v > r.hi <;>
-    cases (v == r.lo) <;> cases (v == r.hi) <;>
-    cases r.lo_inc <;> cases r.hi_inc <;> simp [hlt, hgt, pure]
+    cases odinFloatIsNaN r.lo <;> cases odinFloatIsNaN r.hi <;>
+    cases odinFloatIsInf r.lo (1 : I64) <;> cases odinFloatIsInf r.hi (-(1 : I64)) <;>
+    cases r.lo_inc <;> cases r.hi_inc <;>
+    by_cases hgt : r.lo > r.hi <;> cases (r.lo == r.hi) <;>
+    simp [hgt, pure]
+  have hc : interval_contains_value r v = .ok (intervalContainsSpec r v) := by
+    unfold interval_contains_value intervalContainsSpec intervalContainsRaw
+    rw [he]
+    cases hnan : odinFloatIsNaN v
+    · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or, bind, pure]
+      cases hemp : intervalEmptySpec r
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        cases r.has_lo <;> cases r.has_hi <;>
+        by_cases hlt : v < r.lo <;> by_cases hgt : v > r.hi <;>
+        cases (v == r.lo) <;> cases (v == r.hi) <;>
+        cases r.lo_inc <;> cases r.hi_inc <;> simp [hlt, hgt]
+      · simp
+    · simp [bind, pure]
   refine ⟨he, hc, ?_⟩
-  intro Ord hOrd hr hv hempty
+  intro hempty
   rw [he] at hempty
   have hemptyB : intervalEmptySpec r = true := Result.ok.inj hempty
   rw [hc]
   congr 1
-  unfold intervalEmptySpec at hemptyB
-  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hemptyB
-  rcases hemptyB with ⟨⟨hlo, hhi⟩, hcmp⟩
-  have hordLo : Ord r.lo := hr.1 hlo
-  have hordHi : Ord r.hi := hr.2 hhi
+  simp [intervalContainsSpec, hemptyB]
+
+private theorem intervalContainsSpec_eq_raw {Ord : OdinFloat64 → Prop} (hOrd : FloatOrdered Ord)
+    (r : Semantic_Interval) (x : OdinFloat64)
+    (hr : IntervalOrdered Ord r) (hx : Ord x) :
+    intervalContainsSpec r x = intervalContainsRaw r x := by
+  have hxnan : odinFloatIsNaN x = false := hOrd.not_nan x hx
   unfold intervalContainsSpec
-  simp only [hlo, hhi, Bool.not_true, Bool.false_or, Bool.and_eq_false_iff, Bool.not_eq_false',
-    Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true']
-  rcases hcmp with hgt | ⟨heq, hinc⟩
-  · have hlt_hl : r.hi < r.lo := (hOrd.gt_iff_lt r.lo r.hi).mp hgt
-    rcases hOrd.trichotomy v r.lo hv hordLo with hvl | hveq | hlv
-    · exact Or.inl (Or.inl hvl)
-    · have hhv : r.hi < v := hOrd.lt_of_eq_r r.hi r.lo v hordHi hordLo hv hlt_hl (hOrd.eq_symm v r.lo hv hordLo hveq)
-      exact Or.inr (Or.inl ((hOrd.gt_iff_lt v r.hi).mpr hhv))
-    · have hhv : r.hi < v := hOrd.lt_trans r.hi r.lo v hordHi hordLo hv hlt_hl hlv
-      exact Or.inr (Or.inl ((hOrd.gt_iff_lt v r.hi).mpr hhv))
-  · rcases hOrd.trichotomy v r.lo hv hordLo with hvl | hveq | hlv
-    · exact Or.inl (Or.inl hvl)
-    · have hvhi : (v == r.hi) = true := hOrd.eq_trans v r.lo r.hi hv hordLo hordHi hveq heq
-      cases hli : r.lo_inc <;> cases hhi' : r.hi_inc
-      · exact Or.inl (Or.inr ⟨hveq, rfl⟩)
-      · exact Or.inl (Or.inr ⟨hveq, rfl⟩)
-      · exact Or.inr (Or.inr ⟨hvhi, rfl⟩)
-      · rw [hli, hhi'] at hinc; cases hinc
-    · have hhv : r.hi < v := hOrd.lt_of_eq_l r.hi r.lo v hordHi hordLo hv (hOrd.eq_symm r.lo r.hi hordLo hordHi heq) hlv
-      exact Or.inr (Or.inl ((hOrd.gt_iff_lt v r.hi).mpr hhv))
+  rw [hxnan, Bool.false_or]
+  cases hemp : intervalEmptySpec r
+  · rfl
+  · simp only [↓reduceIte]
+    symm
+    unfold intervalEmptySpec at hemp
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hemp
+    unfold intervalContainsRaw
+    simp only [Bool.and_eq_false_iff, Bool.or_eq_false_iff, Bool.not_eq_false',
+      Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true']
+    rcases hemp with (((⟨hlo, hlnan⟩ | ⟨hhi, hhnan⟩) | ⟨⟨hlo, hlinf⟩, hli⟩) | ⟨⟨hhi, hhinf⟩, hhi'⟩) | ⟨⟨hlo, hhi⟩, hcmp⟩
+    · have := hOrd.not_nan r.lo (hr.1 hlo); rw [odinFloatIsNaN] at hlnan; rw [this] at hlnan; cases hlnan
+    · have := hOrd.not_nan r.hi (hr.2 hhi); rw [odinFloatIsNaN] at hhnan; rw [this] at hhnan; cases hhnan
+    · left; refine ⟨hlo, ?_⟩
+      have hordLo := hr.1 hlo
+      rcases hOrd.trichotomy x r.lo hx hordLo with hlt | heq | hgt
+      · exact Or.inl hlt
+      · exact Or.inr ⟨heq, hli⟩
+      · exact absurd hgt (hOrd.not_gt_posInf x r.lo hx hordLo hlinf)
+    · right; refine ⟨hhi, ?_⟩
+      have hordHi := hr.2 hhi
+      rcases hOrd.trichotomy x r.hi hx hordHi with hlt | heq | hgt
+      · exact absurd hlt (hOrd.not_lt_negInf x r.hi hx hordHi hhinf)
+      · exact Or.inr ⟨heq, hhi'⟩
+      · exact Or.inl ((hOrd.gt_iff_lt x r.hi).mpr hgt)
+    · have hordLo := hr.1 hlo
+      have hordHi := hr.2 hhi
+      rcases hcmp with hgt | ⟨heq, hinc⟩
+      · have hlt_hl : r.hi < r.lo := (hOrd.gt_iff_lt r.lo r.hi).mp hgt
+        rcases hOrd.trichotomy x r.lo hx hordLo with hvl | hveq | hlv
+        · exact Or.inl ⟨hlo, Or.inl hvl⟩
+        · have hhv : r.hi < x := hOrd.lt_of_eq_r r.hi r.lo x hordHi hordLo hx hlt_hl (hOrd.eq_symm x r.lo hx hordLo hveq)
+          exact Or.inr ⟨hhi, Or.inl ((hOrd.gt_iff_lt x r.hi).mpr hhv)⟩
+        · have hhv : r.hi < x := hOrd.lt_trans r.hi r.lo x hordHi hordLo hx hlt_hl hlv
+          exact Or.inr ⟨hhi, Or.inl ((hOrd.gt_iff_lt x r.hi).mpr hhv)⟩
+      · rcases hOrd.trichotomy x r.lo hx hordLo with hvl | hveq | hlv
+        · exact Or.inl ⟨hlo, Or.inl hvl⟩
+        · have hvhi : (x == r.hi) = true := hOrd.eq_trans x r.lo r.hi hx hordLo hordHi hveq heq
+          cases hli : r.lo_inc <;> cases hhi' : r.hi_inc
+          · exact Or.inl ⟨hlo, Or.inr ⟨hveq, rfl⟩⟩
+          · exact Or.inl ⟨hlo, Or.inr ⟨hveq, rfl⟩⟩
+          · exact Or.inr ⟨hhi, Or.inr ⟨hvhi, rfl⟩⟩
+          · rw [hli, hhi'] at hinc; cases hinc
+        · have hhv : r.hi < x := hOrd.lt_of_eq_l r.hi r.lo x hordHi hordLo hx (hOrd.eq_symm r.lo r.hi hordLo hordHi heq) hlv
+          exact Or.inr ⟨hhi, Or.inl ((hOrd.gt_iff_lt x r.hi).mpr hhv)⟩
 
 /-- Exactness, prefix preservation, `≤ 2` cardinality bound, non-empty-flagging,
 endpoint-order preservation, and nil-pointer UB for `subtract_one_interval`. -/
@@ -556,13 +566,11 @@ theorem subtract_one_interval_exact (q v : Semantic_Interval) (arr : OdinSlice S
   rfl
 
 -- Helper: non-empty-flagged check soundness on `intervalContainsSpec`
-private theorem emptySpec_implies_not_contains {Ord : OdinFloat64 → Prop} (hOrd : FloatOrdered Ord)
+private theorem emptySpec_implies_not_contains {Ord : OdinFloat64 → Prop} (_hOrd : FloatOrdered Ord)
     (r : Semantic_Interval) (x : OdinFloat64)
-    (hr : IntervalOrdered Ord r) (hx : Ord x) (he : intervalEmptySpec r = true) :
+    (_hr : IntervalOrdered Ord r) (_hx : Ord x) (he : intervalEmptySpec r = true) :
     intervalContainsSpec r x = false := by
-  have h := (interval_is_empty_and_contains_exact r x).2.2 hOrd hr hx
-  rw [(interval_is_empty_and_contains_exact r x).1, (interval_is_empty_and_contains_exact r x).2.1] at h
-  exact Result.ok.inj (h (congrArg Result.ok he))
+  simp [intervalContainsSpec, he]
 
 private theorem not_contains_of_disjoint_hi_lo {Ord : OdinFloat64 → Prop} (hOrd : FloatOrdered Ord)
     (a b : Semantic_Interval) (x : OdinFloat64)
@@ -573,7 +581,9 @@ private theorem not_contains_of_disjoint_hi_lo {Ord : OdinFloat64 → Prop} (hOr
     intervalContainsSpec b x = false := by
   have hordA := ha.2 hahi
   have hordB := hb.1 hblo
-  unfold intervalContainsSpec at hxa ⊢
+  rw [intervalContainsSpec_eq_raw hOrd a x ha hx] at hxa
+  rw [intervalContainsSpec_eq_raw hOrd b x hb hx]
+  unfold intervalContainsRaw at hxa ⊢
   simp only [hahi, Bool.not_true, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true',
     Bool.or_eq_false_iff, decide_eq_false_iff_not, Bool.and_eq_false_iff, Bool.not_eq_false'] at hxa
   have hno_gt : ¬(x > a.hi) := hxa.2.1
@@ -657,7 +667,10 @@ theorem subtract_one_interval_dar96_sound_complete_disjoint
                 (x < v.lo ∨ ((x == v.lo) = true ∧ v.lo_inc = false))) := by
             intro hvlo x hx
             have hvlo_ord := hv.1 hvlo
-            unfold intervalContainsSpec mkLeft
+            have hlo_ord : IntervalOrdered Ord mkLeft := ⟨hq.1, fun _ => hvlo_ord⟩
+            rw [intervalContainsSpec_eq_raw hOrd mkLeft x hlo_ord hx,
+                intervalContainsSpec_eq_raw hOrd q x hq hx]
+            unfold intervalContainsRaw mkLeft
             simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true',
               Bool.or_eq_false_iff, decide_eq_false_iff_not, Bool.and_eq_false_iff,
               Bool.not_not]
@@ -724,7 +737,10 @@ theorem subtract_one_interval_dar96_sound_complete_disjoint
                 (v.hi < x ∨ ((x == v.hi) = true ∧ v.hi_inc = false))) := by
             intro hvhi x hx
             have hvhi_ord := hv.2 hvhi
-            unfold intervalContainsSpec mkRight
+            have hro_ord : IntervalOrdered Ord mkRight := ⟨fun _ => hvhi_ord, hq.2⟩
+            rw [intervalContainsSpec_eq_raw hOrd mkRight x hro_ord hx,
+                intervalContainsSpec_eq_raw hOrd q x hq hx]
+            unfold intervalContainsRaw mkRight
             simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true, Bool.not_eq_true',
               Bool.or_eq_false_iff, decide_eq_false_iff_not, Bool.and_eq_false_iff,
               Bool.not_not]
@@ -800,13 +816,14 @@ theorem subtract_one_interval_dar96_sound_complete_disjoint
               unfold intervalEmptySpec at hve
               simp only [hvlo, hvhi, Bool.true_and, Bool.or_eq_false_iff,
                 decide_eq_false_iff_not, Bool.and_eq_false_iff, Bool.not_eq_false'] at hve
+              have hcmp := hve.2
               rcases hOrd.trichotomy v.lo v.hi hlo_ord hhi_ord with h1 | h2 | h3
               · exact Or.inl h1
-              · rcases hve.2 with hneq | hinc
+              · rcases hcmp.2 with hneq | hinc
                 · rw [h2] at hneq; cases hneq
                 · simp only [Bool.and_eq_true] at hinc
                   exact Or.inr ⟨h2, hinc.1, hinc.2⟩
-              · exact absurd ((hOrd.gt_iff_lt v.lo v.hi).mpr h3) hve.1
+              · exact absurd ((hOrd.gt_iff_lt v.lo v.hi).mpr h3) hcmp.1
             rcases hl' with hxl | ⟨hxel, hli⟩
             · rcases hr' with hxr | ⟨hxer, _⟩
               · rcases hvle with hvlh | ⟨hveh, _, _⟩
@@ -831,8 +848,9 @@ theorem subtract_one_interval_dar96_sound_complete_disjoint
               (intervalContainsSpec v x = false ↔
                 (v.has_lo = true ∧ (x < v.lo ∨ ((x == v.lo) = true ∧ v.lo_inc = false))) ∨
                 (v.has_hi = true ∧ (v.hi < x ∨ ((x == v.hi) = true ∧ v.hi_inc = false)))) := by
-            intro x _
-            unfold intervalContainsSpec
+            intro x hx
+            rw [intervalContainsSpec_eq_raw hOrd v x hv hx]
+            unfold intervalContainsRaw
             simp only [Bool.and_eq_false_iff, Bool.or_eq_false_iff, Bool.not_eq_false',
               Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true',
               hOrd.gt_iff_lt]
@@ -1559,106 +1577,59 @@ theorem subtract_semantic_intervals_exact_and_dar96_complete
       rw [emptySpec_implies_not_contains hOrd q x hqOrd hx hqe] at hxq
       cases hxq
 
--- ---- 6. Machine-Proven TinyQuery Bugs B1 & B2 + Bit-Exact IEEE-754 Witness --
+-- ---- 6. Post-Fix B1 & B2 Soundness (NaN-Safety & ±Inf Exact Coverage) + IEEE-754 Witness --
 
-/-- **Machine-proven TinyQuery Bug B1 (`uop/batch.odin:400-455`) — Dar '96 NaN Poisoning**:
-1. `interval_contains_value r nan = .ok true` for EVERY interval `r`, including
-   empty intervals (where `interval_is_empty r = .ok true`)!
-2. `vNan := { has_lo := true, lo := nan, lo_inc := false, has_hi := true, hi := nan, hi_inc := false }`
-   has `interval_is_empty vNan = .ok false` AND `interval_contains_value vNan x = .ok true`
-   for EVERY `x : OdinFloat64`.
-3. For any non-empty-flagged `q`, `subtract_one_interval q vNan (some #[])` emits TWO
-   remainders `#[left, right]` that STILL contain every `x ∈ q` — even though `vNan`
-   contains every `x` (`interval_contains_value vNan x = .ok true`), directly violating
-   Dar '96 remainder soundness (`x ∈ R → x ∉ V`)! -/
-theorem bug_b1_dar96_nan_poisoning (nan : OdinFloat64) (hnan : FloatIsNaN nan)
-    (r q : Semantic_Interval) (x : OdinFloat64) :
+/-- Post-fix B1 soundness (`uop/batch.odin:interval_is_empty`, `interval_contains_value`,
+`subtract_one_interval`, `subtract_semantic_intervals`) — Dar '96 NaN-Safety:
+1. `interval_contains_value r nan = .ok false` for EVERY interval `r` (`NaN` is never contained!).
+2. Any interval with a `NaN` active bound is empty (`interval_is_empty = .ok true`) and contains
+   NO value (`interval_contains_value = .ok false` for every `x`).
+3. Subtracting a `NaN`-bounded cached interval from non-empty `q` leaves `q` intact (`#[q]`)
+   instead of splitting into NaN-poisoned remainders, and subtracting from a `NaN`-bounded
+   query yields `#[]`. -/
+theorem dar96_nan_safe (nan : OdinFloat64) (hnan : FloatIsNaN nan)
+    (r q : Semantic_Interval) (x : OdinFloat64)
+    (cached : OdinSlice Semantic_Interval)
+    (hsz : (cached.size : Int) ≤ i64MaxInt)
+    (hpow : ((2 ^ cached.size : Nat) : Int) ≤ i64MaxInt) :
     let vNan : Semantic_Interval :=
       { has_lo := true, lo := nan, lo_inc := false, has_hi := true, hi := nan, hi_inc := false }
-    let leftNan : Semantic_Interval :=
-      { has_lo := q.has_lo, lo := q.lo, lo_inc := q.lo_inc, has_hi := true, hi := nan, hi_inc := true }
-    let rightNan : Semantic_Interval :=
-      { has_lo := true, lo := nan, lo_inc := true, has_hi := q.has_hi, hi := q.hi, hi_inc := q.hi_inc }
-    (interval_contains_value r nan = .ok true) ∧
-    (interval_is_empty vNan = .ok false) ∧
-    (interval_contains_value vNan x = .ok true) ∧
+    (interval_contains_value r nan = .ok false) ∧
+    (interval_is_empty vNan = .ok true) ∧
+    (interval_contains_value vNan x = .ok false) ∧
     (intervalEmptySpec q = false →
-      subtract_one_interval q vNan (some #[]) = .ok (some #[leftNan, rightNan]) ∧
-      (interval_contains_value q x = .ok true →
-        interval_contains_value leftNan x = .ok true ∧
-        interval_contains_value rightNan x = .ok true ∧
-        interval_contains_value vNan x = .ok true)) := by
-  have hnan_lo := hnan r.lo
-  have hnan_hi := hnan r.hi
-  have hnan_self := hnan nan
-  have hnan_x := hnan x
-  have hnan_qlo := hnan q.lo
-  have hnan_qhi := hnan q.hi
-  have hc_r_nan : interval_contains_value r nan = .ok true := by
-    rw [(interval_is_empty_and_contains_exact r nan).2.1]
-    unfold intervalContainsSpec
-    simp [hnan_lo.1, hnan_lo.2.2.2.2.1, hnan_hi.2.2.1, hnan_hi.2.2.2.2.1]
+      subtract_one_interval q vNan (some #[]) = .ok (some #[q])) ∧
+    (subtract_semantic_intervals vNan cached = .ok #[]) := by
+  have hnanB : odinFloatIsNaN nan = true := hnan.1
   have he_vNan : intervalEmptySpec
-      { has_lo := true, lo := nan, lo_inc := false, has_hi := true, hi := nan, hi_inc := false } = false := by
-    unfold intervalEmptySpec
-    simp [hnan_self.2.2.1, hnan_self.2.2.2.2.1]
-  have hc_vNan : interval_contains_value
-      { has_lo := true, lo := nan, lo_inc := false, has_hi := true, hi := nan, hi_inc := false } x = .ok true := by
-    rw [(interval_is_empty_and_contains_exact _ x).2.1]
-    unfold intervalContainsSpec
-    simp [hnan_x.2.1, hnan_x.2.2.2.1, hnan_x.2.2.2.2.2]
-  refine ⟨hc_r_nan, ?_, hc_vNan, ?_⟩
+      { has_lo := true, lo := nan, lo_inc := false, has_hi := true, hi := nan, hi_inc := false } = true := by
+    simp [intervalEmptySpec, hnanB]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [(interval_is_empty_and_contains_exact r nan).2.1]
+    simp [intervalContainsSpec, hnanB]
   · rw [(interval_is_empty_and_contains_exact _ (0.0 : OdinFloat64)).1, he_vNan]
+  · rw [(interval_is_empty_and_contains_exact _ x).2.1]
+    simp [intervalContainsSpec, he_vNan]
   · intro hqf
-    have hsub : subtract_one_interval q
-        { has_lo := true, lo := nan, lo_inc := false, has_hi := true, hi := nan, hi_inc := false }
-        (some #[]) =
-        .ok (some #[
-          { has_lo := q.has_lo, lo := q.lo, lo_inc := q.lo_inc, has_hi := true, hi := nan, hi_inc := true },
-          { has_lo := true, lo := nan, lo_inc := true, has_hi := q.has_hi, hi := q.hi, hi_inc := q.hi_inc }]) := by
-      rw [(subtract_one_interval_exact q _ #[]).1]
-      congr 2
-      unfold subtractOneSpec
-      have hel : intervalEmptySpec
-          { has_lo := q.has_lo, lo := q.lo, lo_inc := q.lo_inc, has_hi := true, hi := nan, hi_inc := true } = false := by
-        unfold intervalEmptySpec
-        cases q.has_lo <;> simp [hnan_qlo.2.2.2.1, hnan_qlo.2.2.2.2.2]
-      have her : intervalEmptySpec
-          { has_lo := true, lo := nan, lo_inc := true, has_hi := q.has_hi, hi := q.hi, hi_inc := q.hi_inc } = false := by
-        unfold intervalEmptySpec
-        cases q.has_hi <;> simp [hnan_qhi.2.2.1, hnan_qhi.2.2.2.2.1]
-      simp [hqf, he_vNan, hnan_qlo.1, hnan_qlo.2.2.2.2.1, hnan_qhi.2.1, hnan_qhi.2.2.2.2.2, hel, her]
-    refine ⟨hsub, ?_⟩
-    intro hxq
-    rw [(interval_is_empty_and_contains_exact q x).2.1] at hxq
-    have hxqB : intervalContainsSpec q x = true := Result.ok.inj hxq
-    unfold intervalContainsSpec at hxqB
-    simp only [Bool.and_eq_true] at hxqB
-    refine ⟨?_, ?_, hc_vNan⟩
-    · rw [(interval_is_empty_and_contains_exact _ x).2.1]
-      congr 1
-      unfold intervalContainsSpec
-      simp only [hxqB.1, Bool.true_and, Bool.not_true, Bool.false_or, hnan_x.2.2.2.1,
-        hnan_x.2.2.2.2.2, decide_false, Bool.false_and, Bool.or_false, Bool.not_false]
-    · rw [(interval_is_empty_and_contains_exact _ x).2.1]
-      congr 1
-      unfold intervalContainsSpec
-      simp only [hxqB.2, Bool.and_true, Bool.not_true, Bool.false_or, hnan_x.2.1,
-        hnan_x.2.2.2.2.2, decide_false, Bool.false_and, Bool.or_false, Bool.not_false]
+    rw [(subtract_one_interval_exact q _ #[]).1]
+    simp [subtractOneSpec, hqf, he_vNan]
+  · rw [(subtract_semantic_intervals_exact_and_dar96_complete _ cached hsz hpow).1]
+    simp [subtractManySpec, he_vNan]
 
-/-- **Machine-proven TinyQuery Bug B2 (`uop/batch.odin:400-480`) — IEEE-754 `±Inf` Spurious Remainders**:
-1. `(-∞, -Inf)` (`has_lo := false, has_hi := true, hi := negInf, hi_inc := false`) and
-   `(+Inf, +∞)` (`has_lo := true, lo := posInf, lo_inc := false, has_hi := false`) both
-   return `interval_is_empty = .ok false`, even though NO non-NaN `f64` satisfies
-   `interval_contains_value`!
-2. Consequently, `subtract_semantic_intervals (-∞, +∞) #[[-Inf, +Inf]]` returns TWO
-   spurious non-empty-flagged remainders `#[(-∞, -Inf), (+Inf, +∞)]` (length 2 ≠ 0)
-   instead of `#[]`, violating the "empty result = 100% cache hit (0 SQL)" contract even
-   though `[-Inf, +Inf]` contains every non-NaN `f64`! -/
-theorem bug_b2_dar96_inf_spurious_remainders
+/-- Post-fix B2 soundness (`uop/batch.odin:interval_is_empty`, `subtract_semantic_intervals`) —
+IEEE-754 `±Inf` Exact Coverage:
+1. Open infinity intervals `(-∞, -Inf)` and `(+Inf, +∞)` are recognized as empty
+   (`interval_is_empty = .ok true`) and contain NO value.
+2. Closed `[-Inf, +Inf]` is non-empty (`interval_is_empty = .ok false`) and contains every
+   non-NaN `Ord` value.
+3. `subtract_semantic_intervals (-∞, +∞) #[[-Inf, +Inf]] = .ok #[]` (100% cache hit,
+   ZERO spurious remainders!). -/
+theorem dar96_inf_exact_coverage
     {Ord : OdinFloat64 → Prop} (hOrd : FloatOrdered Ord)
     (negInf posInf : OdinFloat64)
     (hni : Ord negInf) (hpi : Ord posInf)
+    (hni_inf : odinFloatIsInf negInf (-(1 : I64)) = true)
+    (hpi_inf : odinFloatIsInf posInf (1 : I64) = true)
     (hlt_np : negInf < posInf)
     (hmin : ∀ x, Ord x → negInf < x ∨ (x == negInf) = true)
     (hmax : ∀ x, Ord x → x < posInf ∨ (x == posInf) = true) :
@@ -1667,38 +1638,36 @@ theorem bug_b2_dar96_inf_spurious_remainders
       { has_lo := true, lo := negInf, lo_inc := true, has_hi := true, hi := posInf, hi_inc := true }
     let rNeg : Semantic_Interval := { has_lo := false, has_hi := true, hi := negInf, hi_inc := false }
     let rPos : Semantic_Interval := { has_lo := true, lo := posInf, lo_inc := false, has_hi := false }
-    (interval_is_empty rNeg = .ok false) ∧
-    (interval_is_empty rPos = .ok false) ∧
-    (∀ x, Ord x → interval_contains_value rNeg x = .ok false ∧ interval_contains_value rPos x = .ok false) ∧
+    (interval_is_empty rNeg = .ok true) ∧
+    (interval_is_empty rPos = .ok true) ∧
+    (interval_is_empty vAll = .ok false) ∧
+    (∀ x, interval_contains_value rNeg x = .ok false ∧ interval_contains_value rPos x = .ok false) ∧
     (∀ x, Ord x → interval_contains_value vAll x = .ok true) ∧
-    (subtract_semantic_intervals qAll #[vAll] = .ok #[rNeg, rPos]) := by
-  have heNeg : interval_is_empty { has_lo := false, has_hi := true, hi := negInf, hi_inc := false } = .ok false := by
-    rw [(interval_is_empty_and_contains_exact _ (0.0 : OdinFloat64)).1]; rfl
-  have hePos : interval_is_empty { has_lo := true, lo := posInf, lo_inc := false, has_hi := false } = .ok false := by
-    rw [(interval_is_empty_and_contains_exact _ (0.0 : OdinFloat64)).1]; rfl
-  refine ⟨heNeg, hePos, ?_, ?_, ?_⟩
-  · intro x hx
+    (subtract_semantic_intervals qAll #[vAll] = .ok #[]) := by
+  have hni_nan : odinFloatIsNaN negInf = false := hOrd.not_nan negInf hni
+  have hpi_nan : odinFloatIsNaN posInf = false := hOrd.not_nan posInf hpi
+  have hng : ¬(negInf > posInf) := fun hg =>
+    hOrd.lt_asym negInf posInf hni hpi hlt_np ((hOrd.gt_iff_lt negInf posInf).mp hg)
+  have heNegB : intervalEmptySpec { has_lo := false, has_hi := true, hi := negInf, hi_inc := false } = true := by
+    simp [intervalEmptySpec, hni_inf]
+  have hePosB : intervalEmptySpec { has_lo := true, lo := posInf, lo_inc := false, has_hi := false } = true := by
+    simp [intervalEmptySpec, hpi_inf]
+  have heAllB : intervalEmptySpec
+      { has_lo := true, lo := negInf, lo_inc := true, has_hi := true, hi := posInf, hi_inc := true } = false := by
+    simp [intervalEmptySpec, hni_nan, hpi_nan, hng]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [(interval_is_empty_and_contains_exact _ (0.0 : OdinFloat64)).1, heNegB]
+  · rw [(interval_is_empty_and_contains_exact _ (0.0 : OdinFloat64)).1, hePosB]
+  · rw [(interval_is_empty_and_contains_exact _ (0.0 : OdinFloat64)).1, heAllB]
+  · intro x
     constructor
-    · rw [(interval_is_empty_and_contains_exact _ x).2.1]
-      congr 1
-      unfold intervalContainsSpec
-      simp only [Bool.not_false, Bool.true_or, Bool.true_and, Bool.not_true, Bool.false_or,
-        Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq, Bool.and_true]
-      rcases hmin x hx with hlt | heq
-      · exact Or.inl ((hOrd.gt_iff_lt x negInf).mpr hlt)
-      · exact Or.inr heq
-    · rw [(interval_is_empty_and_contains_exact _ x).2.1]
-      congr 1
-      unfold intervalContainsSpec
-      simp only [Bool.not_true, Bool.false_or, Bool.not_false, Bool.true_or, Bool.and_true,
-        Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq, Bool.and_true]
-      rcases hmax x hx with hlt | heq
-      · exact Or.inl hlt
-      · exact Or.inr heq
+    · rw [(interval_is_empty_and_contains_exact _ x).2.1]; simp [intervalContainsSpec, heNegB]
+    · rw [(interval_is_empty_and_contains_exact _ x).2.1]; simp [intervalContainsSpec, hePosB]
   · intro x hx
-    rw [(interval_is_empty_and_contains_exact _ x).2.1]
+    rw [(interval_is_empty_and_contains_exact _ x).2.1,
+        intervalContainsSpec_eq_raw hOrd _ x ⟨fun _ => hni, fun _ => hpi⟩ hx]
     congr 1
-    unfold intervalContainsSpec
+    unfold intervalContainsRaw
     simp only [Bool.not_true, Bool.false_or, Bool.and_false, Bool.or_false, Bool.and_eq_true,
       Bool.not_eq_true', decide_eq_false_iff_not]
     constructor
@@ -1720,15 +1689,15 @@ theorem bug_b2_dar96_inf_spurious_remainders
       simp [i64MaxInt]
     rw [(subtract_semantic_intervals_exact_and_dar96_complete _ _ hsz1 hpow1).1]
     congr 1
-    have hng : ¬(negInf > posInf) := fun hg => hOrd.lt_asym negInf posInf hni hpi hlt_np ((hOrd.gt_iff_lt negInf posInf).mp hg)
     unfold subtractManySpec subtractManyAux subtractStepSpec subtractStepAux subtractOneSpec
-    simp only [intervalEmptySpec, hng, Bool.false_and, Bool.and_false, Bool.and_true,
-      Bool.not_true, Bool.not_false, decide_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+    have hqAllE : intervalEmptySpec { has_lo := false, has_hi := false } = false := by
+      simp [intervalEmptySpec]
+    simp only [hqAllE, heAllB, heNegB, hePosB, Bool.false_and, Bool.and_false, Bool.and_true,
+      Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte,
       Array.size_singleton, Nat.zero_lt_one, ↓reduceDIte, Array.getElem_singleton,
       Array.empty_append]
     unfold subtractStepAux
     simp only [Array.size_singleton, Nat.lt_irrefl, ↓reduceDIte]
-    unfold subtractManyAux
     simp
 
 /-- Bit-exact IEEE-754 non-vacuity witness via `LeadinTrusted.F64Bits`:

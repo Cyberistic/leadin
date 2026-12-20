@@ -688,3 +688,38 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Takeaway:** Scaling the dual-kernel corpus to **106 receipts / 1,158 theorems / 38,854 union decls** with **223/223** adversarial negative tests keeps end-to-end Seatbelt `verify-all --jobs=12` at **`33.51 s` median** (`3,304.5 MiB` peak RSS, well under the `8,192 MiB` cap) and cryptographic CI `./build/leadin audit` at **`82 ms` internal** (`125.8 ms` wall median, within the `2.1 ms` / `1.65%` A/B noise floor).
 
+---
+
+## Stage 31: Patch & Re-Prove All 6 Stage 30 TinyQuery Targets (106 Receipts, 1,159 Theorems, 38,871 Decls)
+
+Stage 31 patches all Stage 30 bugs across TinyBound V5 (`ambi.odin`, `filter_band.odin`), Plan-083 multi-query (`batch.odin`, `cut_beam.odin`, `miss_fuse.odin`), and degenerate WCOJ (`wcoj_degen.odin`) and upgrades all **6** Stage 30 targets (`+1` proc `37 -> 38`, `+1` net audited theorem `72 -> 73`, total **`1,159`** audited theorems across **`106`** receipts and **`951`** TinyQuery theorems) to post-fix universal safety, soundness, termination, and SQLi-freedom proofs with **zero `trusted/` TCB changes** (unified `tcb_sha256=522ceda2bc4d`, `0 sorry`, `0 custom axioms`, `0 native_decide`, `0` forbidden tokens across all `18` `Stage30*.lean` files, standard Lean axioms `{Classical.choice, Quot.sound, propext}` only, `36/36` `odin-kernel --self-test`, `223/223` adversarial negative tests, `545/545` `tc39/test262` differential assertions, `4/4` touched TinyQuery packages `odin check -vet` silent, **`8/8`** new Stage 30 bugfix tests passing in `245.59 ms` with `0` leaks, and **`86/86`** combined affected-package Odin tests passing in `1.13 s` with `ODIN_TEST_TRACK_MEMORY=true` and `0` leaks in touched files):
+
+- **Track 1 — TinyBound V5 (`24` theorems, `14` procs):**
+  - `stage30_ambi_receipt.json` (`Stage30AmbiProof`, 10 procs, **14 theorems**, `3,966` decls / `2,169` theorems): `s[i]`/`s_chord` `{0,1}` + nil validation, degree-sum conservation `!= 3`/`!= 6`, `cov[v]`/`tot` `NaN`/`Inf` cover-cert guards preserving exact `1.0` cover certs, and divide-even-before-`sat_mul` overflow safety across `c2`/`c3`.
+  - `stage30_filter_band_receipt.json` (`Stage30FilterBandProof`, 4 procs, **10 theorems**, `3,910` decls / `2,127` theorems): `n_cols`/`sk`/`nm`/`bi` bounds guards, power-of-2 `pk_ht` bounded `0..<n_ht` probe termination, `sat_add` + `col_idx < 0 || int(s) < total_hashes` guards, and `bi >= 256 || nm >= FILTER_BAND_MAX` fallback to unbanded cap.
+- **Track 2 — Plan-083 Multi-Query (`27` theorems, `20` procs):**
+  - `stage30_batch_receipt.json` (`Stage30BatchProof`, 7 procs under `--mono=T=i64`, **11 theorems**, `3,758` decls / `1,983` theorems): `interval_is_empty`/`interval_contains_value` `NaN` & open-`±Inf` endpoint rejection plus nil guards in `atoms_connected`/`filter_miss_batch`.
+  - `stage30_cut_beam_receipt.json` (`Stage30CutBeamProof`, 1 proc, **4 theorems**, `2,928` decls / `1,412` theorems): `normalize_cut_cost` `NaN`/`±Inf` clamping and empty valid-miss guard in `plan_miss_cuts_bounded`.
+  - `stage30_miss_fuse_receipt.json` (`Stage30MissFuseProof`, 12 procs, **12 theorems**, `3,994` decls / `2,135` theorems): universal `AllQuotesDoubled` SQLi-freedom via 7-line `write_sql_str_lit`, `dialect.quote_ident` on pool CTE/out aliases, automatic `entity_pk` projection, required-metadata validation, and nil/`NaN`/`±Inf` guards in `cut_jit_key`/`cut_jit_observe`.
+- **Track 3 — Degenerate WCOJ (`22` theorems, `4` procs):**
+  - `stage30_wcoj_degen_receipt.json` (`Stage30WcojDegenProof`, 4 procs under `--profile=sep-heap`, **22 theorems**, `3,351` decls / `1,804` theorems): length-first `degen_cols_match`, narrowed 2-arg by-value `degen_extract_self_join` returning `Degen_Self_Join` with empty-atom & short-column guards (eliminating aliasing/stale-buffer/nil-ptr UB), per-worker `degen_chk_add` reduction eliminating silent 2⁶⁴ `atomic_add` wrap, saturating `count_only` semiring homomorphism across triangle/C4/Chordal4/K4/Winged-C4, and `build_degen_graph` `i32` bounds safety (`w7_build_degen_graph_i32_bounds`).
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run process-group RSS cap + wall-clock watchdog, 3 interleaved A/B noise-floor rounds on two identical copies of `./build/leadin` first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-20T04:44:12Z–2026-12-20T04:46:12Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `4,440–5,735 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `5.11–12.44` (gate refuses `> 24.0`) |
+| Watchdog caps | Process-group RSS cap `8,192 MiB`; wall timeout `60 s` (`audit`), `300 s` (`verify-all`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit` copies, sha256 `665cceade7fcc72e`) | med A `152.6 ms` (`625.7, 152.6, 114.7`, internal `208, 78, 75 ms`, round 1 cold codesign cache) vs. med B `115.1 ms` (`379.9, 111.1, 115.1`, internal `77, 76, 76 ms`, round 1 cold codesign cache), wall `\|Δ\| = 37.5 ms` (internal median `78 ms` vs `76 ms`, `\|Δ\| = 2 ms`), peak RSS `49.5 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (328 files preflighted + 106 receipts SHA-256; internal audit `77–83 ms`, median `80 ms`, unified `tcb_sha256=522ceda2bc4d`) | 113.9 | **116.8** | 118.6 | 49.4 | `118.6, 116.8, 113.9` |
+| `./build/leadin verify-all --jobs=12` (106 receipts, 1,159 theorems, 38,871 union decls; median round: `build=435 ms`, `audit_export=22,266 ms`, `odin_kernel=17,949 ms`, internal `total=40,779 ms`; fastest r3: `34,194 ms`) | 34,281.8 | **40,885.1** | 42,245.9 | 2,839.8 | `40885.1, 42245.9, 34281.8` |
+
+- **Takeaway:** Upgrading all 6 Stage 30 TinyQuery targets to post-fix universal safety, soundness, and SQLi-freedom proofs (`1,158 -> 1,159` audited theorems, `38,854 -> 38,871` union decls, `0` TCB changes, unified `tcb_sha256=522ceda2bc4d`) keeps cryptographic CI `./build/leadin audit` at **`80 ms` internal** (`116.8 ms` wall median, `49.4 MiB` peak RSS) and end-to-end Seatbelt `verify-all --jobs=12` at **`40.89 s` median / `34.28 s` min** (`2,839.8 MiB` peak RSS, well under the `8,192 MiB` cap).
+
