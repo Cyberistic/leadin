@@ -693,6 +693,10 @@ expr_struct_key :: proc(ctx: ^Capture_Ctx, var_struct: ^map[string]Sym_Key, expr
 		return expr_struct_key(ctx, var_struct, n.expr, depth + 1)
 	case ^ast.Index_Expr:
 		return expr_struct_key(ctx, var_struct, n.expr, depth + 1)
+	case ^ast.Unary_Expr:
+		if n.op.kind == .And {
+			return expr_struct_key(ctx, var_struct, n.expr, depth + 1)
+		}
 	case ^ast.Selector_Expr:
 		if n.field == nil { return {}, false }
 		base_sk, ok := expr_struct_key(ctx, var_struct, n.expr, depth + 1)
@@ -814,19 +818,29 @@ collect_reachable_read_fields :: proc(ctx: ^Capture_Ctx, req_procs: []string) {
 
 @(private)
 is_self_ptr_to_struct :: proc(ctx: ^Capture_Ctx, pkg: string, key: Sym_Key, field_ast: ^ast.Expr) -> bool {
+	if target, ok := ptr_to_struct_key(ctx, pkg, field_ast); ok {
+		return target == key
+	}
+	return false
+}
+
+@(private)
+ptr_to_struct_key :: proc(ctx: ^Capture_Ctx, pkg: string, field_ast: ^ast.Expr) -> (Sym_Key, bool) {
 	pt, is_ptr := field_ast.derived.(^ast.Pointer_Type)
-	if !is_ptr || pt.elem == nil { return false }
+	if !is_ptr || pt.elem == nil { return {}, false }
 	elem := ast.unparen_expr(pt.elem)
 	if id, ok := elem.derived.(^ast.Ident); ok {
-		return canonical_key(ctx, Sym_Key{pkg = pkg, name = id.name}) == key
+		ck := canonical_key(ctx, Sym_Key{pkg = pkg, name = id.name})
+		if ck in ctx.structs { return ck, true }
 	}
 	if sel, sok := elem.derived.(^ast.Selector_Expr); sok {
 		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok && sel.field != nil {
 			tpkg := (pid.name == ctx.primary_pkg_name) ? "" : pid.name
-			return canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name}) == key
+			ck := canonical_key(ctx, Sym_Key{pkg = tpkg, name = sel.field.name})
+			if ck in ctx.structs { return ck, true }
 		}
 	}
-	return false
+	return {}, false
 }
 
 @(private)
@@ -923,6 +937,32 @@ resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -
 				}
 				continue
 			}
+			if !ctx.sep_heap {
+				if target_key, is_struct_ptr := ptr_to_struct_key(ctx, info.pkg, field_ast); is_struct_ptr {
+					for nm in fld.names {
+						id, id_ok := nm.derived.(^ast.Ident)
+						if !id_ok {
+							return nil, pos_err(nm.pos, "unsupported struct field name")
+						}
+						if ctx.reachable_read_fields[Struct_Field_Key{struct_key = key, field = id.name}] {
+							target_sinfo, terr := resolve_struct(ctx, target_key, nm.pos)
+							if terr != "" { return nil, terr }
+							if target_sinfo.is_recursive {
+								return nil, pos_err(nm.pos, "read-only pointer field '%s.%s' to self-recursive struct '%s' is unsupported (fail-closed)", key.name, id.name, target_sinfo.odin_name)
+							}
+							info.has_ro_ptr = true
+							if target_sinfo.has_f64 { info.has_f64 = true }
+							ep := new(Odin_Type)
+							ep^ = Odin_Type{kind = .STRUCT, name = target_sinfo.lean_name, pkg = target_sinfo.pkg}
+							append(&fields, Struct_Field{name = id.name, type = Odin_Type{kind = .PTR, elem = ep}})
+						} else {
+							info.has_opaque = true
+							append(&fields, Struct_Field{name = id.name, type = Odin_Type{kind = .OPAQUE}})
+						}
+					}
+					continue
+				}
+			}
 			if is_map || is_opaque_ptr {
 				ft = Odin_Type{kind = .OPAQUE}
 				info.has_opaque = true
@@ -944,8 +984,17 @@ resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -
 			} else {
 				ft, ferr = resolve_type_expr(ctx, info.pkg, fld.type)
 				if ferr != "" { return nil, ferr }
+				if ctx.sep_heap && ft.kind == .SLICE && !ft.is_dyn && ft.elem != nil &&
+					ft.elem.kind == .SLICE && !ft.elem.is_dyn && ft.elem.elem != nil && ft.elem.elem.kind == .I64 {
+					inner := new(Odin_Type)
+					inner^ = Odin_Type{kind = .HEAP_I64_SLICE, nullable = true}
+					ft.elem = inner
+				}
 				if type_contains_opaque(ctx, ft) {
 					info.has_opaque = true
+				}
+				if type_contains_ro_ptr(ctx, ft) {
+					info.has_ro_ptr = true
 				}
 			}
 			if type_contains_f64(ctx, ft) {
@@ -959,6 +1008,9 @@ resolve_struct :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key, pos: tokenizer.Pos) -
 				append(&fields, Struct_Field{name = id.name, type = ft})
 			}
 		}
+	}
+	if info.is_recursive && info.has_ro_ptr {
+		return nil, pos_err(st.pos, "self-recursive struct '%s' with non-self read-only pointer fields is unsupported (fail-closed)", key.name)
 	}
 	info.fields = fields[:]
 	info.resolved = true
@@ -1416,6 +1468,7 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 	locals := make(map[string]Local_Info)
 	mut_ptr_count := 0
 	has_rec_ptr := false
+	has_ro_ptr_param := false
 	mut_ptr_name := ""
 	mut_ptr_idx := -1
 	mut_ptr_type := Odin_Type{}
@@ -1574,6 +1627,9 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 				} else if pt.elem != nil && pt.elem.kind == .STRUCT && pt.elem.is_recursive {
 					// Pointers to recursive structs are strictly read-only (mutation fails closed).
 					has_rec_ptr = true
+				} else if pt.elem != nil && type_contains_ro_ptr(ctx, pt.elem^) {
+					// Pointers to structs containing read-only pointer fields are strictly read-only.
+					has_ro_ptr_param = true
 				} else {
 					mut_ptr_count += 1
 					mut_ptr_name = id.name
@@ -1582,8 +1638,13 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 				}
 			} else if ctx.sep_heap && pt.kind == .SLICE && pt.elem != nil && pt.elem.kind == .U8 && stmt_uses_raw_data_cast_on(lit.body, id.name) {
 				pt = Odin_Type{kind = .HEAP_BYTE_SLICE}
+			} else if ctx.sep_heap && pt.kind == .SLICE && !pt.is_dyn && pt.elem != nil && pt.elem.kind == .I64 && !is_shadowed_builtin_ident(ctx, info, info.pkg, nil, "raw_data") && stmt_uses_raw_data_on(lit.body, id.name) {
+				pt = Odin_Type{kind = .HEAP_I64_SLICE, nullable = true}
 			} else if pt.kind == .SLICE && stmt_checks_slice_nil(lit.body, id.name) {
 				pt.nullable = true
+			}
+			if !ctx.sep_heap && type_contains_ro_ptr(ctx, pt) {
+				has_ro_ptr_param = true
 			}
 			if is_default_nil && pt.kind != .HEAP_STRUCT_PTR {
 				return pos_err(fld.pos, "default nil value is only supported on sep-heap struct pointers")
@@ -1618,12 +1679,38 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		mutated_slices = remaining[:]
 		info.params = params[:]
 	}
+	if !ctx.sep_heap && mut_ptr_count >= 2 && len(mutated_slices) == 0 && !has_rec_ptr && !has_ro_ptr_param {
+		all_ro := true
+		for prm in params {
+			if prm.type.kind == .PTR && !stmt_ptr_param_strictly_readonly(lit.body, prm.name) {
+				all_ro = false
+				break
+			}
+		}
+		if all_ro {
+			mut_ptr_count = 0
+			mut_ptr_name = ""
+			mut_ptr_idx = -1
+			mut_ptr_type = Odin_Type{}
+		}
+	}
 	mut_count := mut_ptr_count + len(mutated_slices)
 	if mut_count > 1 {
 		return pos_err(lit.pos, "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)")
 	}
 	if has_rec_ptr && mut_count > 0 {
 		return pos_err(lit.pos, "recursive struct pointer parameter with mutable pointer/slice parameter is unsupported (aliasing fail-closed)")
+	}
+	if has_ro_ptr_param && mut_count > 0 {
+		return pos_err(lit.pos, "read-only pointer struct parameter with mutable pointer/slice parameter is unsupported (aliasing fail-closed)")
+	}
+	if has_ro_ptr_param {
+		for prm in params {
+			if (type_contains_ro_ptr(ctx, prm.type) || prm.type.kind == .STRUCT || prm.type.kind == .SLICE || prm.type.kind == .ARRAY || prm.type.kind == .PTR) &&
+			   stmt_mutates_ident_or_alias(ctx, lit.body, prm.name) {
+				return pos_err(lit.pos, "mutation of read-only pointer struct is unsupported (fail-closed)")
+			}
+		}
 	}
 	mut_param_name := ""
 	mut_param_idx := -1
@@ -1686,13 +1773,18 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 		for rfld in lit.type.results.list {
 			rt, rerr := resolve_type_expr(ctx, info.pkg, rfld.type)
 			if rerr != "" { return rerr }
-			if rt.is_dyn || rt.kind == .STRING_BUILDER || (rt.kind == .PTR && rt.elem != nil && (rt.elem.is_dyn || rt.elem.kind == .STRING_BUILDER)) {
+			if rt.kind == .STRING_BUILDER || (rt.is_dyn && (ctx.sep_heap || rt.nullable || rt.elem == nil)) || (rt.kind == .PTR && rt.elem != nil && (rt.elem.is_dyn || rt.elem.kind == .STRING_BUILDER)) {
 				return pos_err(rfld.pos, "dynamic array or strings.Builder return type is unsupported (fail-closed)")
+			}
+			if !ctx.sep_heap && type_contains_ro_ptr(ctx, rt) {
+				return pos_err(rfld.pos, "returning read-only pointer struct type is unsupported (fail-closed)")
 			}
 			if ctx.sep_heap && rt.kind == .PTR && rt.elem != nil && rt.elem.kind == .ARRAY && rt.elem.elem != nil && (rt.elem.elem.kind == .U64 || rt.elem.elem.kind == .U8) {
 				elem_copy := new(Odin_Type)
 				elem_copy^ = rt.elem.elem^
 				rt = Odin_Type{kind = .HEAP_ARR_PTR, elem = elem_copy, arr_len = rt.elem.arr_len}
+			} else if ctx.sep_heap && rt.kind == .SLICE && !rt.is_dyn && rt.elem != nil && rt.elem.kind == .I64 {
+				rt = Odin_Type{kind = .HEAP_I64_SLICE, nullable = true}
 			}
 			if len(rfld.names) == 0 {
 				append(&ret_elems, rt)
@@ -1705,6 +1797,13 @@ resolve_proc :: proc(ctx: ^Capture_Ctx, key_in: Sym_Key) -> string {
 						append(&named_ret_names, id.name)
 						append(&named_ret_types, rt)
 					}
+				}
+			}
+		}
+		if len(ret_elems) > 1 {
+			for rt in ret_elems {
+				if rt.is_dyn {
+					return pos_err(lit.pos, "multi-return containing dynamic array [dynamic]T is unsupported (aliasing fail-closed)")
 				}
 			}
 		}

@@ -45,6 +45,7 @@ Stdlib_Call_Spec :: struct {
 STDLIB_CALL_SPECS := [?]Stdlib_Call_Spec{
 	// intrinsics
 	{pkg = "intrinsics", fn = "saturating_add", arity = 2, args = {.I64, .I64, .NONE}, ret0 = .I64, lean_fn = "i64SaturatingAdd", monadic = true},
+	{pkg = "intrinsics", fn = "overflow_add",   arity = 2, args = {.I64, .I64, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "i64OverflowAdd", monadic = true},
 	{pkg = "intrinsics", fn = "overflow_mul",   arity = 2, args = {.I64, .I64, .NONE}, ret0 = .I64, ret1 = .BOOL, lean_fn = "i64OverflowMul", monadic = true},
 	// math
 	{pkg = "math",       fn = "is_nan",         arity = 1, args = {.F64, .NONE, .NONE}, ret0 = .BOOL, lean_fn = "odinFloatIsNaN"},
@@ -240,10 +241,16 @@ infer_stdlib_call_type :: proc(
 	if pkg == "strings" && fn == "contains_rune" {
 		return Odin_Type{kind = .BOOL}, true
 	}
+	if pkg == "strings" && fn == "split" {
+		return make_slice_type(Odin_Type{kind = .STRING}), true
+	}
 	if pkg == "fmt" && (fn == "tprintf" || fn == "aprintf") {
 		return Odin_Type{kind = .STRING}, true
 	}
 	if pkg == "slice" && fn == "contains" {
+		return Odin_Type{kind = .BOOL}, true
+	}
+	if pkg == "slice" && fn == "equal" {
 		return Odin_Type{kind = .BOOL}, true
 	}
 	if pkg == "slice" && fn == "linear_search" {
@@ -501,6 +508,49 @@ translate_stdlib_call :: proc(
 		}
 		return fmt.tprintf("(sliceReinterpretF32ToBytes (%s))", vs), make_slice_type(Odin_Type{kind = .U8}), true, ""
 	}
+	if pkg == "strings" && fn == "split" {
+		if is_shadowed_builtin_ident(ctx, pinfo, pinfo.pkg, locals, "strings") {
+			return "", Odin_Type{}, true, pos_err(n.pos, "shadowed strings package identifier in strings.split is unsupported (fail-closed)")
+		}
+		if ctx.sep_heap {
+			return "", Odin_Type{}, true, pos_err(n.pos, "strings.split is unsupported in sep-heap mode (fail-closed)")
+		}
+		if len(n.args) != 2 && len(n.args) != 3 {
+			return "", Odin_Type{}, true, pos_err(n.pos, "strings.split expects 2 or 3 arguments (s, sep [, allocator]) (fail-closed)")
+		}
+		if len(n.args) == 3 && !is_erased_alloc_arg(pinfo, n.args[2]) {
+			return "", Odin_Type{}, true, pos_err(n.args[2].pos, "strings.split allocator argument must be context.allocator, context.temp_allocator, or an erased allocator parameter (fail-closed)")
+		}
+		sep_bytes, sok := eval_const_string_bytes(ctx, pinfo.pkg, n.args[1])
+		if !sok || len(sep_bytes) == 0 {
+			return "", Odin_Type{}, true, pos_err(n.args[1].pos, "strings.split requires a non-empty compile-time constant separator (fail-closed)")
+		}
+		s0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .STRING})
+		if e0 != "" { return "", Odin_Type{}, true, e0 }
+		s1, t1, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .STRING})
+		if e1 != "" { return "", Odin_Type{}, true, e1 }
+		if t0.kind != .STRING || t1.kind != .STRING {
+			return "", Odin_Type{}, true, pos_err(n.pos, "strings.split requires string arguments (fail-closed)")
+		}
+		return fmt.tprintf("(← odinStringSplit (%s) (%s))", s0, s1), make_slice_type(Odin_Type{kind = .STRING}), true, ""
+	}
+	if pkg == "slice" && fn == "equal" {
+		if !ctx.sep_heap || len(n.args) != 2 {
+			return "", Odin_Type{}, true, pos_err(n.pos, "slice.equal expects 2 arguments under --profile=sep-heap (fail-closed)")
+		}
+		li_h, lok_h := locals["h"]
+		if !lok_h || li_h.type.kind != .SEP_HEAP {
+			return "", Odin_Type{}, true, pos_err(n.pos, "slice.equal requires a SepHeap local 'h'")
+		}
+		a0, t0, e0 := translate_expr(ctx, pinfo, locals, n.args[0], Odin_Type{kind = .HEAP_I64_SLICE, nullable = true})
+		if e0 != "" { return "", Odin_Type{}, true, e0 }
+		a1, t1, e1 := translate_expr(ctx, pinfo, locals, n.args[1], Odin_Type{kind = .HEAP_I64_SLICE, nullable = true})
+		if e1 != "" { return "", Odin_Type{}, true, e1 }
+		if t0.kind != .HEAP_I64_SLICE || !t0.nullable || t1.kind != .HEAP_I64_SLICE || !t1.nullable {
+			return "", Odin_Type{}, true, pos_err(n.pos, "slice.equal only supports nullable sep-heap []i64 slices (fail-closed)")
+		}
+		return fmt.tprintf("(← sliceEqualI64Opt h (%s) (%s))", a0, a1), Odin_Type{kind = .BOOL}, true, ""
+	}
 	if pkg == "endian" && fn == "unchecked_get_u64le" && len(n.args) == 1 {
 		if ctx.sep_heap {
 			if sl, is_sl := ast.unparen_expr(n.args[0]).derived.(^ast.Slice_Expr); is_sl && sl.interval.kind == .Colon && sl.high == nil {
@@ -654,22 +704,42 @@ translate_fmt_tprintf :: proc(
 	n: ^ast.Call_Expr,
 	allow_alloc_arg: bool,
 ) -> (string, Odin_Type, string) {
-	if len(n.args) < 1 {
-		return "", Odin_Type{}, pos_err(n.pos, "fmt.tprintf requires a format string")
+	return translate_fmt_format_args(ctx, pinfo, locals, n.pos, n.args, allow_alloc_arg, "fmt.tprintf")
+}
+
+@(private)
+translate_fmt_format_args :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	pos: tokenizer.Pos,
+	args: []^ast.Expr,
+	allow_alloc_arg: bool,
+	label: string,
+) -> (string, Odin_Type, string) {
+	if len(args) < 1 {
+		return "", Odin_Type{}, pos_err(pos, "%s requires a format string", label)
 	}
-	fmt_bytes, pok := eval_const_string_bytes(ctx, pinfo.pkg, n.args[0])
+	fmt_bytes, pok := eval_const_string_bytes(ctx, pinfo.pkg, args[0])
 	if !pok {
-		return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf format must be a compile-time constant string")
+		return "", Odin_Type{}, pos_err(args[0].pos, "%s format must be a compile-time constant string", label)
 	}
 	parts: [dynamic]string
 	lit_buf: [dynamic]u8
-	num_args := len(n.args) - 1
+	num_args := len(args) - 1
 	if allow_alloc_arg && num_args > 0 {
 		// fmt.aprintf is variadic (args: ..any, allocator := context.allocator), so ONLY a named `allocator = ...`
 		// binds the allocator parameter; a positional context.allocator is a vararg and must remain fail-closed.
-		if fv, fok := ast.unparen_expr(n.args[len(n.args) - 1]).derived.(^ast.Field_Value); fok {
-			if fid, id_ok := ast.unparen_expr(fv.field).derived.(^ast.Ident); id_ok && fid.name == "allocator" && is_erased_alloc_arg(pinfo, n.args[len(n.args) - 1]) {
+		if fv, fok := ast.unparen_expr(args[len(args) - 1]).derived.(^ast.Field_Value); fok {
+			if fid, id_ok := ast.unparen_expr(fv.field).derived.(^ast.Ident); id_ok && fid.name == "allocator" && is_erased_alloc_arg(pinfo, args[len(args) - 1]) {
 				num_args -= 1
+			}
+		}
+	}
+	if !allow_alloc_arg {
+		for k in 0 ..< num_args {
+			if _, is_fv := ast.unparen_expr(args[1 + k]).derived.(^ast.Field_Value); is_fv {
+				return "", Odin_Type{}, pos_err(args[1 + k].pos, "%s named arguments are unsupported (fail-closed)", label)
 			}
 		}
 	}
@@ -703,7 +773,7 @@ translate_fmt_tprintf :: proc(
 		c := fmt_bytes[i]
 		if c == '%' {
 			if used_brace {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+				return "", Odin_Type{}, pos_err(args[0].pos, "%s '%%' format verbs are unsupported (fail-closed)", label)
 			}
 			// Only sequential %02d, %04d (i64/i8), and %c (u8) are modeled; all other % verbs remain fail-closed.
 			verb_pad := 0
@@ -717,20 +787,20 @@ translate_fmt_tprintf :: proc(
 				verb_char = true
 				verb_len = 2
 			} else {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+				return "", Odin_Type{}, pos_err(args[0].pos, "%s '%%' format verbs are unsupported (fail-closed)", label)
 			}
 			used_percent = true
 			if next_arg >= num_args {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholder index out of range")
+				return "", Odin_Type{}, pos_err(args[0].pos, "%s placeholder index out of range", label)
 			}
 			flush_lit(&parts, &lit_buf)
-			aexpr := n.args[1 + next_arg]
+			aexpr := args[1 + next_arg]
 			if verb_char {
 				// Pass empty expected type so untyped integer/rune literals are never coerced to u8 mod 256.
 				arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, aexpr, Odin_Type{})
 				if arg_err != "" { return "", Odin_Type{}, arg_err }
 				if arg_t.kind != .U8 {
-					return "", Odin_Type{}, pos_err(aexpr.pos, "fmt.tprintf '%%c' requires a u8/byte argument (fail-closed)")
+					return "", Odin_Type{}, pos_err(aexpr.pos, "%s '%%c' requires a u8/byte argument (fail-closed)", label)
 				}
 				append(&parts, fmt.tprintf("(odinFormatCharU8 (%s))", arg_s))
 			} else {
@@ -745,7 +815,7 @@ translate_fmt_tprintf :: proc(
 				} else if arg_t.kind == .I8 {
 					append(&parts, fmt.tprintf("(odinFormatI64ZeroPad %d (i8ToI64 (%s)))", verb_pad, arg_s))
 				} else {
-					return "", Odin_Type{}, pos_err(aexpr.pos, "fmt.tprintf '%%0%dd' requires an i64/i8 argument (fail-closed)", verb_pad)
+					return "", Odin_Type{}, pos_err(aexpr.pos, "%s '%%0%dd' requires an i64/i8 argument (fail-closed)", label, verb_pad)
 				}
 			}
 			ref_count[next_arg] += 1
@@ -759,7 +829,7 @@ translate_fmt_tprintf :: proc(
 				i += 2
 				continue
 			}
-			return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf unmatched '}' in format string")
+			return "", Odin_Type{}, pos_err(args[0].pos, "%s unmatched '}' in format string", label)
 		}
 		if c == '{' {
 			if i + 1 < len(fmt_bytes) && fmt_bytes[i + 1] == '{' {
@@ -768,14 +838,14 @@ translate_fmt_tprintf :: proc(
 				continue
 			}
 			if used_percent {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf '%%' format verbs are unsupported (fail-closed)")
+				return "", Odin_Type{}, pos_err(args[0].pos, "%s '%%' format verbs are unsupported (fail-closed)", label)
 			}
 			used_brace = true
 			j := i + 1
 			idx := 0
 			digits := 0
 			for j < len(fmt_bytes) && fmt_bytes[j] >= '0' && fmt_bytes[j] <= '9' {
-				if idx > 1000 { return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholder index overflow") }
+				if idx > 1000 { return "", Odin_Type{}, pos_err(args[0].pos, "%s placeholder index overflow", label) }
 				idx = idx * 10 + int(fmt_bytes[j] - '0')
 				digits += 1
 				j += 1
@@ -788,10 +858,10 @@ translate_fmt_tprintf :: proc(
 				j += 5
 			}
 			if digits == 0 || j >= len(fmt_bytes) || fmt_bytes[j] != '}' {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf only supports plain positional {{0}}..{{k}} or {{k:016x}} placeholders")
+				return "", Odin_Type{}, pos_err(args[0].pos, "%s only supports plain positional {{0}}..{{k}} or {{k:016x}} placeholders", label)
 			}
 			if idx >= num_args {
-				return "", Odin_Type{}, pos_err(n.args[0].pos, "fmt.tprintf placeholder index out of range")
+				return "", Odin_Type{}, pos_err(args[0].pos, "%s placeholder index out of range", label)
 			}
 			if idx != next_arg || ref_count[idx] > 0 {
 				is_in_order_once = false
@@ -799,34 +869,34 @@ translate_fmt_tprintf :: proc(
 			flush_lit(&parts, &lit_buf)
 			if !has_cached[idx] {
 				if is_hex16 {
-					arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, n.args[1 + idx], Odin_Type{kind = .U64})
+					arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, args[1 + idx], Odin_Type{kind = .U64})
 					if arg_err != "" { return "", Odin_Type{}, arg_err }
 					if arg_t.kind != .U64 {
-						return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf {{:016x}} requires a u64 argument (fail-closed)")
+						return "", Odin_Type{}, pos_err(args[1 + idx].pos, "%s {{:016x}} requires a u64 argument (fail-closed)", label)
 					}
 					cached_arg[idx] = fmt.tprintf("(odinU64ToHexLower16 (%s))", arg_s)
 					cached_is_hex16[idx] = true
 				} else {
 					arg_expected := Odin_Type{kind = .STRING}
-					if inferred, iok := infer_expr_type(ctx, pinfo, locals, n.args[1 + idx]); iok {
+					if inferred, iok := infer_expr_type(ctx, pinfo, locals, args[1 + idx]); iok {
 						arg_expected = inferred
-					} else if bl, is_bl := ast.unparen_expr(n.args[1 + idx]).derived.(^ast.Basic_Lit); is_bl && bl.tok.kind == .Integer {
+					} else if bl, is_bl := ast.unparen_expr(args[1 + idx]).derived.(^ast.Basic_Lit); is_bl && bl.tok.kind == .Integer {
 						arg_expected = Odin_Type{kind = .I64}
 					}
-					arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, n.args[1 + idx], arg_expected)
+					arg_s, arg_t, arg_err := translate_expr(ctx, pinfo, locals, args[1 + idx], arg_expected)
 					if arg_err != "" { return "", Odin_Type{}, arg_err }
 					if arg_t.kind == .STRING {
 						cached_arg[idx] = arg_s
 					} else if arg_t.kind == .I64 {
 						cached_arg[idx] = fmt.tprintf("(odinFormatI64 (%s))", arg_s)
 					} else {
-						return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf only supports string or i64 arguments (fail-closed)")
+						return "", Odin_Type{}, pos_err(args[1 + idx].pos, "%s only supports string or i64 arguments (fail-closed)", label)
 					}
 					cached_is_hex16[idx] = false
 				}
 				has_cached[idx] = true
 			} else if cached_is_hex16[idx] != is_hex16 {
-				return "", Odin_Type{}, pos_err(n.args[1 + idx].pos, "fmt.tprintf inconsistent placeholder format for same argument (fail-closed)")
+				return "", Odin_Type{}, pos_err(args[1 + idx].pos, "%s inconsistent placeholder format for same argument (fail-closed)", label)
 			}
 			append(&parts, cached_arg[idx])
 			ref_count[idx] += 1
@@ -839,10 +909,10 @@ translate_fmt_tprintf :: proc(
 	}
 	for k in 0 ..< num_args {
 		if ref_count[k] == 0 {
-			return "", Odin_Type{}, pos_err(n.pos, "fmt.tprintf has unreferenced arguments (fail-closed)")
+			return "", Odin_Type{}, pos_err(pos, "%s has unreferenced arguments (fail-closed)", label)
 		}
-		if !is_in_order_once && !is_pure_tprintf_arg(n.args[1 + k]) {
-			return "", Odin_Type{}, pos_err(n.args[1 + k].pos, "fmt.tprintf repeated/reordered placeholders only support pure ident/literal/const arguments (fail-closed)")
+		if !is_in_order_once && !is_pure_tprintf_arg(args[1 + k]) {
+			return "", Odin_Type{}, pos_err(args[1 + k].pos, "%s repeated/reordered placeholders only support pure ident/literal/const arguments (fail-closed)", label)
 		}
 	}
 	flush_lit(&parts, &lit_buf)
@@ -850,6 +920,118 @@ translate_fmt_tprintf :: proc(
 		return "(#[] : OdinString)", Odin_Type{kind = .STRING}, ""
 	}
 	return fmt.tprintf("(← odinStringConcatenate (#[%s] : (OdinSlice OdinString)))", strings.join(parts[:], ", ")), Odin_Type{kind = .STRING}, ""
+}
+
+@(private)
+translate_fmt_sbprintf_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	call: ^ast.Call_Expr,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if ctx.sep_heap {
+		return pos_err(call.pos, "fmt.sbprintf is only supported in pure value mode (fail-closed)")
+	}
+	if len(call.args) < 2 {
+		return pos_err(call.pos, "fmt.sbprintf expects at least 2 arguments (builder and format string)")
+	}
+	b_name := ""
+	b_is_ptr := false
+	arg0_u := ast.unparen_expr(call.args[0])
+	if uarg, uok := arg0_u.derived.(^ast.Unary_Expr); uok && uarg.op.kind == .And {
+		bid, bid_ok := ast.unparen_expr(uarg.expr).derived.(^ast.Ident)
+		if !bid_ok {
+			return pos_err(call.args[0].pos, "fmt.sbprintf first argument must be &ident or builder pointer")
+		}
+		li, lok := locals[bid.name]
+		if !lok || !li.is_mut || li.type.kind != .STRING_BUILDER {
+			return pos_err(call.args[0].pos, "fmt.sbprintf target '%s' must be a mutable strings.Builder local", bid.name)
+		}
+		b_name = bid.name
+	} else if bid, bid_ok := arg0_u.derived.(^ast.Ident); bid_ok {
+		li, lok := locals[bid.name]
+		if !lok || !li.is_mut || li.type.kind != .PTR || li.type.elem == nil || li.type.elem.kind != .STRING_BUILDER {
+			return pos_err(call.args[0].pos, "fmt.sbprintf target '%s' must be a mutable ^strings.Builder pointer", bid.name)
+		}
+		b_name = bid.name
+		b_is_ptr = true
+	} else {
+		return pos_err(call.args[0].pos, "fmt.sbprintf first argument must be &builder or ^strings.Builder")
+	}
+	for a in call.args[1:] {
+		if node_refs_ident(a, b_name) {
+			return pos_err(a.pos, "fmt.sbprintf cannot alias builder target '%s' in format arguments (fail-closed)", b_name)
+		}
+	}
+	fmt_lean, _, ferr := translate_fmt_format_args(ctx, pinfo, locals, call.pos, call.args[1:], false, "fmt.sbprintf")
+	if ferr != "" { return ferr }
+	bl := local_lean_name(locals, b_name)
+	ftmp := next_tmp(ctx, "sbf")
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s : OdinString := %s\n", ftmp, fmt_lean)
+	if b_is_ptr {
+		dtmp := next_tmp(ctx, "sb")
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "let %s : OdinString := (← derefMut (%s))\n", dtmp, bl)
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "%s := (some (%s ++ %s))\n", bl, dtmp, ftmp)
+	} else {
+		write_indent(sb, indent)
+		fmt.sbprintf(sb, "%s := %s ++ %s\n", bl, bl, ftmp)
+	}
+	return ""
+}
+
+@(private)
+translate_slice_sort_stmt :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	call: ^ast.Call_Expr,
+	indent: int,
+	sb: ^strings.Builder,
+) -> string {
+	if ctx.sep_heap {
+		return pos_err(call.pos, "slice.sort is only supported in pure value mode (fail-closed)")
+	}
+	if len(call.args) != 1 {
+		return pos_err(call.pos, "slice.sort expects exactly 1 argument (fail-closed)")
+	}
+	target_name := ""
+	arg0 := ast.unparen_expr(call.args[0])
+	if id, is_id := arg0.derived.(^ast.Ident); is_id {
+		target_name = id.name
+	} else if sl, is_sl := arg0.derived.(^ast.Slice_Expr); is_sl {
+		if sl.interval.kind != .Colon || sl.low != nil || sl.high != nil {
+			return pos_err(call.args[0].pos, "slice.sort only supports full slice v or v[:] (sub-slices unsupported, fail-closed)")
+		}
+		sid, is_sid := ast.unparen_expr(sl.expr).derived.(^ast.Ident)
+		if !is_sid {
+			return pos_err(call.args[0].pos, "slice.sort target must be a mutable local slice/dynamic array (fail-closed)")
+		}
+		target_name = sid.name
+	} else {
+		return pos_err(call.args[0].pos, "slice.sort target must be a mutable local slice/dynamic array (fail-closed)")
+	}
+	li, lok := locals[target_name]
+	if !lok || !li.is_mut || is_proc_param(pinfo, target_name) || li.type.kind != .SLICE || !li.type.is_dyn || li.type.nullable || li.type.readonly_dyn || li.type.elem == nil {
+		return pos_err(call.args[0].pos, "slice.sort target '%s' must be a mutable local [dynamic]T variable (fail-closed)", target_name)
+	}
+	lt_fn := ""
+	#partial switch li.type.elem.kind {
+	case .U8, .I8, .U16, .I16, .U32, .I32, .U64, .I64, .U128, .I128:
+		lt_fn = "(fun a b => decide (a < b))"
+	case .STRING:
+		lt_fn = "(fun a b => odinStringCompare a b == (-1 : Int64))"
+	case:
+		return pos_err(call.args[0].pos, "slice.sort only supports strictly-ordered integer and string element types (fail-closed)")
+	}
+	vl := local_lean_name(locals, target_name)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "%s := odinSliceSort %s (%s)\n", vl, lt_fn, vl)
+	return ""
 }
 
 @(private)

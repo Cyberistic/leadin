@@ -1782,273 +1782,997 @@ theorem encode_page_header_exact (rows page_len uncompressed_len encoding : I64)
     simp only [Array.size_append]; unfold i64MaxInt; simp; omega
   rw [sliceLen_eq hsz, result_bind_ok, sliceSub_full hsz]
 
--- Helper for `snappy_encode` loop
-private def snappyCond (data : OdinSlice U8) : (I64 × OdinSlice U8 × CWriter) → Result Bool :=
-  fun (__cst_67 : (I64 × (OdinSlice U8) × CWriter)) => do
-    let (__cst_67_i, __cst_67_out, __cst_67_w) := __cst_67
-    let i : I64 := __cst_67_i
-    let _out : (OdinSlice U8) := __cst_67_out
-    let _w : CWriter := __cst_67_w
-    pure ((i < (← sliceLen (data))))
+-- =========================================================================
+-- Group E2: LZ77 `snappy_encode`, `snappy_emit_literal`, `snappy_emit_copy`
+-- =========================================================================
 
-private def snappyBody (data : OdinSlice U8) :
-    (I64 × OdinSlice U8 × CWriter) → Result (LoopStep (I64 × OdinSlice U8 × CWriter) (OdinSlice U8)) :=
-  fun (__bst_68 : (I64 × (OdinSlice U8) × CWriter)) => do
-    let (__bst_68_i, __bst_68_out, __bst_68_w) := __bst_68
-    let mut i : I64 := __bst_68_i
-    let mut out : (OdinSlice U8) := __bst_68_out
-    let mut w : CWriter := __bst_68_w
-    let __init_69 : I64 := (odinMinI64 ((60 : I64)) (((← sliceLen (data)) - i)))
-    let mut chunk : I64 := __init_69
-    out := (out).push ((i64ToU8 ((← i64Shl (((chunk - (1 : I64)))) ((2 : I64))))))
-    out := ((out) ++ ((← sliceSub (data) (i) ((i + chunk)))))
-    let __asgn_70 : I64 := chunk
-    let __upd_71 : I64 := (i + __asgn_70)
-    i := __upd_71
-    return LoopStep.cont (i, out, w)
+private theorem array_push2_append {α : Type} (a : Array α) (x1 x2 : α) (b : Array α) :
+    (a.push x1).push x2 ++ b = a ++ (#[x1, x2] ++ b) := by
+  apply Array.ext'; simp [Array.toList_append]
 
-private theorem snappy_encode_eq_while (fuel : Nat) (data : OdinSlice U8) :
-    snappy_encode fuel data = (do
-      let w0 ← cwriter
-      let n ← sliceLen data
-      let w1 ← w_varint fuel (some w0) (i64ToU64 n)
-      let w ← derefMut w1
-      let wl ← sliceLen w.data
-      let out0 ← sliceSub w.data (0 : I64) wl
-      match ← whileLoop fuel (snappyCond data) (snappyBody data) ((0 : I64), #[] ++ out0, w) with
-      | .ret r => return r
-      | .done d => return (← sliceSub d.2.1 (0 : I64) (← sliceLen d.2.1))) := rfl
+private theorem array_push3_append {α : Type} (a : Array α) (x1 x2 x3 : α) (b : Array α) :
+    ((a.push x1).push x2).push x3 ++ b = a ++ (#[x1, x2, x3] ++ b) := by
+  apply Array.ext'; simp [Array.toList_append]
 
-private theorem snappyChunksAux_size (data : OdinSlice U8) :
-    ∀ (k i : Nat),
-      i ≤ data.size →
-      (data.size - i + 59) / 60 ≤ k →
-      (snappyChunksAux data k i).size = (data.size - i) + (data.size - i + 59) / 60 := by
+private theorem array_push4_append {α : Type} (a : Array α) (x1 x2 x3 x4 : α) (b : Array α) :
+    (((a.push x1).push x2).push x3).push x4 ++ b = a ++ (#[x1, x2, x3, x4] ++ b) := by
+  apply Array.ext'; simp [Array.toList_append]
+
+private theorem array_push5_append {α : Type} (a : Array α) (x1 x2 x3 x4 x5 : α) (b : Array α) :
+    ((((a.push x1).push x2).push x3).push x4).push x5 ++ b = a ++ (#[x1, x2, x3, x4, x5] ++ b) := by
+  apply Array.ext'; simp [Array.toList_append]
+
+private theorem snappy_emit_literal_exact (out lit : OdinSlice U8)
+    (hlit : (lit.size : Int) ≤ i64MaxInt) :
+    snappy_emit_literal (some out) lit = Result.ok (some (out ++ snappyEmitLiteralSpec lit)) ∧
+    (snappyEmitLiteralSpec lit).size ≤ (if lit.size = 0 then 0 else 5 + lit.size) := by
+  have hlen := sliceLen_eq hlit
+  have hlenInt : (Int64.ofInt (lit.size : Int)).toInt = (lit.size : Int) :=
+    i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hlit; omega)
+  have hshl2 : ∀ x : I64, i64Shl x (2 : I64) = Result.ok (x <<< (2 : I64)) :=
+    fun x => i64Shl_ok (by decide) (by decide)
+  have hshr8 : ∀ x : I64, i64Shr x (8 : I64) = Result.ok (x >>> (8 : I64)) :=
+    fun x => i64Shr_ok (by decide) (by decide)
+  have hshr16 : ∀ x : I64, i64Shr x (16 : I64) = Result.ok (x >>> (16 : I64)) :=
+    fun x => i64Shr_ok (by decide) (by decide)
+  have hshr24 : ∀ x : I64, i64Shr x (24 : I64) = Result.ok (x >>> (24 : I64)) :=
+    fun x => i64Shr_ok (by decide) (by decide)
+  unfold snappy_emit_literal snappyEmitLiteralSpec
+  rw [hlen, result_bind_ok]
+  by_cases h0 : lit.size = 0
+  · have heq : (Int64.ofInt (lit.size : Int) == (0 : I64)) = true := by rw [h0]; decide
+    simp only [heq, ↓reduceIte, result_pure]
+    simp only [h0, beq_self_eq_true, ↓reduceIte, Array.append_empty, Array.size_empty, Nat.le_refl, and_self]
+  · have hne : (Int64.ofInt (lit.size : Int) == (0 : I64)) = false := by
+      rw [beq_eq_false_iff_ne]
+      intro heq
+      have := congrArg Int64.toInt heq
+      rw [hlenInt] at this
+      have hz : (0 : I64).toInt = 0 := by decide
+      omega
+    have hne_nat : (lit.size == 0) = false := by rw [beq_eq_false_iff_ne]; exact h0
+    simp only [hne, hne_nat, Bool.false_eq_true, ↓reduceIte, h0]
+    let n1 : I64 := Int64.ofInt (lit.size : Int) - (1 : I64)
+    by_cases h1 : n1 < (60 : I64)
+    · simp only [n1] at h1
+      simp only [h1, ↓reduceIte, hshl2, derefMut_some, result_bind_ok, result_pure]
+      refine ⟨?_, ?_⟩
+      · congr 1; congr 1
+        rw [array_push_eq_append_singleton, Array.append_assoc]
+      · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+    · simp only [n1] at h1
+      simp only [h1, ↓reduceIte]
+      by_cases h2 : n1 < (256 : I64)
+      · simp only [n1] at h2
+        simp only [h2, ↓reduceIte, hshl2, derefMut_some, result_bind_ok, result_pure]
+        refine ⟨?_, ?_⟩
+        · congr 1; congr 1; exact array_push2_append out _ _ lit
+        · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+      · simp only [n1] at h2
+        simp only [h2, ↓reduceIte]
+        by_cases h3 : n1 < (65536 : I64)
+        · simp only [n1] at h3
+          simp only [h3, ↓reduceIte, hshl2, hshr8, derefMut_some, result_bind_ok, result_pure]
+          refine ⟨?_, ?_⟩
+          · congr 1; congr 1; exact array_push3_append out _ _ _ lit
+          · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+        · simp only [n1] at h3
+          simp only [h3, ↓reduceIte]
+          by_cases h4 : n1 < (16777216 : I64)
+          · simp only [n1] at h4
+            simp only [h4, ↓reduceIte, hshl2, hshr8, hshr16, derefMut_some, result_bind_ok, result_pure]
+            refine ⟨?_, ?_⟩
+            · congr 1; congr 1; exact array_push4_append out _ _ _ _ lit
+            · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+          · simp only [n1] at h4
+            simp only [h4, ↓reduceIte, hshl2, hshr8, hshr16, hshr24, derefMut_some, result_bind_ok, result_pure]
+            refine ⟨?_, ?_⟩
+            · congr 1; congr 1; exact array_push5_append out _ _ _ _ _ lit
+            · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+
+private def snappyCopyCond : ((Option (OdinSlice U8)) × I64) → Result Bool :=
+  fun (__cst_120 : ((Option (OdinSlice U8)) × I64)) => do
+    let (_, __cst_120_rem) := __cst_120
+    pure ((__cst_120_rem > (0 : I64)))
+
+private def snappyCopyBody (offset : I64) :
+    ((Option (OdinSlice U8)) × I64) → Result (LoopStep ((Option (OdinSlice U8)) × I64) (Option (OdinSlice U8))) :=
+  fun (__bst_121 : ((Option (OdinSlice U8)) × I64)) => do
+    let (__bst_121_out, __bst_121_rem) := __bst_121
+    let mut out : (Option (OdinSlice U8)) := __bst_121_out
+    let mut rem : I64 := __bst_121_rem
+    let __init_122 : I64 := (odinMinI64 (rem) ((64 : I64)))
+    let mut chunk : I64 := __init_122
+    if (((rem - chunk) > (0 : I64)) && ((rem - chunk) < (4 : I64))) then do
+      let __asgn_123 : I64 := (rem - (4 : I64))
+      chunk := __asgn_123
+    if (((chunk >= (4 : I64)) && (chunk <= (11 : I64))) && (offset < (2048 : I64))) then do
+      let __appv_124 : U8 := ((i64ToU8 ((((1 : I64) ||| ((← i64Shl (((chunk - (4 : I64)))) ((2 : I64))))) ||| ((← i64Shl (((← i64Shr (offset) ((8 : I64))))) ((5 : I64))))))))
+      let __appv_125 : U8 := ((i64ToU8 ((offset &&& (255 : I64)))))
+      let __appd_126 : (OdinSlice U8) := (← derefMut (out))
+      out := (some (((__appd_126).push (__appv_124)).push (__appv_125)))
+    else do
+      let __appv_127 : U8 := ((i64ToU8 (((2 : I64) ||| ((← i64Shl (((chunk - (1 : I64)))) ((2 : I64))))))))
+      let __appv_128 : U8 := ((i64ToU8 ((offset &&& (255 : I64)))))
+      let __appv_129 : U8 := ((i64ToU8 ((((← i64Shr (offset) ((8 : I64)))) &&& (255 : I64)))))
+      let __appd_130 : (OdinSlice U8) := (← derefMut (out))
+      out := (some ((((__appd_130).push (__appv_127)).push (__appv_128)).push (__appv_129)))
+    let __asgn_131 : I64 := chunk
+    let __upd_132 : I64 := (rem - __asgn_131)
+    rem := __upd_132
+    return LoopStep.cont (out, rem)
+
+private theorem snappy_emit_copy_ok (offset : I64) :
+    ∀ (k : Nat) (out : OdinSlice U8) (rem : I64),
+      0 ≤ rem.toInt →
+      rem.toInt + 1 ≤ (k : Int) →
+      ∃ added : OdinSlice U8,
+        whileLoop k snappyCopyCond (snappyCopyBody offset) (some out, rem) =
+          Result.ok (LoopOut.done (some (out ++ added), (0 : I64))) ∧
+        added.size ≤ 3 * rem.toInt.toNat := by
+  have hshl2 : ∀ x : I64, i64Shl x (2 : I64) = Result.ok (x <<< (2 : I64)) :=
+    fun x => i64Shl_ok (by decide) (by decide)
+  have hshl5 : ∀ x : I64, i64Shl x (5 : I64) = Result.ok (x <<< (5 : I64)) :=
+    fun x => i64Shl_ok (by decide) (by decide)
+  have hshr8 : ∀ x : I64, i64Shr x (8 : I64) = Result.ok (x >>> (8 : I64)) :=
+    fun x => i64Shr_ok (by decide) (by decide)
+  have hz : (0 : I64).toInt = 0 := by decide
+  have h4 : (4 : I64).toInt = 4 := by decide
+  have h64 : (64 : I64).toInt = 64 := by decide
   intro k
   induction k with
   | zero =>
-    intro i hi hrem
-    have heq : i = data.size := by omega
-    subst heq; simp [snappyChunksAux]
-  | succ k' ih =>
-    intro i hi hrem
-    unfold snappyChunksAux
-    by_cases hlt : i < data.size
-    · simp only [hlt, ↓reduceIte, Array.size_append, Array.size_extract]
-      have hsub : min (i + min 60 (data.size - i)) data.size - i = min 60 (data.size - i) := by omega
-      rw [hsub]
-      have hih := ih (i + min 60 (data.size - i)) (by omega) (by omega)
-      rw [hih]
-      simp; omega
-    · simp only [hlt, ↓reduceIte]
-      have heq : i = data.size := by omega
-      subst heq; simp
+    intro out rem hrem0 hremle
+    have h0n : ((0 : Nat) : Int) = 0 := rfl
+    omega
+  | succ k ih =>
+    intro out rem hrem0 hremle
+    have hrem_max : rem.toInt < 2 ^ 63 := Int64.toInt_lt rem
+    by_cases hpos : rem > (0 : I64)
+    · have hrem_pos : rem.toInt > 0 := by
+        have hlt : (0 : I64) < rem := hpos
+        have := Int64.lt_iff_toInt_lt.mp hlt
+        omega
+      let c0 := odinMinI64 rem (64 : I64)
+      have hc0_bounds : 1 ≤ c0.toInt ∧ c0.toInt ≤ rem.toInt ∧ c0.toInt ≤ 64 ∧ (rem.toInt ≤ 64 → c0.toInt = rem.toInt) := by
+        unfold c0 odinMinI64
+        split
+        · rename_i hle
+          have hle' : rem.toInt ≤ 64 := by have := Int64.le_iff_toInt_le.mp hle; omega
+          omega
+        · rename_i hle
+          have hgt' : 64 < rem.toInt := by have := mt Int64.le_iff_toInt_le.mpr hle; omega
+          rw [h64]; omega
+      have hrc0 : (rem - c0).toInt = rem.toInt - c0.toInt :=
+        i64_sub_toInt_of_range (a := rem) (b := c0) (by omega) (by omega)
+      let c := if (((rem - c0) > (0 : I64)) && ((rem - c0) < (4 : I64))) then rem - (4 : I64) else c0
+      have hc_bounds : 1 ≤ c.toInt ∧ c.toInt ≤ rem.toInt := by
+        dsimp only [c]
+        by_cases htail : (((rem - c0) > (0 : I64)) && ((rem - c0) < (4 : I64))) = true
+        · simp only [htail, ↓reduceIte]
+          have hgt0 : (rem - c0) > (0 : I64) := (Bool.and_eq_true _ _ ▸ htail).1
+          have hgt0' : 0 < (rem - c0).toInt := by
+            have hlt : (0 : I64) < rem - c0 := hgt0
+            have := Int64.lt_iff_toInt_lt.mp hlt; omega
+          have hsub4 : (rem - (4 : I64)).toInt = rem.toInt - 4 :=
+            i64_sub_toInt_of_range (a := rem) (b := (4 : I64)) (by omega) (by omega)
+          omega
+        · simp only [htail, Bool.false_eq_true, ↓reduceIte]
+          omega
+      have hrem'_toInt : (rem - c).toInt = rem.toInt - c.toInt :=
+        i64_sub_toInt_of_range (a := rem) (b := c) (by omega) (by omega)
+      have hcond_step : snappyCopyCond (some out, rem) = Result.ok true := by
+        unfold snappyCopyCond; simp [hpos, result_pure]
+      by_cases hshort : (((c >= (4 : I64)) && (c <= (11 : I64))) && (offset < (2048 : I64))) = true
+      · let b0 := i64ToU8 ((1 : I64) ||| ((c - (4 : I64)) <<< (2 : I64)) ||| ((offset >>> (8 : I64)) <<< (5 : I64)))
+        let b1 := i64ToU8 (offset &&& (255 : I64))
+        have hbody_step : snappyCopyBody offset (some out, rem) =
+            Result.ok (LoopStep.cont (some ((out.push b0).push b1), rem - c)) := by
+          unfold snappyCopyBody
+          dsimp only
+          by_cases htail : (((rem - c0) > (0 : I64)) && ((rem - c0) < (4 : I64))) = true
+          · have htail' : (((rem - odinMinI64 rem (64 : I64)) > (0 : I64)) && ((rem - odinMinI64 rem (64 : I64)) < (4 : I64))) = true := htail
+            have hc_val : c = rem - (4 : I64) := by simp only [c, htail, ↓reduceIte]
+            have hshort' : (((rem - (4 : I64)) >= (4 : I64)) && ((rem - (4 : I64)) <= (11 : I64)) && (offset < (2048 : I64))) = true := by
+              rw [← hc_val]; exact hshort
+            simp only [htail', ↓reduceIte, hshort', hshl2, hshl5, hshr8, derefMut_some, result_bind_ok, result_pure, b0, b1, hc_val]
+          · have htail' : (((rem - odinMinI64 rem (64 : I64)) > (0 : I64)) && ((rem - odinMinI64 rem (64 : I64)) < (4 : I64))) = false :=
+              Bool.eq_false_iff.mpr htail
+            have hc_val : c = odinMinI64 rem (64 : I64) := by simp only [c, c0, htail', Bool.false_eq_true, ↓reduceIte]
+            have hshort' : (((odinMinI64 rem (64 : I64)) >= (4 : I64)) && ((odinMinI64 rem (64 : I64)) <= (11 : I64)) && (offset < (2048 : I64))) = true := by
+              rw [← hc_val]; exact hshort
+            simp only [htail', Bool.false_eq_true, ↓reduceIte, hshort', hshl2, hshl5, hshr8, derefMut_some, result_bind_ok, result_pure, b0, b1, hc_val]
+        obtain ⟨added', hnext, hsize'⟩ := ih ((out.push b0).push b1) (rem - c) (by omega) (by omega)
+        refine ⟨#[b0, b1] ++ added', ?_, ?_⟩
+        · rw [whileLoop, hcond_step, result_bind_ok]
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody_step, result_bind_ok]
+          rw [hnext]
+          congr 1; congr 1; congr 1; congr 1
+          exact array_push2_append out b0 b1 added'
+        · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+      · let b0 := i64ToU8 ((2 : I64) ||| ((c - (1 : I64)) <<< (2 : I64)))
+        let b1 := i64ToU8 (offset &&& (255 : I64))
+        let b2 := i64ToU8 ((offset >>> (8 : I64)) &&& (255 : I64))
+        have hbody_step : snappyCopyBody offset (some out, rem) =
+            Result.ok (LoopStep.cont (some (((out.push b0).push b1).push b2), rem - c)) := by
+          unfold snappyCopyBody
+          dsimp only
+          by_cases htail : (((rem - c0) > (0 : I64)) && ((rem - c0) < (4 : I64))) = true
+          · have htail' : (((rem - odinMinI64 rem (64 : I64)) > (0 : I64)) && ((rem - odinMinI64 rem (64 : I64)) < (4 : I64))) = true := htail
+            have hc_val : c = rem - (4 : I64) := by simp only [c, htail, ↓reduceIte]
+            have hshort' : (((rem - (4 : I64)) >= (4 : I64)) && ((rem - (4 : I64)) <= (11 : I64)) && (offset < (2048 : I64))) = false := by
+              rw [← hc_val]; exact Bool.eq_false_iff.mpr hshort
+            simp only [htail', ↓reduceIte, hshort', Bool.false_eq_true, hshl2, hshr8, derefMut_some, result_bind_ok, result_pure, b0, b1, b2, hc_val]
+          · have htail' : (((rem - odinMinI64 rem (64 : I64)) > (0 : I64)) && ((rem - odinMinI64 rem (64 : I64)) < (4 : I64))) = false :=
+              Bool.eq_false_iff.mpr htail
+            have hc_val : c = odinMinI64 rem (64 : I64) := by simp only [c, c0, htail', Bool.false_eq_true, ↓reduceIte]
+            have hshort' : (((odinMinI64 rem (64 : I64)) >= (4 : I64)) && ((odinMinI64 rem (64 : I64)) <= (11 : I64)) && (offset < (2048 : I64))) = false := by
+              rw [← hc_val]; exact Bool.eq_false_iff.mpr hshort
+            simp only [htail', Bool.false_eq_true, ↓reduceIte, hshort', hshl2, hshr8, derefMut_some, result_bind_ok, result_pure, b0, b1, b2, hc_val]
+        obtain ⟨added', hnext, hsize'⟩ := ih (((out.push b0).push b1).push b2) (rem - c) (by omega) (by omega)
+        refine ⟨#[b0, b1, b2] ++ added', ?_, ?_⟩
+        · rw [whileLoop, hcond_step, result_bind_ok]
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody_step, result_bind_ok]
+          rw [hnext]
+          congr 1; congr 1; congr 1; congr 1
+          exact array_push3_append out b0 b1 b2 added'
+        · simp only [Array.size_append, List.size_toArray, List.length_cons, List.length_nil]; omega
+    · have hremz : rem = (0 : I64) := by
+        have hnotgt : ¬ (0 < rem.toInt) := by
+          intro hlt
+          apply hpos
+          exact Int64.lt_iff_toInt_lt.mpr (by omega)
+        exact Int64.toInt_inj.mp (by omega)
+      subst hremz
+      refine ⟨#[], ?_, by simp⟩
+      have hcond_false : snappyCopyCond (some out, (0 : I64)) = Result.ok false := by
+        unfold snappyCopyCond; simp [hpos, result_pure]
+      rw [whileLoop, hcond_false, result_bind_ok]
+      simp only [Bool.not_false, ↓reduceIte, Array.append_empty]
 
-private theorem snappyChunksAux_eq_of_ge (data : OdinSlice U8) :
-    ∀ (k1 k2 i : Nat),
-      i ≤ data.size →
-      (data.size - i + 59) / 60 ≤ k1 →
-      (data.size - i + 59) / 60 ≤ k2 →
-      snappyChunksAux data k1 i = snappyChunksAux data k2 i := by
-  intro k1
-  induction k1 with
+private theorem snappy_emit_copy_append (fuel : Nat) (out : OdinSlice U8) (offset length : I64)
+    (hlen0 : 0 ≤ length.toInt) (hlen_le : length.toInt + 1 ≤ (fuel : Int)) :
+    ∃ added : OdinSlice U8,
+      snappy_emit_copy fuel (some out) offset length = Result.ok (some (out ++ added)) ∧
+      added.size ≤ 3 * length.toInt.toNat := by
+  obtain ⟨added, hwh, hsz⟩ := snappy_emit_copy_ok offset fuel out length hlen0 hlen_le
+  refine ⟨added, ?_, hsz⟩
+  unfold snappy_emit_copy
+  change (do
+    match ← whileLoop fuel snappyCopyCond (snappyCopyBody offset) (some out, length) with
+    | .ret r => pure r
+    | .done d => pure d.1) = _
+  rw [hwh, result_bind_ok]
+  rfl
+
+private theorem snappy_hash4_ok (data : OdinSlice U8) (pos : I64)
+    (hpos0 : 0 ≤ pos.toInt) (hpos4 : pos.toInt + 4 ≤ (data.size : Int))
+    (hdsz : (data.size : Int) ≤ i64MaxInt) :
+    ∃ h : U32, snappy_encode__hash4 data pos = Result.ok h ∧ h.toNat < 4096 := by
+  have hdsz' : (data.size : Int) < 2 ^ 63 := by unfold i64MaxInt at hdsz; omega
+  have hget : ∀ k : Int, 0 ≤ k → k < 4 →
+      ∃ b : U8, sliceGet data (pos + Int64.ofInt k) = Result.ok b := by
+    intro k hk0 hk4
+    have hk_toInt : (Int64.ofInt k).toInt = k :=
+      i64_ofInt_toInt_of_range (by omega) (by omega)
+    have hadd : (pos + Int64.ofInt k).toInt = pos.toInt + k := by
+      rw [i64_add_toInt_of_range (a := pos) (b := Int64.ofInt k) (by omega) (by omega), hk_toInt]
+    have hilt : (pos + Int64.ofInt k).toInt.toNat < data.size := by omega
+    refine ⟨data[(pos + Int64.ofInt k).toInt.toNat]'hilt, ?_⟩
+    unfold sliceGet
+    have hnn : ¬ ((pos + Int64.ofInt k).toInt < 0) := by omega
+    simp only [hnn, hilt, ↓reduceDIte]
+  have hget0 : ∃ b : U8, sliceGet data pos = Result.ok b := by
+    have hilt : pos.toInt.toNat < data.size := by omega
+    refine ⟨data[pos.toInt.toNat]'hilt, ?_⟩
+    unfold sliceGet
+    have hnn : ¬ (pos.toInt < 0) := by omega
+    simp only [hnn, hilt, ↓reduceDIte]
+  obtain ⟨b0, hb0⟩ := hget0
+  obtain ⟨b1, hb1⟩ := hget 1 (by omega) (by omega)
+  obtain ⟨b2, hb2⟩ := hget 2 (by omega) (by omega)
+  obtain ⟨b3, hb3⟩ := hget 3 (by omega) (by omega)
+  have hshl8 : ∀ x : U32, u32Shl x (8 : U32) = Result.ok (x <<< (8 : U32)) := fun x => by
+    unfold u32Shl; exact ite_eq_right_iff.mpr (fun h => absurd h (by decide))
+  have hshl16 : ∀ x : U32, u32Shl x (16 : U32) = Result.ok (x <<< (16 : U32)) := fun x => by
+    unfold u32Shl; exact ite_eq_right_iff.mpr (fun h => absurd h (by decide))
+  have hshl24 : ∀ x : U32, u32Shl x (24 : U32) = Result.ok (x <<< (24 : U32)) := fun x => by
+    unfold u32Shl; exact ite_eq_right_iff.mpr (fun h => absurd h (by decide))
+  have h20 : i64ToU32 ((32 : I64) - (12 : I64)) = (20 : U32) := by decide
+  have hshr20 : ∀ x : U32, u32Shr x (20 : U32) = Result.ok (x >>> (20 : U32)) :=
+    fun x => u32Shr_ok (by decide)
+  unfold snappy_encode__hash4
+  have hb1' : sliceGet data (pos + (1 : I64)) = Result.ok b1 := hb1
+  have hb2' : sliceGet data (pos + (2 : I64)) = Result.ok b2 := hb2
+  have hb3' : sliceGet data (pos + (3 : I64)) = Result.ok b3 := hb3
+  simp only [hb0, hb1', hb2', hb3', result_bind_ok, hshl8, hshl16, hshl24, h20, hshr20]
+  refine ⟨_, rfl, ?_⟩
+  have hlt : ∀ x : U32, (x >>> (20 : U32)).toNat < 4096 := by
+    intro x
+    rw [UInt32.toNat_shiftRight]
+    have h20n : (20 : U32).toNat % 32 = 20 := by decide
+    rw [h20n, Nat.shiftRight_eq_div_pow]
+    have hx : x.toNat < 2 ^ 32 := x.toBitVec.isLt
+    omega
+  exact hlt _
+
+private def snappyTableInitBody :
+    I64 → (I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) →
+      Result (LoopStep (I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) (OdinSlice U8)) :=
+  fun (__idx_92 : I64) (__bst_93 : (I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter)) => do
+    let (__bst_93_n, __bst_93_out, __bst_93_table, __bst_93_w) := __bst_93
+    let mut n : I64 := __bst_93_n
+    let mut out : (OdinSlice U8) := __bst_93_out
+    let mut table : (Vector I32 4096) := __bst_93_table
+    let mut w : CWriter := __bst_93_w
+    let mut e : I32 := (← fixedGetI64 (table) (__idx_92))
+    let __asgn_96 : I32 := (-((1 : I32)))
+    e := __asgn_96
+    let __set_95 : (Vector I32 4096) := (← fixedSetI64 (table) (__idx_92) (e))
+    table := __set_95
+    return LoopStep.cont (n, out, table, w)
+
+private theorem snappy_table_init_ok (n : I64) (out : OdinSlice U8) (w : CWriter) :
+    ∀ (rem start : Nat) (_h : start + rem ≤ 4096) (t : Vector I32 4096),
+      ∃ t' : Vector I32 4096,
+        rangeLoopNat (start : Int) rem (n, out, t, w) snappyTableInitBody =
+        Result.ok (LoopOut.done (n, out, t', w)) := by
+  intro rem
+  induction rem with
   | zero =>
-    intro k2 i hi h1 _
-    have heq : i = data.size := by omega
-    subst heq
-    cases k2 <;> simp [snappyChunksAux]
-  | succ k1' ih =>
-    intro k2 i hi h1 h2
-    cases k2 with
-    | zero =>
-      have heq : i = data.size := by omega
-      subst heq; simp [snappyChunksAux]
-    | succ k2' =>
-      unfold snappyChunksAux
-      by_cases hlt : i < data.size
-      · simp only [hlt, ↓reduceIte]
-        congr 1
-        exact ih k2' (i + min 60 (data.size - i)) (by omega) (by omega) (by omega)
-      · simp [hlt]
+    intro start _ t
+    exact ⟨t, rfl⟩
+  | succ rem ih =>
+    intro start h t
+    have hidx : (Int64.ofInt (start : Int)).toInt = (start : Int) :=
+      i64_ofInt_toInt_of_range (by omega) (by omega)
+    have hget := fixedGetI64_eq (a := t) (idx := Int64.ofInt (start : Int)) (by omega) (by omega)
+    have hset := fixedSetI64_eq (a := t) (idx := Int64.ofInt (start : Int)) (val := -((1 : I32))) (by omega) (by omega)
+    obtain ⟨t', hnext⟩ := ih (start + 1) (by omega) (t.set (Int64.ofInt (start : Int)).toInt.toNat (-((1 : I32))) (by omega))
+    refine ⟨t', ?_⟩
+    rw [rangeLoopNat]
+    have hstep : snappyTableInitBody (Int64.ofInt (start : Int)) (n, out, t, w) =
+        Result.ok (LoopStep.cont (n, out, t.set (Int64.ofInt (start : Int)).toInt.toNat (-((1 : I32))) (by omega), w)) := by
+      unfold snappyTableInitBody
+      simp only [hget, result_bind_ok, hset, result_pure]
+    rw [hstep, result_bind_ok]
+    have hcast : ((start : Int) + 1) = ((start + 1 : Nat) : Int) := by omega
+    rw [hcast]
+    exact hnext
 
-private theorem while_snappy_exact (data : OdinSlice U8) (hdata : (data.size : Int) ≤ i64MaxInt) :
-    ∀ (fuel : Nat) (i : I64) (out : OdinSlice U8) (w : CWriter),
-      0 ≤ i.toInt → i.toInt ≤ (data.size : Int) →
-      (data.size - i.toInt.toNat + 59) / 60 + 1 ≤ fuel →
-      ∃ i' : I64,
-        whileLoop fuel (snappyCond data) (snappyBody data) (i, out, w) =
-          Result.ok (LoopOut.done (i', out ++ snappyChunksAux data fuel i.toInt.toNat, w)) := by
-  intro fuel
-  induction fuel with
-  | zero => intro _ _ _ _ _ hfuel; omega
-  | succ fuel' ih =>
-    intro i out w hi0 hile hfuel
-    have hlen := sliceLen_eq hdata
-    have hlenInt : (Int64.ofInt (data.size : Int)).toInt = (data.size : Int) :=
-      i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hdata; omega)
-    by_cases hlt : i.toInt.toNat < data.size
-    · have hcond_lt : i < Int64.ofInt (data.size : Int) :=
-        Int64.lt_iff_toInt_lt.mpr (by rw [hlenInt]; omega)
-      have hcond_true : decide (i < Int64.ofInt (data.size : Int)) = true := decide_eq_true hcond_lt
-      have hcond : snappyCond data (i, out, w) = Result.ok true := by
-        unfold snappyCond
-        simp only [hlen, result_bind_ok, hcond_true, result_pure]
-      have hrem_toInt : (Int64.ofInt (data.size : Int) - i).toInt = (data.size : Int) - i.toInt := by
-        have hmax : (data.size : Int) ≤ 2 ^ 63 - 1 := hdata
-        have h := i64_sub_toInt_of_range (a := Int64.ofInt (data.size : Int)) (b := i)
-          (by rw [hlenInt]; omega) (by rw [hlenInt]; omega)
-        rw [h, hlenInt]
-      let chNat := min 60 (data.size - i.toInt.toNat)
-      let chI64 : I64 := odinMinI64 (60 : I64) (Int64.ofInt (data.size : Int) - i)
-      have hch_toInt : chI64.toInt = (chNat : Int) := by
-        unfold chI64 odinMinI64
-        have h60 : (60 : I64).toInt = 60 := by decide
-        by_cases h60le : (60 : I64) ≤ (Int64.ofInt (data.size : Int) - i)
-        · simp only [h60le, ↓reduceIte, h60]
-          have := Int64.le_iff_toInt_le.mp h60le
-          rw [h60, hrem_toInt] at this
-          omega
-        · simp only [h60le, ↓reduceIte, hrem_toInt]
-          have hgt : ¬ (60 ≤ (data.size : Int) - i.toInt) := fun h =>
-            h60le (Int64.le_iff_toInt_le.mpr (by rw [h60, hrem_toInt]; exact h))
-          omega
-      have hch_ge1 : 1 ≤ chNat := by omega
-      have hch_le60 : chNat ≤ 60 := by omega
-      have h1i : (1 : I64).toInt = 1 := by decide
-      have hchm1_toInt : (chI64 - (1 : I64)).toInt = (chNat - 1 : Nat) := by
-        have h := i64_sub_toInt_of_range (a := chI64) (b := (1 : I64))
-          (by rw [hch_toInt, h1i]; omega) (by rw [hch_toInt, h1i]; omega)
-        rw [h, hch_toInt, h1i]; omega
-      have hshl2 : i64Shl (chI64 - (1 : I64)) (2 : I64) = Result.ok ((chI64 - (1 : I64)) <<< (2 : I64)) := by
-        rw [i64Shl_ok (by decide) (by decide)]; rfl
-      have htag_eq : i64ToU8 ((chI64 - (1 : I64)) <<< (2 : I64)) = UInt8.ofNat ((chNat - 1) * 4) := by
-        have hsh_toInt : ((chI64 - (1 : I64)) <<< (2 : I64)).toInt = (((chNat - 1) * 4 : Nat) : Int) := by
-          have hbv : ((chI64 - (1 : I64)) <<< (2 : I64)).toBitVec = (chI64 - (1 : I64)).toBitVec <<< 2 := rfl
-          have hu1 := i64ToU64_of_nonneg (x := chI64 - (1 : I64)) (by rw [hchm1_toInt]; omega)
-          have hnat1 : (chI64 - (1 : I64)).toBitVec.toNat = chNat - 1 := by
-            have := congrArg UInt64.toNat hu1
-            rw [u64_ofNat_toNat (by omega)] at this
-            have h1' : (i64ToU64 (chI64 - (1 : I64))).toNat = (chI64 - (1 : I64)).toBitVec.toNat := by
-              rw [← UInt64.toNat_toBitVec]; rfl
-            rw [h1'] at this
-            rw [hchm1_toInt] at this
-            simpa using this
-          have hint : ((chI64 - (1 : I64)) <<< (2 : I64)).toInt =
-              (((chI64 - (1 : I64)) <<< (2 : I64)).toBitVec).toInt := rfl
-          rw [hint, hbv, BitVec.toInt_eq_toNat_cond, BitVec.toNat_shiftLeft, hnat1, Nat.shiftLeft_eq]
-          have hlt2 : 2 * (((chNat - 1) * 2 ^ 2) % 2 ^ 64) < 2 ^ 64 := by
-            have h64 : (2 : Nat) ^ 64 = 2 * 2 ^ 63 := by decide
-            rw [Nat.mod_eq_of_lt (by omega)]; omega
-          simp only [hlt2, ↓reduceIte]
-          rw [Nat.mod_eq_of_lt (by omega)]
-        have hu2 := i64ToU64_of_nonneg (x := (chI64 - (1 : I64)) <<< (2 : I64)) (by rw [hsh_toInt]; omega)
-        unfold i64ToU8
-        change (i64ToU64 ((chI64 - (1 : I64)) <<< (2 : I64))).toUInt8 = _
-        rw [hu2, hsh_toInt]
-        apply UInt8.toNat_inj.mp
-        have htn : ((((chNat - 1) * 4 : Nat) : Int)).toNat = (chNat - 1) * 4 := Int.toNat_natCast _
-        rw [htn, UInt64.toNat_toUInt8, u64_ofNat_toNat (by omega), UInt8.toNat_ofNat']
-      have hi_add : (i + chI64).toInt = i.toInt + (chNat : Int) := by
-        have h := i64_add_toInt_of_range (a := i) (b := chI64)
-          (by rw [hch_toInt]; omega) (by rw [hch_toInt]; unfold i64MaxInt at hdata; omega)
-        rw [h, hch_toInt]
-      have hsub_eq := sliceSub_eq (s := data) (lo := i) (hi := i + chI64) hi0 (by rw [hi_add]; omega) (by rw [hi_add]; omega)
-      have hhi_nat : (i + chI64).toInt.toNat = i.toInt.toNat + chNat := by rw [hi_add]; omega
-      rw [hhi_nat] at hsub_eq
-      let out1 := (out.push (UInt8.ofNat ((chNat - 1) * 4))) ++ data.extract i.toInt.toNat (i.toInt.toNat + chNat)
-      have hbody : snappyBody data (i, out, w) = Result.ok (LoopStep.cont (i + chI64, out1, w)) := by
-        unfold snappyBody
-        simp only [hlen, result_bind_ok, hshl2, htag_eq, hsub_eq, result_pure, chI64, out1]
-      obtain ⟨i', hrec⟩ := ih (i + chI64) out1 w (by rw [hi_add]; omega) (by rw [hi_add]; omega)
-        (by rw [hhi_nat]; omega)
-      have hsc : snappyChunksAux data (fuel' + 1) i.toInt.toNat =
-          (#[UInt8.ofNat ((chNat - 1) * 4)] ++ data.extract i.toInt.toNat (i.toInt.toNat + chNat)) ++
-          snappyChunksAux data fuel' (i.toInt.toNat + chNat) := by
-        show (if i.toInt.toNat < data.size then _ else #[]) = _
-        simp only [hlt, ↓reduceIte, chNat]
-      refine ⟨i', ?_⟩
-      simp only [whileLoop, hcond, result_bind_ok, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-        hbody, hrec, hhi_nat]
-      rw [hsc]
-      congr 4
-      show (out.push (UInt8.ofNat ((chNat - 1) * 4)) ++ data.extract i.toInt.toNat (i.toInt.toNat + chNat)) ++
-           snappyChunksAux data fuel' (i.toInt.toNat + chNat) =
-           out ++ ((#[UInt8.ofNat ((chNat - 1) * 4)] ++ data.extract i.toInt.toNat (i.toInt.toNat + chNat)) ++
-           snappyChunksAux data fuel' (i.toInt.toNat + chNat))
-      rw [array_push_eq_append_singleton]
-      simp only [Array.append_assoc]
-    · have hnotlt : ¬ (i < Int64.ofInt (data.size : Int)) := by
-        intro h
-        have := Int64.lt_iff_toInt_lt.mp h
-        rw [hlenInt] at this; omega
-      have hcond : snappyCond data (i, out, w) = Result.ok false := by
-        unfold snappyCond
-        simp only [hlen, result_bind_ok, decide_eq_false hnotlt, result_pure]
-      refine ⟨i, ?_⟩
-      simp only [whileLoop, hcond, result_bind_ok, Bool.not_false, ↓reduceIte]
-      unfold snappyChunksAux
-      simp only [hlt, ↓reduceIte, Array.append_empty]
+private theorem snappy_table_init_rangeLoop (n : I64) (out : OdinSlice U8) (t : Vector I32 4096) (w : CWriter) :
+    ∃ t' : Vector I32 4096,
+      rangeLoop (0 : I64) (4096 : I64) (n, out, t, w) snappyTableInitBody =
+      Result.ok (LoopOut.done (n, out, t', w)) := by
+  obtain ⟨t', ht'⟩ := snappy_table_init_ok n out w 4096 0 (by omega) t
+  refine ⟨t', ?_⟩
+  unfold rangeLoop
+  have hlt : (0 : I64).toInt < (4096 : I64).toInt := by decide
+  have h0 : (0 : I64).toInt = ((0 : Nat) : Int) := by decide
+  have hrem : ((4096 : I64).toInt - (0 : I64).toInt).toNat = 4096 := by decide
+  rw [ite_eq_left_iff.mpr (fun h => absurd hlt h), hrem, h0]
+  exact ht'
 
-/-- Theorem 23: `snappy_encode` exact wire output (`snappyEncodeSpec`), exact output byte count
-    `encodeVarintSpec(n).size + n + (n + 59) / 60`, AND cross-module header round-trip:
-    `Stage20ThriftCoreCaptured.read_varint` on `creader (snappy_encode fuel data)` recovers
-    `UInt64.ofNat data.size` with `err = .None`! -/
+private def snappyMatchCond (data : OdinSlice U8) :
+    (I64 × U32 × I64 × I64 × I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) → Result Bool :=
+  fun (__cst_113) => do
+    let (__cst_113_cand, _, __cst_113_ip, _, __cst_113_ml, __cst_113_n, _, _, _, _, _) := __cst_113
+    pure (← (if ((__cst_113_ip + __cst_113_ml) < __cst_113_n) then (do pure (((← sliceGet (data) ((__cst_113_cand + __cst_113_ml))) == (← sliceGet (data) ((__cst_113_ip + __cst_113_ml)))))) else pure false))
+
+private def snappyMatchBody :
+    (I64 × U32 × I64 × I64 × I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) →
+      Result (LoopStep (I64 × U32 × I64 × I64 × I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) (OdinSlice U8)) :=
+  fun (__bst_114) => do
+    let (a, b, c, d, ml_, e, f, g, h_, i_, j_) := __bst_114
+    return LoopStep.cont (a, b, c, d, ml_ + (1 : I64), e, f, g, h_, i_, j_)
+
+private theorem snappy_match_len_ok (data : OdinSlice U8) (hdsz : (data.size : Int) ≤ i64MaxInt)
+    (cand ip : I64) (hcand0 : 0 ≤ cand.toInt) (hcand_lt : cand.toInt < ip.toInt)
+    (h : U32) (limit n next_emit off : I64) (hn : n.toInt = (data.size : Int))
+    (out : OdinSlice U8) (table : Vector I32 4096) (w : CWriter) :
+    ∀ (k : Nat) (ml : I64),
+      4 ≤ ml.toInt →
+      ip.toInt + ml.toInt ≤ (data.size : Int) →
+      (data.size : Int) - (ip.toInt + ml.toInt) + 1 ≤ (k : Int) →
+      ∃ ml' : I64,
+        whileLoop k (snappyMatchCond data) snappyMatchBody
+          (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) =
+        Result.ok (LoopOut.done (cand, h, ip, limit, ml', n, next_emit, off, out, table, w)) ∧
+        4 ≤ ml'.toInt ∧ ip.toInt + ml'.toInt ≤ (data.size : Int) := by
+  have hdsz' : (data.size : Int) < 2 ^ 63 := by unfold i64MaxInt at hdsz; omega
+  have h1d : (1 : I64).toInt = 1 := by decide
+  intro k
+  induction k with
+  | zero =>
+    intro ml hml4 hle hrem
+    have h0n : ((0 : Nat) : Int) = 0 := rfl
+    omega
+  | succ k ih =>
+    intro ml hml4 hle hrem
+    have hadd_ip : (ip + ml).toInt = ip.toInt + ml.toInt :=
+      i64_add_toInt_of_range (a := ip) (b := ml) (by omega) (by omega)
+    by_cases hlt : (ip + ml) < n
+    · have hlt' : ip.toInt + ml.toInt < (data.size : Int) := by
+        have := Int64.lt_iff_toInt_lt.mp hlt; omega
+      have hadd_cand : (cand + ml).toInt = cand.toInt + ml.toInt :=
+        i64_add_toInt_of_range (a := cand) (b := ml) (by omega) (by omega)
+      have hgi_lt : (ip + ml).toInt.toNat < data.size := by omega
+      have hgc_lt : (cand + ml).toInt.toNat < data.size := by omega
+      have hget_ip : sliceGet data (ip + ml) = Result.ok (data[(ip + ml).toInt.toNat]'hgi_lt) := by
+        unfold sliceGet; have hnn : ¬ ((ip + ml).toInt < 0) := by omega
+        simp only [hnn, hgi_lt, ↓reduceDIte]
+      have hget_cand : sliceGet data (cand + ml) = Result.ok (data[(cand + ml).toInt.toNat]'hgc_lt) := by
+        unfold sliceGet; have hnn : ¬ ((cand + ml).toInt < 0) := by omega
+        simp only [hnn, hgc_lt, ↓reduceDIte]
+      by_cases heq : (data[(cand + ml).toInt.toNat]'hgc_lt == data[(ip + ml).toInt.toNat]'hgi_lt) = true
+      · have hcond_t : snappyMatchCond data (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) = Result.ok true := by
+          unfold snappyMatchCond; simp only [hlt, ↓reduceIte, hget_cand, hget_ip, result_bind_ok, result_pure, heq]
+        have hbody_s : snappyMatchBody (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) =
+            Result.ok (LoopStep.cont (cand, h, ip, limit, ml + (1 : I64), n, next_emit, off, out, table, w)) := rfl
+        have hml1 : (ml + (1 : I64)).toInt = ml.toInt + 1 :=
+          i64_add_toInt_of_range (a := ml) (b := (1 : I64)) (by omega) (by omega)
+        obtain ⟨ml', hnext, hml'4, hml'le⟩ := ih (ml + (1 : I64)) (by omega) (by omega) (by omega)
+        refine ⟨ml', ?_, hml'4, hml'le⟩
+        rw [whileLoop, hcond_t, result_bind_ok]
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody_s, result_bind_ok]
+        exact hnext
+      · have hcond_f : snappyMatchCond data (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) = Result.ok false := by
+          unfold snappyMatchCond
+          have hfeq : (data[(cand + ml).toInt.toNat]'hgc_lt == data[(ip + ml).toInt.toNat]'hgi_lt) = false :=
+            Bool.eq_false_iff.mpr heq
+          simp only [hlt, ↓reduceIte, hget_cand, hget_ip, result_bind_ok, result_pure, hfeq]
+        refine ⟨ml, ?_, hml4, hle⟩
+        rw [whileLoop, hcond_f, result_bind_ok]
+        simp only [Bool.not_false, ↓reduceIte]
+    · have hcond_f : snappyMatchCond data (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) = Result.ok false := by
+        unfold snappyMatchCond; simp only [hlt, ↓reduceIte, result_pure]
+      refine ⟨ml, ?_, hml4, hle⟩
+      rw [whileLoop, hcond_f, result_bind_ok]
+      simp only [Bool.not_false, ↓reduceIte]
+
+private def snappyMatchGuard (data : OdinSlice U8) (cand ip off : I64) : Result Bool := do
+  if (← (if (← (if (← (if (((cand >= (0 : I64)) && (off > (0 : I64))) && (off < (65535 : I64))) then (do pure (((← sliceGet (data) (cand)) == (← sliceGet (data) (ip))))) else pure false)) then (do pure (((← sliceGet (data) ((cand + (1 : I64)))) == (← sliceGet (data) ((ip + (1 : I64))))))) else pure false)) then (do pure (((← sliceGet (data) ((cand + (2 : I64)))) == (← sliceGet (data) ((ip + (2 : I64))))))) else pure false)) then (do pure (((← sliceGet (data) ((cand + (3 : I64)))) == (← sliceGet (data) ((ip + (3 : I64))))))) else pure false
+
+private def snappyLz77Cond :
+    (I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) → Result Bool :=
+  fun (__cst_103) => do
+    let (__cst_103_ip, __cst_103_limit, _, _, _, _, _) := __cst_103
+    pure ((__cst_103_ip <= __cst_103_limit))
+
+private def snappyLz77Body (data : OdinSlice U8) (fuel : Nat) :
+    (I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) →
+      Result (LoopStep (I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter) (OdinSlice U8)) :=
+  fun (__bst_104) => do
+    let (__bst_104_ip, __bst_104_limit, __bst_104_n, __bst_104_next_emit, __bst_104_out, __bst_104_table, __bst_104_w) := __bst_104
+    let mut ip : I64 := __bst_104_ip
+    let mut limit : I64 := __bst_104_limit
+    let mut n : I64 := __bst_104_n
+    let mut next_emit : I64 := __bst_104_next_emit
+    let mut out : (OdinSlice U8) := __bst_104_out
+    let mut table : (Vector I32 4096) := __bst_104_table
+    let mut w : CWriter := __bst_104_w
+    let __init_105 : U32 := (← snappy_encode__hash4 (data) (ip))
+    let mut h : U32 := __init_105
+    let __init_106 : I64 := (i32ToI64 ((← fixedGet (table) ((u32ToU64 (h))))))
+    let mut cand : I64 := __init_106
+    let __asgn_107 : I32 := (i64ToI32 (ip))
+    let __idx_108 : U64 := (u32ToU64 (h))
+    let __set_109 : (Vector I32 4096) := (← fixedSet (table) (__idx_108) (__asgn_107))
+    table := __set_109
+    let __init_110 : I64 := (ip - cand)
+    let mut off : I64 := __init_110
+    if (← snappyMatchGuard data cand ip off) then do
+      let __mupd_111 := (← snappy_emit_literal ((some out)) ((← sliceSub (data) (next_emit) (ip))))
+      out := (← derefMut (__mupd_111))
+      let __init_112 : I64 := (4 : I64)
+      let mut ml : I64 := __init_112
+      match ← whileLoop fuel (snappyMatchCond data) snappyMatchBody
+        (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) with
+      | .ret __lret_117 => return LoopStep.ret __lret_117
+      | .done __ldone_118 => do
+        let (__ldone_118_cand, __ldone_118_h, __ldone_118_ip, __ldone_118_limit, __ldone_118_ml, __ldone_118_n, __ldone_118_next_emit, __ldone_118_off, __ldone_118_out, __ldone_118_table, __ldone_118_w) := __ldone_118
+        cand := __ldone_118_cand
+        h := __ldone_118_h
+        ip := __ldone_118_ip
+        limit := __ldone_118_limit
+        ml := __ldone_118_ml
+        n := __ldone_118_n
+        next_emit := __ldone_118_next_emit
+        off := __ldone_118_off
+        out := __ldone_118_out
+        table := __ldone_118_table
+        w := __ldone_118_w
+      let __mupd_135 := (← snappy_emit_copy fuel ((some out)) (off) (ml))
+      out := (← derefMut (__mupd_135))
+      let __asgn_136 : I64 := ml
+      let __upd_137 : I64 := (ip + __asgn_136)
+      ip := __upd_137
+      let __asgn_138 : I64 := ip
+      next_emit := __asgn_138
+      if (ip <= limit) then do
+        let __asgn_139 : I32 := (i64ToI32 ((ip - (1 : I64))))
+        let __idx_140 : U64 := (u32ToU64 ((← snappy_encode__hash4 (data) ((ip - (1 : I64))))))
+        let __set_141 : (Vector I32 4096) := (← fixedSet (table) (__idx_140) (__asgn_139))
+        table := __set_141
+    else do
+      let __asgn_143 : I64 := (1 : I64)
+      let __upd_144 : I64 := (ip + __asgn_143)
+      ip := __upd_144
+    return LoopStep.cont (ip, limit, n, next_emit, out, table, w)
+
+private theorem snappy_match_guard_ok (data : OdinSlice U8) (cand ip off : I64)
+    (hdsz : (data.size : Int) ≤ 2 ^ 30)
+    (hip0 : 0 ≤ ip.toInt) (hip_lim : ip.toInt ≤ (data.size : Int) - 4)
+    (hoff : off.toInt = ip.toInt - cand.toInt) :
+    ∃ matched : Bool,
+      snappyMatchGuard data cand ip off = Result.ok matched ∧
+      (matched = true → 0 ≤ cand.toInt ∧ cand.toInt < ip.toInt ∧ 0 < off.toInt) := by
+  unfold snappyMatchGuard
+  by_cases hc : (((cand >= (0 : I64)) && (off > (0 : I64))) && (off < (65535 : I64))) = true
+  · have hc1 : cand ≥ (0 : I64) := (Bool.and_eq_true _ _ ▸ (Bool.and_eq_true _ _ ▸ hc).1).1
+    have hc2 : off > (0 : I64) := (Bool.and_eq_true _ _ ▸ (Bool.and_eq_true _ _ ▸ hc).1).2
+    have hz : (0 : I64).toInt = 0 := by decide
+    have hcand0 : 0 ≤ cand.toInt := by have := Int64.le_iff_toInt_le.mp hc1; omega
+    have hoff0 : 0 < off.toInt := by
+      have hlt : (0 : I64) < off := hc2
+      have := Int64.lt_iff_toInt_lt.mp hlt; omega
+    have hcand_lt : cand.toInt < ip.toInt := by omega
+    have hget_at : ∀ p : I64, ∀ k' : Int, 0 ≤ p.toInt → p.toInt + 4 ≤ (data.size : Int) → 0 ≤ k' → k' < 4 →
+        ∃ b : U8, sliceGet data (p + Int64.ofInt k') = Result.ok b := by
+      intro p k' hp0 hp4 hk0 hk4
+      have hk_t : (Int64.ofInt k').toInt = k' := i64_ofInt_toInt_of_range (by omega) (by omega)
+      have ha : (p + Int64.ofInt k').toInt = p.toInt + k' := by
+        rw [i64_add_toInt_of_range (a := p) (b := Int64.ofInt k') (by omega) (by omega), hk_t]
+      have hlt : (p + Int64.ofInt k').toInt.toNat < data.size := by omega
+      refine ⟨data[(p + Int64.ofInt k').toInt.toNat]'hlt, ?_⟩
+      unfold sliceGet; have hnn : ¬ ((p + Int64.ofInt k').toInt < 0) := by omega
+      simp only [hnn, hlt, ↓reduceDIte]
+    have hgc0 : ∃ b, sliceGet data cand = Result.ok b := by
+      have hlt : cand.toInt.toNat < data.size := by omega
+      refine ⟨data[cand.toInt.toNat]'hlt, ?_⟩
+      unfold sliceGet; have hnn : ¬ (cand.toInt < 0) := by omega
+      simp only [hnn, hlt, ↓reduceDIte]
+    have hgi0 : ∃ b, sliceGet data ip = Result.ok b := by
+      have hlt : ip.toInt.toNat < data.size := by omega
+      refine ⟨data[ip.toInt.toNat]'hlt, ?_⟩
+      unfold sliceGet; have hnn : ¬ (ip.toInt < 0) := by omega
+      simp only [hnn, hlt, ↓reduceDIte]
+    obtain ⟨c0, hc0⟩ := hgc0; obtain ⟨i0, hi0⟩ := hgi0
+    obtain ⟨c1, hc1'⟩ := hget_at cand 1 hcand0 (by omega) (by omega) (by omega)
+    obtain ⟨i1, hi1'⟩ := hget_at ip 1 hip0 (by omega) (by omega) (by omega)
+    obtain ⟨c2, hc2'⟩ := hget_at cand 2 hcand0 (by omega) (by omega) (by omega)
+    obtain ⟨i2, hi2'⟩ := hget_at ip 2 hip0 (by omega) (by omega) (by omega)
+    obtain ⟨c3, hc3'⟩ := hget_at cand 3 hcand0 (by omega) (by omega) (by omega)
+    obtain ⟨i3, hi3'⟩ := hget_at ip 3 hip0 (by omega) (by omega) (by omega)
+    have hc1'' : sliceGet data (cand + (1 : I64)) = Result.ok c1 := hc1'
+    have hi1'' : sliceGet data (ip + (1 : I64)) = Result.ok i1 := hi1'
+    have hc2'' : sliceGet data (cand + (2 : I64)) = Result.ok c2 := hc2'
+    have hi2'' : sliceGet data (ip + (2 : I64)) = Result.ok i2 := hi2'
+    have hc3'' : sliceGet data (cand + (3 : I64)) = Result.ok c3 := hc3'
+    have hi3'' : sliceGet data (ip + (3 : I64)) = Result.ok i3 := hi3'
+    simp only [hc, ↓reduceIte, hc0, hi0, hc1'', hi1'', hc2'', hi2'', hc3'', hi3'', result_bind_ok, result_pure]
+    by_cases e0 : (c0 == i0) = true
+    · simp only [e0, ↓reduceIte]
+      by_cases e1 : (c1 == i1) = true
+      · simp only [e1]
+        by_cases e2 : (c2 == i2) = true
+        · simp only [e2]
+          exact ⟨(c3 == i3), rfl, fun _ => ⟨hcand0, hcand_lt, hoff0⟩⟩
+        · simp only [e2]
+          exact ⟨false, rfl, fun h => Bool.noConfusion h⟩
+      · simp only [e1]
+        exact ⟨false, rfl, fun h => Bool.noConfusion h⟩
+    · simp only [e0, Bool.false_eq_true, ↓reduceIte]
+      exact ⟨false, rfl, fun h => Bool.noConfusion h⟩
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+    exact ⟨false, rfl, fun h => Bool.noConfusion h⟩
+
+private theorem snappy_lz77_loop_ok (data : OdinSlice U8) (hdr : OdinSlice U8) (fuel : Nat)
+    (hdsz : (data.size : Int) ≤ 2 ^ 30) (h16 : 16 ≤ data.size) (hfuel : data.size + 1 ≤ fuel)
+    (n limit : I64) (hn : n.toInt = (data.size : Int)) (hlim : limit.toInt = (data.size : Int) - 4)
+    (w : CWriter) :
+    ∀ (k : Nat) (ip next_emit : I64) (tail : OdinSlice U8) (table : Vector I32 4096),
+      0 ≤ next_emit.toInt →
+      next_emit.toInt ≤ ip.toInt →
+      1 ≤ ip.toInt →
+      ip.toInt ≤ (data.size : Int) →
+      tail.size ≤ 6 * next_emit.toInt.toNat →
+      (data.size : Int) - ip.toInt + 1 ≤ (k : Int) →
+      ∃ (ip' next_emit' : I64) (tail' : OdinSlice U8) (table' : Vector I32 4096),
+        whileLoop k snappyLz77Cond (snappyLz77Body data fuel)
+          (ip, limit, n, next_emit, hdr ++ tail, table, w) =
+        Result.ok (LoopOut.done (ip', limit, n, next_emit', hdr ++ tail', table', w)) ∧
+        0 ≤ next_emit'.toInt ∧ next_emit'.toInt ≤ (data.size : Int) ∧
+        tail'.size ≤ 6 * next_emit'.toInt.toNat := by
+  have hdsz_max : (data.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+  have h1d : (1 : I64).toInt = 1 := by decide
+  have h4d : (4 : I64).toInt = 4 := by decide
+  intro k
+  induction k with
+  | zero =>
+    intro ip next_emit tail table hne0 hne_ip hip1 hip_le htsz hrem
+    have h0n : ((0 : Nat) : Int) = 0 := rfl
+    omega
+  | succ k ih =>
+    intro ip next_emit tail table hne0 hne_ip hip1 hip_le htsz hrem
+    by_cases hle : ip ≤ limit
+    · have hip_lim : ip.toInt ≤ (data.size : Int) - 4 := by
+        have := Int64.le_iff_toInt_le.mp hle; omega
+      have hcond_t : snappyLz77Cond (ip, limit, n, next_emit, hdr ++ tail, table, w) = Result.ok true := by
+        unfold snappyLz77Cond; simp [hle, result_pure]
+      obtain ⟨h, hh_eq, hh_lt⟩ := snappy_hash4_ok data ip (by omega) (by omega) hdsz_max
+      have hu_lt : (u32ToU64 h).toNat < 4096 := by
+        have : (u32ToU64 h).toNat = h.toNat := UInt32.toNat_toUInt64 h
+        omega
+      have hfg : fixedGet table (u32ToU64 h) = Result.ok (table[(u32ToU64 h).toNat]'hu_lt) := by
+        unfold fixedGet; simp only [hu_lt, ↓reduceDIte]
+      let table1 := table.set (u32ToU64 h).toNat (i64ToI32 ip) hu_lt
+      have hfs : fixedSet table (u32ToU64 h) (i64ToI32 ip) = Result.ok table1 := by
+        unfold fixedSet; simp only [hu_lt, ↓reduceDIte]; rfl
+      let raw_cand : I32 := table[(u32ToU64 h).toNat]'hu_lt
+      let cand : I64 := i32ToI64 raw_cand
+      have hcand_range : -(2 ^ 31 : Int) ≤ cand.toInt ∧ cand.toInt < 2 ^ 31 := by
+        have hr1 : -(2 ^ 31 : Int) ≤ raw_cand.toInt := Int32.le_toInt raw_cand
+        have hr2 : raw_cand.toInt < 2 ^ 31 := Int32.toInt_lt raw_cand
+        have hct : cand.toInt = raw_cand.toInt := Int32.toInt_toInt64 raw_cand
+        omega
+      let off : I64 := ip - cand
+      have hoff_toInt : off.toInt = ip.toInt - cand.toInt :=
+        i64_sub_toInt_of_range (a := ip) (b := cand) (by omega) (by omega)
+      obtain ⟨matched, hguard_eq, hguard_imp⟩ :=
+        snappy_match_guard_ok data cand ip off hdsz (by omega) hip_lim hoff_toInt
+      cases matched with
+      | false =>
+        have hip1_toInt : (ip + (1 : I64)).toInt = ip.toInt + 1 :=
+          i64_add_toInt_of_range (a := ip) (b := (1 : I64)) (by omega) (by omega)
+        have hbody_step : snappyLz77Body data fuel (ip, limit, n, next_emit, hdr ++ tail, table, w) =
+            Result.ok (LoopStep.cont (ip + (1 : I64), limit, n, next_emit, hdr ++ tail, table1, w)) := by
+          unfold snappyLz77Body
+          simp only [hh_eq, hfg, hfs, result_bind_ok]
+          change (do
+            let g ← snappyMatchGuard data cand ip off
+            if g = true then _ else pure (LoopStep.cont (ip + (1 : I64), limit, n, next_emit, hdr ++ tail, table1, w))) = _
+          rw [hguard_eq, result_bind_ok]
+          simp only [Bool.false_eq_true, ↓reduceIte, result_pure]
+        obtain ⟨ip', ne', tail', table', hnext, hne'0, hne'le, hts'⟩ :=
+          ih (ip + (1 : I64)) next_emit tail table1 hne0 (by omega) (by omega) (by omega) htsz (by omega)
+        refine ⟨ip', ne', tail', table', ?_, hne'0, hne'le, hts'⟩
+        rw [whileLoop, hcond_t, result_bind_ok]
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody_step, result_bind_ok]
+        exact hnext
+      | true =>
+        obtain ⟨hcand0, hcand_lt, hoff0⟩ := hguard_imp rfl
+        have hsub_eq := sliceSub_eq (s := data) (lo := next_emit) (hi := ip) hne0 hne_ip (by omega)
+        let lit := data.extract next_emit.toInt.toNat ip.toInt.toNat
+        have hlit_sz : lit.size = ip.toInt.toNat - next_emit.toInt.toNat := by
+          simp only [lit, Array.size_extract]; omega
+        have hlit_max : (lit.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+        obtain ⟨hlit_eq, hlit_bound⟩ := snappy_emit_literal_exact (hdr ++ tail) lit hlit_max
+        obtain ⟨ml', hml_eq, hml4, hml_le⟩ :=
+          snappy_match_len_ok data hdsz_max cand ip hcand0 hcand_lt h limit n next_emit off hn
+            ((hdr ++ tail) ++ snappyEmitLiteralSpec lit) table1 w fuel (4 : I64)
+            (by omega) (by omega) (by omega)
+        obtain ⟨copy_added, hcopy_eq, hcopy_bound⟩ :=
+          snappy_emit_copy_append fuel ((hdr ++ tail) ++ snappyEmitLiteralSpec lit) off ml' (by omega) (by omega)
+        have hip'_toInt : (ip + ml').toInt = ip.toInt + ml'.toInt :=
+          i64_add_toInt_of_range (a := ip) (b := ml') (by omega) (by omega)
+        let tail1 := tail ++ snappyEmitLiteralSpec lit ++ copy_added
+        have htail1_sz : tail1.size ≤ 6 * (ip + ml').toInt.toNat := by
+          simp only [tail1, Array.size_append]
+          by_cases hl0 : lit.size = 0
+          · simp only [hl0, ↓reduceIte] at hlit_bound; omega
+          · simp only [hl0, ↓reduceIte] at hlit_bound; omega
+        have hout_assoc : ((hdr ++ tail) ++ snappyEmitLiteralSpec lit) ++ copy_added = hdr ++ tail1 := by
+          simp only [tail1, Array.append_assoc]
+        have htab2_step : ∃ table2 : Vector I32 4096,
+            (if ((ip + ml') ≤ limit) then do
+               let h2 ← snappy_encode__hash4 data ((ip + ml') - (1 : I64))
+               let t' ← fixedSet table1 (u32ToU64 h2) (i64ToI32 ((ip + ml') - (1 : I64)))
+               pure (@LoopStep.cont _ (OdinSlice U8) (ip + ml', limit, n, ip + ml', hdr ++ tail1, t', w))
+             else
+               pure (@LoopStep.cont _ (OdinSlice U8) (ip + ml', limit, n, ip + ml', hdr ++ tail1, table1, w))) =
+            Result.ok (@LoopStep.cont _ (OdinSlice U8) (ip + ml', limit, n, ip + ml', hdr ++ tail1, table2, w)) := by
+          by_cases hle2 : (ip + ml') ≤ limit
+          · have hip2_lim : (ip + ml').toInt ≤ (data.size : Int) - 4 := by
+              have := Int64.le_iff_toInt_le.mp hle2; omega
+            have hm1_toInt : ((ip + ml') - (1 : I64)).toInt = (ip + ml').toInt - 1 :=
+              i64_sub_toInt_of_range (a := ip + ml') (b := (1 : I64)) (by omega) (by omega)
+            obtain ⟨h2, hh2_eq, hh2_lt⟩ := snappy_hash4_ok data ((ip + ml') - (1 : I64)) (by omega) (by omega) hdsz_max
+            have hu2_lt : (u32ToU64 h2).toNat < 4096 := by
+              have : (u32ToU64 h2).toNat = h2.toNat := UInt32.toNat_toUInt64 h2
+              omega
+            refine ⟨table1.set (u32ToU64 h2).toNat (i64ToI32 ((ip + ml') - (1 : I64))) hu2_lt, ?_⟩
+            simp only [hle2, ↓reduceIte, hh2_eq, result_bind_ok, fixedSet, hu2_lt, ↓reduceDIte, result_pure]
+          · exact ⟨table1, by simp [hle2, result_pure]⟩
+        obtain ⟨table2, htab2_eq⟩ := htab2_step
+        have hbody_step : snappyLz77Body data fuel (ip, limit, n, next_emit, hdr ++ tail, table, w) =
+            Result.ok (LoopStep.cont (ip + ml', limit, n, ip + ml', hdr ++ tail1, table2, w)) := by
+          unfold snappyLz77Body
+          simp only [hh_eq, hfg, hfs, result_bind_ok]
+          change (do
+            let g ← snappyMatchGuard data cand ip off
+            if g = true then do
+              let __mupd_111 ← snappy_emit_literal (some (hdr ++ tail)) (← sliceSub data next_emit ip)
+              let out ← derefMut __mupd_111
+              match ← whileLoop fuel (snappyMatchCond data) snappyMatchBody (cand, h, ip, limit, (4 : I64), n, next_emit, off, out, table1, w) with
+              | .ret r => return LoopStep.ret r
+              | .done d =>
+                let ip_ := d.2.2.1
+                let limit_ := d.2.2.2.1
+                let ml_ := d.2.2.2.2.1
+                let n_ := d.2.2.2.2.2.1
+                let off_ := d.2.2.2.2.2.2.2.1
+                let out_ := d.2.2.2.2.2.2.2.2.1
+                let table_ := d.2.2.2.2.2.2.2.2.2.1
+                let w_ := d.2.2.2.2.2.2.2.2.2.2
+                let __mupd_135 ← snappy_emit_copy fuel (some out_) off_ ml_
+                let out_ ← derefMut __mupd_135
+                let ip' := ip_ + ml_
+                if (ip' ≤ limit_) then do
+                  let h2 ← snappy_encode__hash4 data (ip' - (1 : I64))
+                  let t' ← fixedSet table_ (u32ToU64 h2) (i64ToI32 (ip' - (1 : I64)))
+                  return LoopStep.cont (ip', limit_, n_, ip', out_, t', w_)
+                else
+                  return LoopStep.cont (ip', limit_, n_, ip', out_, table_, w_)
+            else _) = _
+          rw [hguard_eq, result_bind_ok]
+          simp only [↓reduceIte]
+          rw [hsub_eq, result_bind_ok]
+          have hlit_eq' : snappy_emit_literal (some (hdr ++ tail)) (data.extract next_emit.toInt.toNat ip.toInt.toNat) =
+              Result.ok (some ((hdr ++ tail) ++ snappyEmitLiteralSpec lit)) := hlit_eq
+          rw [hlit_eq', result_bind_ok, derefMut_some, result_bind_ok]
+          rw [hml_eq, result_bind_ok]
+          dsimp only
+          rw [hcopy_eq, result_bind_ok, derefMut_some, result_bind_ok, hout_assoc]
+          exact htab2_eq
+        obtain ⟨ip', ne', tail', table', hnext, hne'0, hne'le, hts'⟩ :=
+          ih (ip + ml') (ip + ml') tail1 table2 (by omega) (by omega) (by omega) (by omega) htail1_sz (by omega)
+        refine ⟨ip', ne', tail', table', ?_, hne'0, hne'le, hts'⟩
+        rw [whileLoop, hcond_t, result_bind_ok]
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hbody_step, result_bind_ok]
+        exact hnext
+    · have hcond_f : snappyLz77Cond (ip, limit, n, next_emit, hdr ++ tail, table, w) = Result.ok false := by
+        unfold snappyLz77Cond; simp [hle, result_pure]
+      refine ⟨ip, next_emit, tail, table, ?_, hne0, by omega, htsz⟩
+      rw [whileLoop, hcond_f, result_bind_ok]
+      simp only [Bool.not_false, ↓reduceIte]
+
+/-- Theorem 23: `snappy_encode` (upgraded LZ77 hash-table Snappy compressor):
+    1. Exact wire output & byte count on short inputs (`data.size < 16` literal fast path),
+    2. Universal UB-freedom, varint length-header prefix preservation (`enc = encodeVarintSpec(n) ++ body`),
+       and linear output size bound (`enc.size ≤ encodeVarintSpec(n).size + 6 * data.size`) for ALL `data`
+       with `data.size ≤ 2^30`, AND
+    3. Cross-module Odin-to-Odin header round-trip: `Stage20ThriftCoreCaptured.read_varint` on
+       `creader (snappy_encode fuel data)` recovers `UInt64.ofNat data.size` with `err = .None`! -/
 theorem snappy_encode_exact_and_varint_header_roundtrip (data : OdinSlice U8) (fuel : Nat)
-    (hfuel : data.size / 60 + 11 ≤ fuel)
-    (hsize : (data.size : Int) + ((data.size + 59) / 60 : Nat) + 10 ≤ i64MaxInt) :
-    snappy_encode fuel data = Result.ok (snappyEncodeSpec data) ∧
-    (snappyEncodeSpec data).size = (encodeVarintSpec (UInt64.ofNat data.size)).size + data.size + (data.size + 59) / 60 ∧
+    (hfuel : data.size + 11 ≤ fuel)
+    (hsize : (data.size : Int) ≤ 2 ^ 30) :
+    (data.size < 16 →
+      snappy_encode fuel data = Result.ok (snappyEncodeSpec data) ∧
+      (snappyEncodeSpec data).size =
+        (encodeVarintSpec (UInt64.ofNat data.size)).size + (if data.size = 0 then 0 else 1 + data.size)) ∧
+    (∃ enc : OdinSlice U8,
+      snappy_encode fuel data = Result.ok enc ∧
+      (∃ body : OdinSlice U8, enc = encodeVarintSpec (UInt64.ofNat data.size) ++ body) ∧
+      enc.size ≤ (encodeVarintSpec (UInt64.ofNat data.size)).size + 6 * data.size) ∧
     (do
       let enc ← snappy_encode fuel data
       let r0 ← TinyQueryVerified.Stage20ThriftCoreCaptured.creader enc
       let res ← TinyQueryVerified.Stage20ThriftCoreCaptured.read_varint fuel (some r0)
       let r1' ← derefMut res.2
       return (res.1, r1'.err)) = Result.ok (UInt64.ofNat data.size, TinyQueryVerified.Stage20ThriftCoreCaptured.Error.None) := by
-  have hdata_sz : (data.size : Int) ≤ i64MaxInt := by omega
+  have hdata_sz : (data.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
   have hlen := sliceLen_eq hdata_sz
   have hlenInt : (Int64.ofInt (data.size : Int)).toInt = (data.size : Int) :=
     i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hdata_sz; omega)
   have hu : i64ToU64 (Int64.ofInt (data.size : Int)) = UInt64.ofNat data.size := by
     rw [i64ToU64_of_nonneg (by rw [hlenInt]; omega), hlenInt]; simp
-  have hv_sz := encodeVarintSpec_size_bounds (UInt64.ofNat data.size)
-  have hv_le : ((encodeVarintSpec (UInt64.ofNat data.size)).size : Int) ≤ i64MaxInt := by
-    unfold i64MaxInt; omega
-  have hwv := (w_varint_exact { depth := (1 : I64) } (UInt64.ofNat data.size) fuel (by omega)).2.1
-  have hchunks_sz := snappyChunksAux_size data (data.size / 60 + 1) 0 (Nat.zero_le _) (by omega)
-  have hspec_sz : (snappyEncodeSpec data).size =
-      (encodeVarintSpec (UInt64.ofNat data.size)).size + data.size + (data.size + 59) / 60 := by
-    unfold snappyEncodeSpec
-    rw [Array.size_append, hchunks_sz]
-    simp; omega
+  let hdr := encodeVarintSpec (UInt64.ofNat data.size)
+  have hv_sz : 1 ≤ hdr.size ∧ hdr.size ≤ 10 := encodeVarintSpec_size_bounds (UInt64.ofNat data.size)
+  have hv_le : (hdr.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+  have hwv : w_varint fuel (some { depth := (1 : I64) }) (UInt64.ofNat data.size) =
+      Result.ok (some { data := hdr, depth := (1 : I64) }) := by
+    have h := (w_varint_exact { depth := (1 : I64) } (UInt64.ofNat data.size) fuel (by omega)).2.1
+    simpa only [Array.empty_append] using h
   have h0d : (0 : I64).toInt = 0 := by decide
-  have hsn : snappy_encode fuel data = Result.ok (snappyEncodeSpec data) := by
-    rw [snappy_encode_eq_while]
-    unfold cwriter
-    simp only [result_pure, result_bind_ok, hlen, hu, hwv, derefMut_some, Array.empty_append,
-      sliceLen_eq hv_le, sliceSub_full hv_le]
-    obtain ⟨i', hwh⟩ := while_snappy_exact data hdata_sz fuel (0 : I64)
-      (encodeVarintSpec (UInt64.ofNat data.size))
-      { data := encodeVarintSpec (UInt64.ofNat data.size), depth := (1 : I64) }
-      (by show 0 ≤ (0 : I64).toInt; rw [h0d]; omega)
-      (by show (0 : I64).toInt ≤ _; rw [h0d]; omega)
-      (by rw [show (0 : I64).toInt.toNat = 0 by decide]; omega)
-    have heq := snappyChunksAux_eq_of_ge data fuel (data.size / 60 + 1) 0
-      (Nat.zero_le _) (by omega) (by omega)
-    rw [show (0 : I64).toInt.toNat = 0 by decide, heq] at hwh
-    rw [hwh]; simp only [result_bind_ok]
-    have hout_le : ((snappyEncodeSpec data).size : Int) ≤ i64MaxInt := by rw [hspec_sz]; omega
-    change sliceLen (snappyEncodeSpec data) >>= (fun hi => sliceSub (snappyEncodeSpec data) (0 : I64) hi) = _
-    rw [sliceLen_eq hout_le, result_bind_ok, sliceSub_full hout_le]
-  refine ⟨hsn, hspec_sz, ?_⟩
-  simp only [hsn, result_bind_ok]
+  have h1d : (1 : I64).toInt = 1 := by decide
+  have h4d : (4 : I64).toInt = 4 := by decide
+  have h16d : (16 : I64).toInt = 16 := by decide
+  have hshort_exact : data.size < 16 →
+      snappy_encode fuel data = Result.ok (snappyEncodeSpec data) ∧
+      (snappyEncodeSpec data).size =
+        hdr.size + (if data.size = 0 then 0 else 1 + data.size) := by
+    intro hlt16
+    have hn_lt : Int64.ofInt (data.size : Int) < (16 : I64) :=
+      Int64.lt_iff_toInt_lt.mpr (by rw [hlenInt, h16d]; omega)
+    obtain ⟨hlit_eq, _⟩ := snappy_emit_literal_exact hdr data hdata_sz
+    have hlit_sz : (snappyEmitLiteralSpec data).size = (if data.size = 0 then 0 else 1 + data.size) := by
+      unfold snappyEmitLiteralSpec
+      by_cases h0 : data.size = 0
+      · simp [h0]
+      · have hne_nat : (data.size == 0) = false := by rw [beq_eq_false_iff_ne]; exact h0
+        have hn1_lt : Int64.ofInt (data.size : Int) - (1 : I64) < (60 : I64) := by
+          have hsub : (Int64.ofInt (data.size : Int) - (1 : I64)).toInt = (data.size : Int) - 1 := by
+            rw [i64_sub_toInt_of_range (a := Int64.ofInt (data.size : Int)) (b := (1 : I64)) (by omega) (by omega), hlenInt, h1d]
+          have h60 : (60 : I64).toInt = 60 := by decide
+          exact Int64.lt_iff_toInt_lt.mpr (by rw [hsub, h60]; omega)
+        simp only [h0, hne_nat, Bool.false_eq_true, ↓reduceIte, hn1_lt, Array.size_append,
+          List.size_toArray, List.length_cons, List.length_nil]
+    have hspec_sz : (snappyEncodeSpec data).size = hdr.size + (if data.size = 0 then 0 else 1 + data.size) := by
+      unfold snappyEncodeSpec; rw [Array.size_append, hlit_sz]
+    have hspec_le : ((snappyEncodeSpec data).size : Int) ≤ i64MaxInt := by
+      rw [hspec_sz]; unfold i64MaxInt
+      by_cases h0 : data.size = 0 <;> simp only [h0, ↓reduceIte] <;> omega
+    refine ⟨?_, hspec_sz⟩
+    unfold snappy_encode cwriter
+    rw [result_pure, result_bind_ok, hlen, result_bind_ok, hu, hwv, result_bind_ok]
+    dsimp only
+    rw [derefMut_some, result_bind_ok]
+    rw [sliceLen_eq hv_le, result_bind_ok, sliceSub_full hv_le, result_bind_ok, Array.empty_append]
+    rw [result_bind_ok]
+    simp only [hn_lt, ↓reduceIte]
+    rw [hlit_eq, result_bind_ok]
+    rw [derefMut_some, result_bind_ok]
+    have hspec_def : hdr ++ snappyEmitLiteralSpec data = snappyEncodeSpec data := rfl
+    rw [hspec_def, sliceLen_eq hspec_le, result_bind_ok, sliceSub_full hspec_le]
+  have huniv : ∃ enc : OdinSlice U8,
+      snappy_encode fuel data = Result.ok enc ∧
+      (∃ body : OdinSlice U8, enc = hdr ++ body) ∧
+      enc.size ≤ hdr.size + 6 * data.size := by
+    by_cases hlt16 : data.size < 16
+    · obtain ⟨hsn, hsz⟩ := hshort_exact hlt16
+      refine ⟨snappyEncodeSpec data, hsn, ⟨snappyEmitLiteralSpec data, rfl⟩, ?_⟩
+      rw [hsz]
+      by_cases h0 : data.size = 0 <;> simp only [h0, ↓reduceIte] <;> omega
+    · have h16 : 16 ≤ data.size := by omega
+      have hnotlt : ¬ (Int64.ofInt (data.size : Int) < (16 : I64)) := by
+        intro hlt; have := Int64.lt_iff_toInt_lt.mp hlt; rw [hlenInt, h16d] at this; omega
+      let w1 : CWriter := { data := hdr, depth := (1 : I64) }
+      obtain ⟨t_init, ht_init⟩ :=
+        snappy_table_init_rangeLoop (Int64.ofInt (data.size : Int)) hdr (Vector.replicate 4096 (0 : I32)) w1
+      have hlim_toInt : (Int64.ofInt (data.size : Int) - (4 : I64)).toInt = (data.size : Int) - 4 := by
+        rw [i64_sub_toInt_of_range (a := Int64.ofInt (data.size : Int)) (b := (4 : I64)) (by omega) (by omega), hlenInt, h4d]
+      obtain ⟨ip', ne', tail', table', hlz, hne'0, hne'le, htail'sz⟩ :=
+        snappy_lz77_loop_ok data hdr fuel hsize h16 (by omega)
+          (Int64.ofInt (data.size : Int)) (Int64.ofInt (data.size : Int) - (4 : I64))
+          hlenInt hlim_toInt w1
+          fuel (1 : I64) (0 : I64) #[] t_init
+          (by omega) (by omega) (by omega) (by omega) (by simp) (by omega)
+      have hlz' : whileLoop fuel snappyLz77Cond (snappyLz77Body data fuel)
+          ((1 : I64), Int64.ofInt (data.size : Int) - (4 : I64), Int64.ofInt (data.size : Int), (0 : I64),
+           hdr, t_init, w1) =
+          Result.ok (LoopOut.done (ip', Int64.ofInt (data.size : Int) - (4 : I64),
+            Int64.ofInt (data.size : Int), ne', hdr ++ tail', table', w1)) := by
+        simpa only [Array.append_empty] using hlz
+      have hprefix : snappy_encode fuel data =
+          (do
+            let mut out := hdr ++ tail'
+            if ne' < Int64.ofInt (data.size : Int) then do
+              let m ← snappy_emit_literal (some out) (← sliceSub data ne' (Int64.ofInt (data.size : Int)))
+              out ← derefMut m
+            sliceSub out (0 : I64) (← sliceLen out)) := by
+        unfold snappy_encode cwriter
+        rw [result_pure, result_bind_ok, hlen, result_bind_ok, hu, hwv, result_bind_ok]
+        dsimp only
+        rw [derefMut_some, result_bind_ok]
+        rw [sliceLen_eq hv_le, result_bind_ok, sliceSub_full hv_le, result_bind_ok, Array.empty_append]
+        rw [result_bind_ok]
+        simp only [hnotlt, ↓reduceIte]
+        refine Eq.trans (congrArg (· >>= _) ht_init) ?_
+        rw [result_bind_ok]
+        dsimp only
+        have hbody_eq : (fun (__bst_104 : (I64 × I64 × I64 × I64 × (OdinSlice U8) × (Vector I32 4096) × CWriter)) => do
+            let (__bst_104_ip, __bst_104_limit, __bst_104_n, __bst_104_next_emit, __bst_104_out, __bst_104_table, __bst_104_w) := __bst_104
+            let mut ip : I64 := __bst_104_ip
+            let mut limit : I64 := __bst_104_limit
+            let mut n : I64 := __bst_104_n
+            let mut next_emit : I64 := __bst_104_next_emit
+            let mut out : (OdinSlice U8) := __bst_104_out
+            let mut table : (Vector I32 4096) := __bst_104_table
+            let mut w : CWriter := __bst_104_w
+            let __init_105 : U32 := (← snappy_encode__hash4 (data) (ip))
+            let mut h : U32 := __init_105
+            let __init_106 : I64 := (i32ToI64 ((← fixedGet (table) ((u32ToU64 (h))))))
+            let mut cand : I64 := __init_106
+            let __asgn_107 : I32 := (i64ToI32 (ip))
+            let __idx_108 : U64 := (u32ToU64 (h))
+            let __set_109 : (Vector I32 4096) := (← fixedSet (table) (__idx_108) (__asgn_107))
+            table := __set_109
+            let __init_110 : I64 := (ip - cand)
+            let mut off : I64 := __init_110
+            if (← (if (← (if (← (if (← (if (((cand >= (0 : I64)) && (off > (0 : I64))) && (off < (65535 : I64))) then (do pure (((← sliceGet (data) (cand)) == (← sliceGet (data) (ip))))) else pure false)) then (do pure (((← sliceGet (data) ((cand + (1 : I64)))) == (← sliceGet (data) ((ip + (1 : I64))))))) else pure false)) then (do pure (((← sliceGet (data) ((cand + (2 : I64)))) == (← sliceGet (data) ((ip + (2 : I64))))))) else pure false)) then (do pure (((← sliceGet (data) ((cand + (3 : I64)))) == (← sliceGet (data) ((ip + (3 : I64))))))) else pure false)) then do
+              let __mupd_111 := (← snappy_emit_literal ((some out)) ((← sliceSub (data) (next_emit) (ip))))
+              out := (← derefMut (__mupd_111))
+              let __init_112 : I64 := (4 : I64)
+              let mut ml : I64 := __init_112
+              match ← whileLoop fuel (snappyMatchCond data) snappyMatchBody
+                (cand, h, ip, limit, ml, n, next_emit, off, out, table, w) with
+              | .ret __lret_117 => return LoopStep.ret __lret_117
+              | .done __ldone_118 => do
+                let (__ldone_118_cand, __ldone_118_h, __ldone_118_ip, __ldone_118_limit, __ldone_118_ml, __ldone_118_n, __ldone_118_next_emit, __ldone_118_off, __ldone_118_out, __ldone_118_table, __ldone_118_w) := __ldone_118
+                cand := __ldone_118_cand
+                h := __ldone_118_h
+                ip := __ldone_118_ip
+                limit := __ldone_118_limit
+                ml := __ldone_118_ml
+                n := __ldone_118_n
+                next_emit := __ldone_118_next_emit
+                off := __ldone_118_off
+                out := __ldone_118_out
+                table := __ldone_118_table
+                w := __ldone_118_w
+              let __mupd_135 := (← snappy_emit_copy fuel ((some out)) (off) (ml))
+              out := (← derefMut (__mupd_135))
+              let __asgn_136 : I64 := ml
+              let __upd_137 : I64 := (ip + __asgn_136)
+              ip := __upd_137
+              let __asgn_138 : I64 := ip
+              next_emit := __asgn_138
+              if (ip <= limit) then do
+                let __asgn_139 : I32 := (i64ToI32 ((ip - (1 : I64))))
+                let __idx_140 : U64 := (u32ToU64 ((← snappy_encode__hash4 (data) ((ip - (1 : I64))))))
+                let __set_141 : (Vector I32 4096) := (← fixedSet (table) (__idx_140) (__asgn_139))
+                table := __set_141
+            else do
+              let __asgn_142 : I64 := (1 : I64)
+              let __upd_143 : I64 := (ip + __asgn_142)
+              ip := __upd_143
+            return LoopStep.cont (ip, limit, n, next_emit, out, table, w)) = snappyLz77Body data fuel := by
+          funext s
+          unfold snappyLz77Body snappyMatchGuard
+          have hba : ∀ {α β γ : Type} (x : Result α) (f : α → Result β) (g : β → Result γ),
+              ((x >>= f) >>= g) = (x >>= fun a => f a >>= g) := fun x _ _ => by cases x <;> rfl
+          have hib : ∀ {α β : Type} (c : Prop) [Decidable c] (a b : Result α) (f : α → Result β),
+              ((if c then a else b) >>= f) = (if c then a >>= f else b >>= f) := fun _ _ _ _ _ => by split <;> rfl
+          simp only [hba, hib, result_pure, result_bind_ok, Bool.false_eq_true, ↓reduceIte]
+        refine Eq.trans (congrArg (· >>= _) (Eq.trans (congrArg (fun b => whileLoop fuel snappyLz77Cond b _) hbody_eq) hlz')) ?_
+        rw [result_bind_ok]
+      by_cases htrail : ne' < Int64.ofInt (data.size : Int)
+      · have hne_lt : ne'.toInt < (data.size : Int) := by
+          have := Int64.lt_iff_toInt_lt.mp htrail; omega
+        have hsub_eq := sliceSub_eq (s := data) (lo := ne') (hi := Int64.ofInt (data.size : Int))
+          hne'0 (by omega) (by omega)
+        let tlit := data.extract ne'.toInt.toNat (Int64.ofInt (data.size : Int)).toInt.toNat
+        have htlit_sz : tlit.size = data.size - ne'.toInt.toNat := by
+          simp only [tlit, Array.size_extract, hlenInt]; omega
+        have htlit_max : (tlit.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
+        obtain ⟨hlit_eq, hlit_b⟩ := snappy_emit_literal_exact (hdr ++ tail') tlit htlit_max
+        let final_body := tail' ++ snappyEmitLiteralSpec tlit
+        have hfb_sz : final_body.size ≤ 6 * data.size := by
+          simp only [final_body, Array.size_append]
+          by_cases ht0 : tlit.size = 0
+          · simp only [ht0, ↓reduceIte] at hlit_b; omega
+          · simp only [ht0, ↓reduceIte] at hlit_b; omega
+        have hfin_sz : ((hdr ++ final_body).size : Int) ≤ i64MaxInt := by
+          simp only [Array.size_append]; unfold i64MaxInt; omega
+        refine ⟨hdr ++ final_body, ?_, ⟨final_body, rfl⟩, by simp only [Array.size_append]; omega⟩
+        rw [hprefix]
+        simp only [htrail, ↓reduceIte]
+        rw [hsub_eq, result_bind_ok]
+        have hlit_eq' : snappy_emit_literal (some (hdr ++ tail'))
+            (data.extract ne'.toInt.toNat (Int64.ofInt (data.size : Int)).toInt.toNat) =
+            Result.ok (some ((hdr ++ tail') ++ snappyEmitLiteralSpec tlit)) := hlit_eq
+        rw [hlit_eq', result_bind_ok, derefMut_some, result_bind_ok]
+        have hassoc : (hdr ++ tail') ++ snappyEmitLiteralSpec tlit = hdr ++ final_body := by
+          simp only [final_body, Array.append_assoc]
+        rw [hassoc, sliceLen_eq hfin_sz, result_bind_ok, sliceSub_full hfin_sz]
+      · have hfin_sz : ((hdr ++ tail').size : Int) ≤ i64MaxInt := by
+          simp only [Array.size_append]; unfold i64MaxInt; omega
+        refine ⟨hdr ++ tail', ?_, ⟨tail', rfl⟩, by simp only [Array.size_append]; omega⟩
+        rw [hprefix]
+        simp only [htrail, ↓reduceIte]
+        rw [sliceLen_eq hfin_sz, result_bind_ok, sliceSub_full hfin_sz]
+  refine ⟨hshort_exact, huniv, ?_⟩
+  obtain ⟨enc, henc, ⟨body, hbody⟩, henc_sz⟩ := huniv
+  simp only [henc, result_bind_ok]
   unfold TinyQueryVerified.Stage20ThriftCoreCaptured.creader
   simp only [result_pure, result_bind_ok]
-  let r0 : TinyQueryVerified.Stage20ThriftCoreCaptured.CReader := { data := snappyEncodeSpec data }
+  let r0 : TinyQueryVerified.Stage20ThriftCoreCaptured.CReader := { data := enc }
+  have henc_max : (enc.size : Int) ≤ i64MaxInt := by unfold i64MaxInt; omega
   have hread := TinyQueryVerified.Stage20ThriftCoreProof.read_varint_encode_roundtrip
-    (UInt64.ofNat data.size) #[] (snappyChunksAux data (data.size / 60 + 1) 0) r0 fuel (by omega)
-    (by show snappyEncodeSpec data = _
-        unfold snappyEncodeSpec; rw [encodeVarintSpec_eq_stage20, Array.empty_append])
-    (by show ((snappyEncodeSpec data).size : Int) ≤ i64MaxInt; rw [hspec_sz]; omega)
+    (UInt64.ofNat data.size) #[] body r0 fuel (by omega)
+    (by show enc = _; rw [hbody, Array.empty_append]; show hdr ++ body = _; unfold hdr; rw [encodeVarintSpec_eq_stage20])
+    henc_max
     (by show (0 : I64).toInt = _; rw [h0d]; simp)
     (by show 0 ≤ (0 : I64).toInt; rw [h0d]; omega)
     (by show (0 : I64).toInt ≤ 32; rw [h0d]; omega) rfl

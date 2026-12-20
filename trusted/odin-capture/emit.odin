@@ -61,7 +61,9 @@ lean_type_name :: proc(t: Odin_Type) -> string {
 		return t.name
 	case .HEAP_BYTE_SLICE: return "(Ptr × I64)"
 	case .HEAP_SCALAR_PTR: return "Ptr"
-	case .HEAP_I64_SLICE:  return "(Ptr × I64)"
+	case .HEAP_I64_SLICE:
+		if t.nullable { return "(Option Ptr × I64)" }
+		return "(Ptr × I64)"
 	case .SEP_HEAP:     return "SepHeap"
 	case .TUPLE:
 		if len(t.elems) == 0 { return "Unit" }
@@ -127,7 +129,9 @@ zero_value_lean :: proc(t: Odin_Type) -> string {
 		return fmt.tprintf("(Inhabited.default : %s)", t.name)
 	case .HEAP_BYTE_SLICE: return "((Inhabited.default : Ptr), (0 : I64))"
 	case .HEAP_SCALAR_PTR: return "(Inhabited.default : Ptr)"
-	case .HEAP_I64_SLICE:  return "((Inhabited.default : Ptr), (0 : I64))"
+	case .HEAP_I64_SLICE:
+		if t.nullable { return "((none : Option Ptr), (0 : I64))" }
+		return "((Inhabited.default : Ptr), (0 : I64))"
 	case .SEP_HEAP:     return "(Inhabited.default : SepHeap)"
 	case .TUPLE:
 		parts := make([]string, len(t.elems))
@@ -234,7 +238,7 @@ emit_lean :: proc(ctx: ^Capture_Ctx, module_name: string) -> string {
 					fmt.sbprintf(&sb, "  %s : %s := %s\n", lean_ident(fld.name), lean_type_name(fld.type), zero_value_lean(fld.type))
 				}
 			}
-			if sinfo.has_f64 || sinfo.has_opaque {
+			if sinfo.has_f64 || sinfo.has_opaque || sinfo.has_ro_ptr {
 				strings.write_string(&sb, "  deriving Repr, Inhabited\n\n")
 			} else {
 				strings.write_string(&sb, "  deriving DecidableEq, Repr, Inhabited\n\n")

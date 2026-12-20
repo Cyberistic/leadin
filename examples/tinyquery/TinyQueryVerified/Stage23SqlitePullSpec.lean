@@ -8,9 +8,9 @@ namespace TinyQueryVerified.Stage23SqlitePullSpec
 
 /-! # Pure Specifications & Witnesses for Stage 23 SQLite Pull-Query SQL Generation
 
-Pure reference models for all 10 captured procs from unmodified TinyQuery:
-- `dialect/dialect.odin`: `quote_char`, `is_reserved`, `quote_ident`
-- `renderer/shared.odin`: `quote_ident`, `tcat`, `quote_table`
+Pure reference models for all 16 captured procs from live TinyQuery:
+- `dialect/dialect.odin`: `quote_char`, `is_reserved`, `is_safe_ident`, `quote_ident_always`, `quote_ident`
+- `renderer/shared.odin`: `quote_ident`, `is_valid_func_ident`, `is_single_table_func`, `is_safe_col_defs`, `tcat`, `quote_qualified`, `quote_table`
 - `uop/types.odin`: `split_alias`
 - `runtime/sqlite/columns.odin`: `pull_query_where`, `pull_query`, `pull_query_range`
 -/
@@ -56,6 +56,18 @@ def firstByteIndexAux (s : OdinString) (c : U8) (i : Nat) : Nat → Option Nat
 def firstByteIndex (s : OdinString) (c : U8) : Option Nat :=
   firstByteIndexAux s c 0 s.size
 
+/-- Structural last index of a single byte `c` in `s`. -/
+def lastByteIndexAux (s : OdinString) (c : U8) : Nat → Option Nat
+  | 0 => none
+  | n + 1 =>
+    if h : n < s.size then
+      if s[n] == c then some n
+      else lastByteIndexAux s c n
+    else lastByteIndexAux s c n
+
+def lastByteIndex (s : OdinString) (c : U8) : Option Nat :=
+  lastByteIndexAux s c s.size
+
 /-- Structural first index of non-empty substring `sub` in `s`. -/
 def firstSubIndexAux (s sub : OdinString) (i : Nat) : Nat → Option Nat
   | 0 => none
@@ -76,6 +88,7 @@ def sBacktick : OdinString := #[(96 : U8)]
 def sDQuote : OdinString := #[(34 : U8)]
 def sLParen : OdinString := #[(40 : U8)]
 def sStar : OdinString := #[(42 : U8)]
+def sDot : OdinString := #[(46 : U8)]
 def sCommaSpace : OdinString := #[(44 : U8), (32 : U8)]
 def sSpaceAsSpace : OdinString := #[(32 : U8), (65 : U8), (83 : U8), (32 : U8)]
 def sSelectSpace : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (67 : U8), (84 : U8), (32 : U8)]
@@ -89,7 +102,10 @@ def sRowidBetween : OdinString :=
     (63 : U8), (49 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (63 : U8), (50 : U8)]
 def sSelectStarFromSpace : OdinString := sSelectSpace ++ sStar ++ sSpaceFromSpace
 
-/-! ## Pure Specifications for All 10 Procs -/
+/-! ## Pure Specifications for All 16 Procs -/
+
+def quoteCharByte (d : dialect_Dialect) : U8 :=
+  if d == .MYSQL then (96 : U8) else (34 : U8)
 
 def quoteCharSpec (d : dialect_Dialect) : OdinString :=
   if d == .MYSQL then sBacktick else sDQuote
@@ -97,11 +113,36 @@ def quoteCharSpec (d : dialect_Dialect) : OdinString :=
 def isReservedSpec (s : OdinString) : Bool :=
   dialect_RESERVED_WORDS.contains (asciiToUpperStr s)
 
+def isIdentStartByte (c : U8) : Bool :=
+  (c >= (97 : U8) && c <= (122 : U8)) ||
+  (c >= (65 : U8) && c <= (90 : U8)) ||
+  c == (95 : U8)
+
+def isIdentContByte (c : U8) : Bool :=
+  isIdentStartByte c || (c >= (48 : U8) && c <= (57 : U8))
+
+def isSafeIdentTail : List U8 → Bool
+  | [] => true
+  | c :: cs => isIdentContByte c && isSafeIdentTail cs
+
+def isSafeIdentSpec (s : OdinString) : Bool :=
+  match s.toList with
+  | [] => false
+  | c0 :: cs => isIdentStartByte c0 && isSafeIdentTail cs
+
+def escapeQuoteBytes (q : U8) : List U8 → List U8
+  | [] => []
+  | c :: cs =>
+    if c == q then q :: c :: escapeQuoteBytes q cs
+    else c :: escapeQuoteBytes q cs
+
+def quoteIdentAlwaysSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
+  let q := quoteCharByte d
+  (q :: escapeQuoteBytes q s.toList ++ [q]).toArray
+
 def quoteIdentSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
-  if isReservedSpec s then
-    let q := quoteCharSpec d
-    q ++ s ++ q
-  else s
+  if isSafeIdentSpec s && !isReservedSpec s then s
+  else quoteIdentAlwaysSpec s d
 
 def splitAliasSpec (name : OdinString) : OdinString × OdinString :=
   match firstSubIndex name sSpaceAsSpace with
@@ -115,24 +156,134 @@ def concatList : List OdinString → OdinString
 def tcatSpec (parts : OdinSlice OdinString) : OdinString :=
   concatList parts.toList
 
+def isAllowedTableFuncHead (head : OdinString) : Bool :=
+  head == (#[(114 : U8), (101 : U8), (97 : U8), (100 : U8), (95 : U8), (112 : U8), (97 : U8), (114 : U8), (113 : U8), (117 : U8), (101 : U8), (116 : U8)] : OdinString) ||
+  head == (#[(112 : U8), (97 : U8), (114 : U8), (113 : U8), (117 : U8), (101 : U8), (116 : U8), (95 : U8), (115 : U8), (99 : U8), (97 : U8), (110 : U8)] : OdinString) ||
+  head == (#[(114 : U8), (101 : U8), (97 : U8), (100 : U8), (95 : U8), (99 : U8), (115 : U8), (118 : U8)] : OdinString) ||
+  head == (#[(114 : U8), (101 : U8), (97 : U8), (100 : U8), (95 : U8), (99 : U8), (115 : U8), (118 : U8), (95 : U8), (97 : U8), (117 : U8), (116 : U8), (111 : U8)] : OdinString) ||
+  head == (#[(114 : U8), (101 : U8), (97 : U8), (100 : U8), (95 : U8), (106 : U8), (115 : U8), (111 : U8), (110 : U8)] : OdinString) ||
+  head == (#[(114 : U8), (97 : U8), (110 : U8), (103 : U8), (101 : U8)] : OdinString) ||
+  head == (#[(103 : U8), (101 : U8), (110 : U8), (101 : U8), (114 : U8), (97 : U8), (116 : U8), (101 : U8), (95 : U8), (115 : U8), (101 : U8), (114 : U8), (105 : U8), (101 : U8), (115 : U8)] : OdinString) ||
+  head == (#[(117 : U8), (110 : U8), (110 : U8), (101 : U8), (115 : U8), (116 : U8)] : OdinString) ||
+  head == (#[(106 : U8), (115 : U8), (111 : U8), (110 : U8), (95 : U8), (101 : U8), (97 : U8), (99 : U8), (104 : U8)] : OdinString) ||
+  head == (#[(106 : U8), (115 : U8), (111 : U8), (110 : U8), (95 : U8), (116 : U8), (114 : U8), (101 : U8), (101 : U8)] : OdinString) ||
+  head == (#[(100 : U8), (117 : U8), (99 : U8), (107 : U8), (100 : U8), (98 : U8), (95 : U8), (116 : U8), (97 : U8), (98 : U8), (108 : U8), (101 : U8), (115 : U8)] : OdinString) ||
+  head == (#[(116 : U8), (105 : U8), (110 : U8), (121 : U8), (113 : U8), (117 : U8), (101 : U8), (114 : U8), (121 : U8), (95 : U8), (115 : U8), (116 : U8), (97 : U8), (116 : U8), (117 : U8), (115 : U8)] : OdinString)
+
+def scanTableFuncArgs (s : OdinString) (i depth : Nat) (inStr : Bool) : Bool :=
+  if h : i < s.size then
+    let c := s[i]
+    if inStr then
+      if c == (39 : U8) then
+        if h2 : i + 1 < s.size then
+          if s[i + 1] == (39 : U8) then
+            scanTableFuncArgs s (i + 2) depth true
+          else
+            scanTableFuncArgs s (i + 1) depth false
+        else
+          scanTableFuncArgs s (i + 1) depth false
+      else
+        scanTableFuncArgs s (i + 1) depth true
+    else if c == (39 : U8) then
+      scanTableFuncArgs s (i + 1) depth true
+    else if c == (59 : U8) then false
+    else if c == (45 : U8) && (if h2 : i + 1 < s.size then s[i + 1] == (45 : U8) else false) then false
+    else if c == (47 : U8) && (if h2 : i + 1 < s.size then s[i + 1] == (42 : U8) else false) then false
+    else if c == (40 : U8) then
+      scanTableFuncArgs s (i + 1) (depth + 1) false
+    else if c == (41 : U8) then
+      if depth == 0 then false
+      else
+        let depth' := depth - 1
+        if depth' == 0 && i != s.size - 1 then false
+        else scanTableFuncArgs s (i + 1) depth' false
+    else
+      scanTableFuncArgs s (i + 1) depth false
+  else
+    !inStr && depth == 0
+termination_by s.size - i
+
+def isSingleTableFuncSpec (s : OdinString) : Bool :=
+  let trimmed := odinStringTrimSpace s
+  match firstByteIndex trimmed (40 : U8) with
+  | none => false
+  | some lp =>
+    if lp == 0 then false
+    else if hlast : trimmed.size - 1 < trimmed.size then
+      if trimmed[trimmed.size - 1] != (41 : U8) then false
+      else
+        let head0 := asciiToLowerStr (trimmed.extract 0 lp)
+        let (validPrefix, head) :=
+          match lastByteIndex head0 (46 : U8) with
+          | none => (true, head0)
+          | some dot => (isSafeIdentSpec (head0.extract 0 dot), head0.extract (dot + 1) head0.size)
+        if !validPrefix then false
+        else if !isAllowedTableFuncHead head then false
+        else scanTableFuncArgs trimmed lp 0 false
+    else false
+
+def scanSafeColDefs (s : OdinString) (i depth : Nat) : Bool :=
+  if h : i < s.size then
+    let c := s[i]
+    if c == (0 : U8) || c == (59 : U8) || c == (39 : U8) || c == (34 : U8) then false
+    else if c == (45 : U8) && (if h2 : i + 1 < s.size then s[i + 1] == (45 : U8) else false) then false
+    else if c == (47 : U8) && (if h2 : i + 1 < s.size then s[i + 1] == (42 : U8) else false) then false
+    else if c == (40 : U8) then
+      scanSafeColDefs s (i + 1) (depth + 1)
+    else if c == (41 : U8) then
+      if depth == 0 then false
+      else
+        let depth' := depth - 1
+        if depth' == 0 && i != s.size - 1 then false
+        else scanSafeColDefs s (i + 1) depth'
+    else
+      scanSafeColDefs s (i + 1) depth
+  else
+    depth == 0
+termination_by s.size - i
+
+def isSafeColDefsSpec (s : OdinString) : Bool :=
+  if h : 2 ≤ s.size then
+    if s[0] != (40 : U8) || s[s.size - 1] != (41 : U8) then false
+    else scanSafeColDefs s 0 0
+  else false
+
+def quoteQualifiedPartSpec (p : OdinString) (d : dialect_Dialect) : OdinString :=
+  if p == sStar then sStar else quoteIdentSpec p d
+
+def joinQuotedPartsList (d : dialect_Dialect) : List OdinString → OdinString
+  | [] => #[]
+  | [p] => quoteQualifiedPartSpec p d
+  | p :: q :: rest => quoteQualifiedPartSpec p d ++ sDot ++ joinQuotedPartsList d (q :: rest)
+
+def quoteQualifiedSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
+  if s == sStar then sStar
+  else if !(firstSubIndex s sDot).isSome then quoteIdentSpec s d
+  else
+    let parts := odinStringSplitLoop s sDot 0 0 #[] (s.size + 1)
+    joinQuotedPartsList d parts.toList
+
 def quoteTableSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
   let (body, alias) := splitAliasSpec s
-  if (firstSubIndex body sLParen).isSome then
+  if isSingleTableFuncSpec body then
     if alias == #[] then
       body
     else
       match firstByteIndex alias (40 : U8) with
       | some i =>
-        let col_defs := alias.extract i alias.size
-        let alias' := odinStringTrimSpace (alias.extract 0 i)
-        body ++ sSpaceAsSpace ++ quoteIdentSpec alias' d ++ col_defs
+        let tail := alias.extract i alias.size
+        if isSafeColDefsSpec tail then
+          let alias' := odinStringTrimSpace (alias.extract 0 i)
+          body ++ sSpaceAsSpace ++ quoteIdentSpec alias' d ++ tail
+        else
+          body ++ sSpaceAsSpace ++ quoteIdentSpec alias d
       | none =>
         body ++ sSpaceAsSpace ++ quoteIdentSpec alias d
   else
     if alias == #[] then
-      quoteIdentSpec body d
+      quoteQualifiedSpec body d
     else
-      quoteIdentSpec body d ++ sSpaceAsSpace ++ quoteIdentSpec alias d
+      quoteQualifiedSpec body d ++ sSpaceAsSpace ++ quoteIdentSpec alias d
 
 def joinQuotedColsList : List OdinString → OdinString
   | [] => #[]
@@ -167,7 +318,7 @@ def pullQueryRangeSpec (pulled : OdinSlice OdinString) (table alias narrow : Odi
 
 /-- Exact size budget needed so every intermediate `odinStringConcatenate` / `sliceLen` stays ≤ `i64MaxInt`. -/
 def pullWhereSizeBudget (pulled : OdinSlice OdinString) (table alias predicate : OdinString) : Nat :=
-  (pullColsSpec pulled).size + table.size + alias.size + predicate.size + 64
+  (pullColsSpec pulled).size + 3 * table.size + 2 * alias.size + predicate.size + 64
 
 /-! ## Concrete ASCII Test & Bug Counterexample Witnesses -/
 
@@ -262,5 +413,17 @@ def wLowerAs : OdinString := #[(117 : U8), (115 : U8), (101 : U8), (114 : U8), (
 def wParamNarrow : OdinString := #[(120 : U8), (32 : U8), (61 : U8), (32 : U8), (63 : U8), (49 : U8)]
 -- 'SELECT id FROM t WHERE x = ?1 AND rowid BETWEEN ?1 AND ?2'
 def wParamCollisionSql : OdinString := #[(83 : U8), (69 : U8), (76 : U8), (69 : U8), (67 : U8), (84 : U8), (32 : U8), (105 : U8), (100 : U8), (32 : U8), (70 : U8), (82 : U8), (79 : U8), (77 : U8), (32 : U8), (116 : U8), (32 : U8), (87 : U8), (72 : U8), (69 : U8), (82 : U8), (69 : U8), (32 : U8), (120 : U8), (32 : U8), (61 : U8), (32 : U8), (63 : U8), (49 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (114 : U8), (111 : U8), (119 : U8), (105 : U8), (100 : U8), (32 : U8), (66 : U8), (69 : U8), (84 : U8), (87 : U8), (69 : U8), (69 : U8), (78 : U8), (32 : U8), (63 : U8), (49 : U8), (32 : U8), (65 : U8), (78 : U8), (68 : U8), (32 : U8), (63 : U8), (50 : U8)]
+
+-- Fix 4 & 5: Hardened quoting witnesses for live TinyQuery (`dialect.quote_ident` + `renderer.quote_table`)
+-- '"my col"'
+def wSpaceColQuoted : OdinString := sDQuote ++ wSpaceCol ++ sDQuote
+-- '"a""b"'
+def wQuoteColQuoted : OdinString := #[(34 : U8), (97 : U8), (34 : U8), (34 : U8), (98 : U8), (34 : U8)]
+-- '"x; DROP TABLE t--"'
+def wSqliColQuoted : OdinString := sDQuote ++ wSqliCol ++ sDQuote
+-- '"select(1)"'
+def wParenTableQuoted : OdinString := sDQuote ++ wParenTable ++ sDQuote
+-- '"t; DROP TABLE x(--"'
+def wParenSqliTableQuoted : OdinString := sDQuote ++ wParenSqliTable ++ sDQuote
 
 end TinyQueryVerified.Stage23SqlitePullSpec

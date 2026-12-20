@@ -1344,11 +1344,37 @@ theorem read_binary_roundtrip (payload prefixBytes rest : Array U8)
           (prefixBytes ++ encodeVarint (UInt64.ofNat payload.size)).size = j := by
         rw [Array.size_append]; omega
       simp only [hsub]
+  have hskip_steps2 : r2.skip_depth = r1.skip_depth ∧ r2.steps = r1.steps := by
+    have hrb' := hrb
+    unfold read_bytes at hrb'
+    by_cases hneg : (u64ToI64 (UInt64.ofNat payload.size)) < (0 : I64)
+    · simp only [hneg, ↓reduceIte, result_pure, result_bind_ok, cfail_some_eq] at hrb'
+      cases hrb'; by_cases he : r1.err = Error.None <;> simp [he]
+    · simp only [hneg, ↓reduceIte, result_pure, result_bind_ok] at hrb'
+      have hlen1 : sliceLen r1.data = Result.ok (Int64.ofInt (r1.data.size : Int)) :=
+        sliceLen_eq hv1.1
+      simp only [derefMut_some, hlen1, result_bind_ok] at hrb'
+      split at hrb' <;> (try simp only [result_bind_ok] at hrb')
+      · simp only [cfail_some_eq] at hrb'
+        cases hrb'; by_cases he : r1.err = Error.None <;> simp [he]
+      · split at hrb' <;> (try simp only [result_bind_ok] at hrb')
+        · simp only [cfail_some_eq] at hrb'
+          cases hrb'; by_cases he : r1.err = Error.None <;> simp [he]
+        · split at hrb' <;> (try simp only [result_bind_ok] at hrb')
+          · simp only [cfail_some_eq] at hrb'
+            cases hrb'; by_cases he : r1.err = Error.None <;> simp [he]
+          · cases hsub : sliceSub r1.data r1.pos (r1.pos + u64ToI64 (UInt64.ofNat payload.size)) with
+            | ub m => rw [hsub, result_bind_ub] at hrb'; cases hrb'
+            | ok sl =>
+              simp only [hsub, result_bind_ok] at hrb'
+              cases hrb'; exact ⟨rfl, rfl⟩
   have hr2_eq : r2 = { r with pos := Int64.ofInt ((prefixBytes.size + (encodeBinary payload).size : Nat) : Int) } := by
     cases r2
     cases r
-    simp only [CReader.mk.injEq] at hdata2 hdep2 hlast2 hr2_err hr2_msg ⊢
-    refine ⟨hdata2, ?_, hlast2, hdep2, hr2_err, hr2_msg⟩
+    have hsk : _ := hskip_steps2.1
+    have hst : _ := hskip_steps2.2
+    simp only [CReader.mk.injEq] at hdata2 hdep2 hlast2 hr2_err hr2_msg hsk hst ⊢
+    refine ⟨hdata2, ?_, hlast2, hdep2, hsk, hst, hr2_err, hr2_msg⟩
     apply Int64.toInt_inj.mp
     rw [hr2_pos, hr1_pos, hn_toInt]
     unfold encodeBinary
@@ -1360,11 +1386,20 @@ theorem read_binary_roundtrip (payload prefixBytes rest : Array U8)
       unfold i64MaxInt at hsize
       omega)]
     omega
+  have hrl : read_len fuel (some r) = Result.ok (u64ToI64 (UInt64.ofNat payload.size), some r1) := by
+    unfold read_len
+    have hnot_gt : ¬ (UInt64.ofNat payload.size > i64ToU64 (Int64.ofInt i64MaxInt)) := by
+      rw [gt_iff_lt, UInt64.lt_iff_toNat_lt]
+      have hmax_nat : (i64ToU64 (Int64.ofInt i64MaxInt)).toNat = 2 ^ 63 - 1 := by decide
+      have hpay_nat : (UInt64.ofNat payload.size).toNat = payload.size :=
+        u64_ofNat_toNat (by unfold i64MaxInt at hpay_le; omega)
+      rw [hmax_nat, hpay_nat]
+      unfold i64MaxInt at hpay_le
+      omega
+    simp only [hvar, result_bind_ok, derefMut_some, herr, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hnot_gt, result_pure]
+    simp only [r1, herr]
   unfold read_binary
-  simp only [hvar, result_bind_ok]
-  change (do let __mcall_33 ← read_bytes (some r1) (u64ToI64 (UInt64.ofNat payload.size))
-             pure (__mcall_33.1, __mcall_33.2)) = _
-  rw [hrb, result_bind_ok, result_pure, hbs_payload, hr2_eq]
+  simp only [hrl, result_bind_ok, hrb, result_pure, hbs_payload, hr2_eq]
 
 /-- Theorem 14 (FIX-CORRECTNESS for former Stage 20 `read_binary` 9-byte overflow UB bug):
     `read_binary` cleanly rejects BOTH ordinary truncated payloads AND the 9-byte attacker-controlled

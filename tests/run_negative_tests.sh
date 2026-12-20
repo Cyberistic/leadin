@@ -580,7 +580,7 @@ echo "PASS [pos_for_post_continue]: captured cleanly with post-update before Loo
 
 # 15. Stage 28 guards: make([]T, n), delete(local_slice), Proc_Group, fixed-array arr[:] mut writeback
 expect_capture_reject "neg_make_dyn" "bad_make_dyn" \
-  "make() only supports plain slice types []T (fail-closed)"
+  "make() only supports plain slice []T or [dynamic]T types (fail-closed)"
 expect_capture_reject "neg_make_bad_alloc" "bad_make_bad_alloc" \
   "make() allocator argument must be context.allocator, context.temp_allocator, or an erased allocator parameter (fail-closed)"
 expect_capture_reject "neg_make_opaque_elem" "bad_make_opaque_elem" \
@@ -665,5 +665,207 @@ expect_capture_reject "neg_sizeof_callee_shadowed" "bad_sizeof_callee_shadowed" 
   "shadowed size_of identifier is unsupported (fail-closed)"
 expect_capture_reject "neg_rec_ptr_mut_alias" "bad_rec_ptr_mut_alias" \
   "recursive struct pointer parameter with mutable pointer/slice parameter is unsupported (aliasing fail-closed)"
+
+# 19. Stage 30 Track 1 guards: acyclic read-only ^OtherStruct fields & local x := &e
+expect_capture_reject "neg_ro_ptr_cycle" "bad_ro_ptr_cycle" \
+  "recursive struct 'CycA' is unsupported"
+expect_capture_reject "neg_ro_ptr_to_rec" "bad_ro_ptr_to_rec" \
+  "read-only pointer field 'HasRecPtrField.rec' to self-recursive struct 'RecNode' is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_mut_alias" "bad_ro_ptr_mut_alias" \
+  "read-only pointer struct parameter with mutable pointer/slice parameter is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_ro_ptr_mut_field" "bad_ro_ptr_mut_field" \
+  "mutation of read-only pointer struct is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_ptr_eq" "bad_ro_ptr_ptr_eq" \
+  "pointer equality only supports nil checks"
+expect_capture_reject "neg_ro_ptr_struct_eq" "bad_ro_ptr_struct_eq" \
+  "comparison on type containing read-only pointer field is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_construct" "bad_ro_ptr_construct" \
+  "constructing literal with read-only pointer fields is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_sizeof" "bad_ro_ptr_sizeof" \
+  "size_of on opaque/recursive/heap struct 'OuterRo' is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_return" "bad_ro_ptr_return" \
+  "returning read-only pointer struct type is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_addr_non_decl" "bad_ro_addr_non_decl" \
+  "unsupported unary operator '&'"
+expect_capture_reject "neg_ro_addr_mut_container" "bad_ro_addr_mut_container" \
+  "cannot take read-only address of mutated container 'arr' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_slice_alias_mut" "bad_ro_addr_slice_alias_mut" \
+  "cannot take read-only address of mutated container 'w' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_mut_elem" "bad_ro_addr_mut_elem" \
+  "cannot take read-only address of mutated container 'items' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_escape_copy" "bad_ro_addr_escape_copy" \
+  "cannot copy local read-only address-of binding (fail-closed)"
+expect_capture_reject "neg_ro_addr_escape_call" "bad_ro_addr_escape_call" \
+  "cannot take read-only address of mutated container 'items' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_escape_ret" "bad_ro_addr_escape_ret" \
+  "cannot return local read-only address-of binding (fail-closed)"
+expect_capture_reject "neg_ro_addr_ptr_eq" "bad_ro_addr_ptr_eq" \
+  "pointer equality only supports nil checks"
+expect_capture_reject "neg_ro_addr_in_mut_proc" "bad_ro_addr_in_mut_proc" \
+  "read-only local address-of binding is unsupported in mutating procedure (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_ternary_alias_mut" "bad_ro_addr_ternary_alias_mut" \
+  "cannot take read-only address of mutated container 'w' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_assign_alias_mut" "bad_ro_addr_assign_alias_mut" \
+  "cannot take read-only address of mutated container 'w' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_complit_alias_mut" "bad_ro_addr_complit_alias_mut" \
+  "cannot take read-only address of mutated container 'w' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_addr_range_alias_mut" "bad_ro_addr_range_alias_mut" \
+  "cannot take read-only address of mutated container 'w' (aliasing fail-closed)"
+expect_capture_reject "neg_ro_ptr_single_slice_alias_mut" "bad_ro_ptr_single_slice_alias_mut" \
+  "mutation of read-only pointer struct is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_dual_slice_alias_mut" "bad_ro_ptr_dual_slice_alias_mut" \
+  "mutation of read-only pointer struct is unsupported (fail-closed)"
+expect_capture_reject "neg_ro_ptr_call_mut_slice" "bad_ro_ptr_call_mut_slice" \
+  "mutation of read-only pointer struct is unsupported (fail-closed)"
+
+# 20. Stage 30 Track 2 guards: make([dynamic]T), clear(&dyn), [dynamic]T return, ^[dynamic]T[:], ro multi-ptr
+expect_capture_reject "neg_make_dyn_opaque" "bad_make_dyn_opaque" \
+  "unsupported element type in make([dynamic]T, ...) (fail-closed)"
+expect_capture_reject "neg_make_dyn_bad_alloc" "bad_make_dyn_bad_alloc" \
+  "make() allocator argument must be context.allocator, context.temp_allocator, or an erased allocator parameter (fail-closed)"
+expect_capture_reject "neg_make_dyn_5args" "bad_make_dyn_5args" \
+  "make([dynamic]T, ...) supports at most 4 arguments (fail-closed)"
+expect_capture_reject "neg_make_dyn_u64_len" "bad_make_dyn_u64_len" \
+  "make([dynamic]T, ...) length argument must be a lossless i64-representable integer (fail-closed)"
+expect_capture_reject "neg_make_dyn_u64_cap" "bad_make_dyn_u64_cap" \
+  "make([dynamic]T, ...) capacity argument must be a lossless i64-representable integer (fail-closed)"
+expect_capture_reject "neg_make_dyn_bool_len" "bad_make_dyn_bool_len" \
+  "make([dynamic]T, ...) length argument must be a lossless i64-representable integer (fail-closed)"
+expect_capture_reject "neg_make_dyn_cap_obs" "bad_make_dyn_cap_obs" \
+  "requested procedure 'cap' not found"
+expect_reject "neg_make_dyn_sep_heap" "make() is unsupported in sep-heap mode (fail-closed)" \
+  "$LEADIN" capture tests/negative/neg_guards.odin --profile=sep-heap --procs=bad_make_dyn_cap_obs --module=NegSepDyn --out="$GUARD_OUT"
+expect_capture_reject "neg_dyn_alias_copy" "bad_dyn_alias_copy" \
+  "aliasing copy of dynamic array into a new local is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_return_slice" "bad_dyn_return_slice" \
+  "dynamic array return requires an owned [dynamic]T value (fail-closed)"
+expect_capture_reject "neg_dyn_return_field" "bad_dyn_return_field" \
+  "dynamic array return requires an owned [dynamic]T value (fail-closed)"
+expect_capture_reject "neg_clear_non_addr" "bad_clear_non_addr" \
+  "clear() only supports address of a local mutable dynamic array &v (fail-closed)"
+expect_capture_reject "neg_clear_slice" "bad_clear_slice" \
+  "clear() only supports address of a local mutable dynamic array &v (fail-closed)"
+expect_capture_reject "neg_clear_param_ptr" "bad_clear_param_ptr" \
+  "clear() only supports address of a local mutable dynamic array &v (fail-closed)"
+expect_capture_reject "neg_ptr_dyn_slice_store" "bad_ptr_dyn_slice_store" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ptr_write" "bad_multi_ptr_write" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ptr_slice_alias" "bad_multi_ptr_slice_alias" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ptr_nested_mut" "bad_multi_ptr_nested_mut" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ptr_eq" "bad_multi_ptr_eq" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ptr_addr" "bad_multi_ptr_addr" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ptr_call_escape" "bad_multi_ptr_call_escape" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_ptr_dyn_nested_slice" "bad_ptr_dyn_nested_slice" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_ptr_dyn_ternary_slice" "bad_ptr_dyn_ternary_slice" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_ptr_dyn_deref_slice" "bad_ptr_dyn_deref_slice" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_ptr_dyn_return_nested_slice" "bad_ptr_dyn_return_nested_slice" \
+  "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_local_dyn_slice_view" "bad_local_dyn_slice_view" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_local_dyn_slice_struct_lit" "bad_local_dyn_slice_struct_lit" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_multi_ret_dyn_alias" "bad_multi_ret_dyn_alias" \
+  "multi-return containing dynamic array [dynamic]T is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_range_mut_dyn_clear" "bad_range_mut_dyn_clear" \
+  "mutating dynamic array 'd' while iterating over it is unsupported (fail-closed)"
+expect_capture_reject "neg_range_mut_dyn_index" "bad_range_mut_dyn_index" \
+  "mutating dynamic array 'd' while iterating over it is unsupported (fail-closed)"
+expect_capture_reject "neg_local_proc_shadow_clear" "bad_local_proc_shadow_clear" \
+  "shadowed clear identifier is unsupported (fail-closed)"
+expect_capture_reject "neg_local_proc_shadow_make" "bad_local_proc_shadow_make" \
+  "shadowed make identifier is unsupported (fail-closed)"
+
+# 21. Stage 30 Track 3 distinct guards: fmt.sbprintf, slice.sort, local dyn aliasing/range
+expect_capture_reject "neg_sbprintf_alias" "bad_sbprintf_alias" \
+  "fmt.sbprintf cannot alias builder target 'b' in format arguments (fail-closed)"
+expect_capture_reject "neg_sbprintf_named" "bad_sbprintf_named" \
+  "fmt.sbprintf named arguments are unsupported (fail-closed)"
+expect_capture_reject "neg_sbprintf_value" "bad_sbprintf_value" \
+  "requested procedure 'sbprintf' not found"
+expect_capture_reject "neg_sbprintf_percent" "bad_sbprintf_percent" \
+  "fmt.sbprintf '%' format verbs are unsupported (fail-closed)"
+expect_capture_reject "neg_sbprintf_repeated_call" "bad_sbprintf_repeated_call" \
+  "fmt.sbprintf repeated/reordered placeholders only support pure ident/literal/const arguments (fail-closed)"
+expect_capture_reject "neg_sbprintf_shadow_pkg" "bad_sbprintf_shadow_pkg" \
+  "shadowed fmt package identifier in fmt.sbprintf is unsupported (fail-closed)"
+expect_capture_reject "neg_sort_f64" "bad_sort_f64" \
+  "slice.sort only supports strictly-ordered integer and string element types (fail-closed)"
+expect_capture_reject "neg_sort_subslice" "bad_sort_subslice" \
+  "slice.sort only supports full slice v or v[:] (sub-slices unsupported, fail-closed)"
+expect_capture_reject "neg_sort_param" "bad_sort_param" \
+  "slice.sort target 's' must be a mutable local [dynamic]T variable (fail-closed)"
+expect_capture_reject "neg_sort_struct" "bad_sort_struct" \
+  "slice.sort only supports strictly-ordered integer and string element types (fail-closed)"
+expect_capture_reject "neg_sort_alias_param" "bad_sort_alias_param" \
+  "slice.sort target 'v' must be a mutable local [dynamic]T variable (fail-closed)"
+expect_capture_reject "neg_sort_fixed_arr_slice" "bad_sort_fixed_arr_slice" \
+  "slice.sort target 'v' must be a mutable local [dynamic]T variable (fail-closed)"
+expect_capture_reject "neg_sort_shadow_pkg" "bad_sort_shadow_pkg" \
+  "shadowed slice package identifier in slice.sort is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_alias_nested_slice" "bad_dyn_alias_nested_slice" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_dyn_alias_ternary_slice" "bad_dyn_alias_ternary_slice" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_dyn_alias_return" "bad_dyn_alias_return" \
+  "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_dyn_return_subslice" "bad_dyn_return_subslice" \
+  "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_dyn_range_mut_sort" "bad_dyn_range_mut_sort" \
+  "mutating dynamic array 'd' while iterating over it is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_range_mut_append" "bad_dyn_range_mut_append" \
+  "mutating dynamic array 'd' while iterating over it is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_range_mut_ternary" "bad_dyn_range_mut_ternary" \
+  "mutating dynamic array 'd' while iterating over it is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_alias_multi_decl" "bad_dyn_alias_multi_decl" \
+  "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)"
+
+# 22. Stage 30 Track 4 guards: overflow_add, raw_data, slice.equal, 2D/i64 heap arrays
+expect_capture_reject "neg_raw_data_eq_scalar" "bad_raw_data_eq_scalar" \
+  "raw_data pointer comparison requires --profile=sep-heap (fail-closed)"
+expect_capture_reject "neg_raw_data_lt_sep" "bad_raw_data_lt_sep" \
+  "ordering comparison on raw_data pointers is unsupported (fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_raw_data_u8_sep" "bad_raw_data_u8_sep" \
+  "raw_data pointer comparison only supports nullable sep-heap []i64 slices (fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_slice_equal_scalar" "bad_slice_equal_scalar" \
+  "slice.equal expects 2 arguments under --profile=sep-heap (fail-closed)"
+expect_capture_reject "neg_slice_equal_u8_sep" "bad_slice_equal_u8_sep" \
+  "slice.equal only supports nullable sep-heap []i64 slices (fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_overflow_add_i32" "bad_overflow_add_i32" \
+  "intrinsics.overflow_add argument 1 type mismatch"
+expect_capture_reject "neg_heap_3d_arr_sep" "bad_heap_3d_arr_sep" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_heap_2d_i64_sep" "bad_heap_2d_i64_sep" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_multi_arr_ptr_scalar" "bad_multi_arr_ptr_scalar" \
+  "multiple mutable pointer/slice parameters are unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_mut_nullable_i64_slice_sep" "bad_mut_nullable_i64_slice_sep" \
+  "mutation of nullable heap i64 slice is unsupported (fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_heap_2d_arr_row_escape_sep" "bad_heap_2d_arr_row_escape_sep" \
+  "2D heap array must be indexed with both [row][col] (fail-closed)" --profile=sep-heap
+expect_capture_reject "neg_raw_data_shadowed_sep" "bad_raw_data_shadowed_sep" \
+  "nil literal without pointer type context" --profile=sep-heap
+expect_capture_reject "neg_strings_split_bad_alloc" "bad_strings_split_bad_alloc" \
+  "strings.split allocator argument must be context.allocator, context.temp_allocator, or an erased allocator parameter (fail-closed)"
+expect_capture_reject "neg_local_const_bad_shift" "bad_local_const_bad_shift" \
+  "local constant declarations inside procs are unsupported"
+expect_capture_reject "neg_strings_split_empty_sep" "bad_strings_split_empty_sep" \
+  "strings.split requires a non-empty compile-time constant separator (fail-closed)"
+expect_capture_reject "neg_strings_split_runtime_sep" "bad_strings_split_runtime_sep" \
+  "strings.split requires a non-empty compile-time constant separator (fail-closed)"
+expect_capture_reject "neg_strings_split_shadow_pkg" "bad_strings_split_shadow_pkg" \
+  "shadowed strings package identifier in strings.split is unsupported (fail-closed)"
+expect_capture_reject "neg_dyn_return_wrap_copy" "bad_dyn_return_wrap_copy" \
+  "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)"
+expect_capture_reject "neg_dyn_return_wrap_if_assign" "bad_dyn_return_wrap_if_assign" \
+  "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)"
 
 echo "ALL NEGATIVE TESTS PASSED (REJECTED AS EXPECTED)."

@@ -109,6 +109,7 @@ Struct_Info :: struct {
 	fields:         []Struct_Field,
 	has_f64:        bool,
 	has_opaque:     bool,
+	has_ro_ptr:     bool,
 	is_heap_struct:     bool,
 	is_recursive:       bool,
 	self_ref_field_idx: int,
@@ -271,10 +272,12 @@ Struct_Field_Key :: struct {
 }
 
 Local_Info :: struct {
-	type:        Odin_Type,
-	is_mut:      bool,
-	lean_name:   string,
-	owned_slice: bool,
+	type:               Odin_Type,
+	is_mut:             bool,
+	lean_name:          string,
+	owned_slice:        bool,
+	ro_addr:            bool,
+	fresh_local_struct: bool,
 }
 
 Capture_Ctx :: struct {
@@ -393,6 +396,8 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 		return a.name == b.name
 	case .HEAP_STRUCT_PTR:
 		return a.name == b.name && a.nullable == b.nullable
+	case .HEAP_I64_SLICE:
+		return a.nullable == b.nullable
 	case .ARRAY, .HEAP_ARR_PTR:
 		return a.arr_len == b.arr_len && a.elem != nil && b.elem != nil && types_equal(a.elem^, b.elem^)
 	case .SLICE, .PTR, .HEAP_SCALAR_PTR:
@@ -405,7 +410,7 @@ types_equal :: proc(a, b: Odin_Type) -> bool {
 			if !types_equal(a.elems[i], b.elems[i]) { return false }
 		}
 		return true
-	case .INVALID, .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .F32, .F64, .STRING, .CSTRING, .STRING_BUILDER, .RAWPTR, .HEAP_BYTE_SLICE, .HEAP_I64_SLICE, .SEP_HEAP, .OPAQUE:
+	case .INVALID, .BOOL, .U8, .I8, .U16, .I16, .I32, .U32, .I64, .U64, .I128, .U128, .F32, .F64, .STRING, .CSTRING, .STRING_BUILDER, .RAWPTR, .HEAP_BYTE_SLICE, .SEP_HEAP, .OPAQUE:
 		return true
 	}
 	return false
@@ -451,6 +456,32 @@ type_contains_f64 :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
 @(private)
 type_contains_opaque :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
 	return type_contains_kind(ctx, t, .OPAQUE)
+}
+
+@(private)
+type_contains_ro_ptr :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> bool {
+	#partial switch t.kind {
+	case .STRUCT:
+		if sinfo, ok := find_struct_info(ctx, t); ok {
+			return sinfo.has_ro_ptr
+		}
+	case .ARRAY, .SLICE, .PTR:
+		return t.elem != nil && type_contains_ro_ptr(ctx, t.elem^)
+	case .UNION:
+		for u in ctx.ordered_unions {
+			if u.lean_name == t.name {
+				for v in u.variants {
+					if type_contains_ro_ptr(ctx, v.type) { return true }
+				}
+				return false
+			}
+		}
+	case .TUPLE:
+		for e in t.elems {
+			if type_contains_ro_ptr(ctx, e) { return true }
+		}
+	}
+	return false
 }
 
 @(private)

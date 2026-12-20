@@ -1163,4 +1163,88 @@ def writeSliceI64LE (h : SepHeap) (p : Ptr) (n : Int64) (idx : Int64) (v : Int64
     let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
     writeI64LE h q v
 
+def readI8 (h : SepHeap) (p : Ptr) : Result Int8 := do
+  let b ← readByte h p
+  pure b.toInt8
+
+def writeI8 (h : SepHeap) (p : Ptr) (v : Int8) : Result SepHeap :=
+  writeByte h p v.toUInt8
+
+def readArrI8 (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) : Result Int8 := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (i8)"
+  else
+    let q ← ptrAdd p idx
+    readI8 h q
+
+def writeArrI8 (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) (v : Int8) : Result SepHeap := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (i8)"
+  else
+    let q ← ptrAdd p idx
+    writeI8 h q v
+
+def indexHeapArr2DI8 (p : Ptr) (rows cols : Nat) (rowIdx : Int64) : Result Ptr :=
+  if rowIdx.toInt < 0 || rowIdx.toInt ≥ rows then .ub "heap 2d array row index out of bounds (i8)"
+  else if rowIdx.toInt * cols > i64MaxInt then .ub "heap 2d array row offset overflow (i8)"
+  else ptrAdd p (Int64.ofInt (rowIdx.toInt * cols))
+
+def readArrI64LE (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) : Result Int64 := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (i64)"
+  else if idx.toInt * 8 > i64MaxInt then .ub "heap array byte offset overflow (i64)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
+    readI64LE h q
+
+def writeArrI64LE (h : SepHeap) (p : Ptr) (n : Nat) (idx : Int64) (v : Int64) : Result SepHeap := do
+  if idx.toInt < 0 || idx.toInt ≥ n then .ub "heap array index out of bounds (i64)"
+  else if idx.toInt * 8 > i64MaxInt then .ub "heap array byte offset overflow (i64)"
+  else
+    let q ← ptrAdd p (Int64.ofInt (idx.toInt * 8))
+    writeI64LE h q v
+
+def readSliceI64LEOpt (h : SepHeap) (p : Option Ptr) (n : Int64) (idx : Int64) : Result Int64 :=
+  if n.toInt < 0 then .ub "negative heap slice length"
+  else if idx.toInt < 0 || idx.toInt ≥ n.toInt then .ub "heap slice index out of bounds (i64)"
+  else match p with
+    | none => .ub "nil heap slice dereference (i64)"
+    | some q => readSliceI64LE h q n idx
+
+def subSliceI64Opt (s : Option Ptr × Int64) (lo hi : Int64) : Result (Option Ptr × Int64) :=
+  if s.2.toInt < 0 then .ub "negative heap slice length"
+  else if lo.toInt < 0 then .ub "slice low index negative"
+  else if lo.toInt > hi.toInt then .ub "slice low > high"
+  else if hi.toInt > s.2.toInt then .ub "slice high index out of bounds"
+  else match s.1 with
+    | none =>
+      if lo.toInt == 0 && hi.toInt == 0 then .ok (none, (0 : Int64))
+      else .ub "nil heap slice sub-slice out of bounds"
+    | some p =>
+      if lo.toInt * 8 > i64MaxInt then .ub "heap slice byte offset overflow (i64)"
+      else do
+        let q ← ptrAdd p (Int64.ofInt (lo.toInt * 8))
+        .ok (some q, Int64.ofInt (hi.toInt - lo.toInt))
+
+def sliceEqualI64Aux (h : SepHeap) (pa pb : Ptr) (n : Int64) (i : Nat) : Nat → Result Bool
+  | 0 => .ok true
+  | fuel + 1 => do
+    let va ← readSliceI64LE h pa n (Int64.ofInt (i : Int))
+    let vb ← readSliceI64LE h pb n (Int64.ofInt (i : Int))
+    if va != vb then .ok false
+    else sliceEqualI64Aux h pa pb n (i + 1) fuel
+
+def sliceEqualI64Opt (h : SepHeap) (a b : Option Ptr × Int64) : Result Bool := do
+  if a.2.toInt < 0 || b.2.toInt < 0 then .ub "negative heap slice length"
+  else if a.2 != b.2 then .ok false
+  else
+    let n := a.2.toInt.toNat
+    if n == 0 then .ok true
+    else if a.2.toInt * 8 > i64MaxInt then .ub "heap slice byte size overflow (i64)"
+    else match a.1, b.1 with
+      | some pa, some pb =>
+        let _ ← readSliceI64LE h pa a.2 (0 : Int64)
+        let _ ← readSliceI64LE h pb b.2 (0 : Int64)
+        let _ ← readSliceI64LE h pa a.2 (Int64.ofInt ((n - 1 : Nat) : Int))
+        let _ ← readSliceI64LE h pb b.2 (Int64.ofInt ((n - 1 : Nat) : Int))
+        sliceEqualI64Aux h pa pb a.2 0 n
+      | _, _ => .ub "nil heap slice dereference (slice.equal)"
+
 end LeadinTrusted

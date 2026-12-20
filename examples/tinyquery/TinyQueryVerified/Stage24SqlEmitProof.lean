@@ -243,18 +243,196 @@ private theorem dialect_is_reserved_exact (s : OdinString) (hs : isAsciiStr s) :
   have hsz : ¬ ((dialect_RESERVED_WORDS.size : Int) > i64MaxInt) := by decide
   simp only [hsz, ↓reduceIte, result_bind_ok, result_pure]
 
+private theorem dialect_is_safe_ident_loop_exact (s : OdinString)
+    (hsz : (s.size : Int) ≤ i64MaxInt) (c0 : U8) :
+    ∀ (rem i : Nat) (hbound : i + rem = s.size),
+      rangeLoopNat (i : Int) rem c0
+        (fun (idx : I64) (__bst_5 : U8) => do
+          let mut c0 : U8 := __bst_5
+          let __init_6 : U8 := (← sliceGet s idx)
+          let mut c : U8 := __init_6
+          if !((((((c >= (97 : U8)) && (c <= (122 : U8))) || ((c >= (65 : U8)) && (c <= (90 : U8)))) ||
+                 ((c >= (48 : U8)) && (c <= (57 : U8)))) || (c == (95 : U8)))) then do
+            return LoopStep.ret false
+          return LoopStep.cont c0) =
+      Result.ok (if isSafeIdentAux s i rem then LoopOut.done c0 else LoopOut.ret false) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro i _
+    simp [rangeLoopNat, isSafeIdentAux]
+  | succ rem ih =>
+    intro i hbound
+    have hilt : i < s.size := by omega
+    have hidx_toInt : (Int64.ofInt (i : Int)).toInt = (i : Int) := int64_toInt_ofInt_nat (by omega)
+    have hget : sliceGet s (Int64.ofInt (i : Int)) = Result.ok (s[i]'hilt) := by
+      unfold sliceGet
+      rw [hidx_toInt]
+      have hneg : ¬ ((i : Int) < 0) := by omega
+      have htoNat : (i : Int).toNat = i := Int.toNat_natCast i
+      simp only [hneg, ↓reduceIte, htoNat, hilt, ↓reduceDIte]
+    unfold rangeLoopNat
+    dsimp only
+    rw [hget, result_bind_ok]
+    unfold isSafeIdentAux
+    simp only [hilt, ↓reduceDIte]
+    cases hc : isIdentContByte (s[i]'hilt)
+    · have hcond : (((((s[i]'hilt >= (97 : U8)) && (s[i]'hilt <= (122 : U8))) ||
+          ((s[i]'hilt >= (65 : U8)) && (s[i]'hilt <= (90 : U8)))) ||
+          ((s[i]'hilt >= (48 : U8)) && (s[i]'hilt <= (57 : U8)))) || (s[i]'hilt == (95 : U8))) = false := by
+        simpa [isIdentContByte] using hc
+      simp only [hcond, Bool.not_false, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+    · have hcond : (((((s[i]'hilt >= (97 : U8)) && (s[i]'hilt <= (122 : U8))) ||
+          ((s[i]'hilt >= (65 : U8)) && (s[i]'hilt <= (90 : U8)))) ||
+          ((s[i]'hilt >= (48 : U8)) && (s[i]'hilt <= (57 : U8)))) || (s[i]'hilt == (95 : U8))) = true := by
+        simpa [isIdentContByte] using hc
+      simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+      have hnext := ih (i + 1) (by omega)
+      have hcast : ((i : Int) + 1) = ((i + 1 : Nat) : Int) := by omega
+      rw [hcast]
+      exact hnext
+
+private theorem dialect_is_safe_ident_exact (s : OdinString) (hsz : (s.size : Int) ≤ i64MaxInt) :
+    dialect_is_safe_ident s = Result.ok (isSafeIdentSpec s) := by
+  unfold dialect_is_safe_ident isSafeIdentSpec
+  have hlen : sliceLen s = Result.ok (Int64.ofInt (s.size : Int)) := by
+    unfold sliceLen
+    have hgt : ¬ ((s.size : Int) > i64MaxInt) := by omega
+    simp only [hgt, ↓reduceIte]
+  rw [hlen, result_bind_ok]
+  have hlen_toInt : (Int64.ofInt (s.size : Int)).toInt = (s.size : Int) := int64_toInt_ofInt_nat (by omega)
+  by_cases h0 : s.size = 0
+  · have heq0 : (Int64.ofInt (s.size : Int) == (0 : I64)) = true := by rw [h0]; rfl
+    have hlt0 : ¬ (0 < s.size) := by omega
+    simp only [heq0, ↓reduceIte, result_pure, hlt0, ↓reduceDIte]
+  · have hpos : 0 < s.size := by omega
+    have hne0 : (Int64.ofInt (s.size : Int) == (0 : I64)) = false := by
+      rw [beq_eq_false_iff_ne]
+      intro heq
+      have := congrArg Int64.toInt heq
+      rw [hlen_toInt] at this
+      have hz : (0 : I64).toInt = 0 := rfl
+      omega
+    have hget0 : sliceGet s (0 : I64) = Result.ok (s[0]'hpos) := by
+      unfold sliceGet
+      have hz : (0 : I64).toInt = 0 := rfl
+      have hnotlt : ¬ ((0 : Int) < 0) := by omega
+      simp only [hz, hnotlt, ↓reduceDIte, Int.toNat_zero, hpos]
+    simp only [hne0, Bool.false_eq_true, ↓reduceIte, hget0, result_bind_ok, hpos, ↓reduceDIte]
+    cases hc0 : isIdentStartByte (s[0]'hpos)
+    · have hcond : ((((s[0]'hpos >= (97 : U8)) && (s[0]'hpos <= (122 : U8))) ||
+          ((s[0]'hpos >= (65 : U8)) && (s[0]'hpos <= (90 : U8)))) || (s[0]'hpos == (95 : U8))) = false := by
+        simpa [isIdentStartByte] using hc0
+      simp only [hcond, Bool.not_false, Bool.false_eq_true, ↓reduceIte, result_pure]
+    · have hcond : ((((s[0]'hpos >= (97 : U8)) && (s[0]'hpos <= (122 : U8))) ||
+          ((s[0]'hpos >= (65 : U8)) && (s[0]'hpos <= (90 : U8)))) || (s[0]'hpos == (95 : U8))) = true := by
+        simpa [isIdentStartByte] using hc0
+      simp only [hcond, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hlen, result_bind_ok]
+      unfold rangeLoop
+      have h1 : (1 : I64).toInt = 1 := rfl
+      rw [h1, hlen_toInt]
+      by_cases h1lt : (1 : Int) < (s.size : Int)
+      · have hsub : ((s.size : Int) - 1).toNat = s.size - 1 := by omega
+        simp only [h1lt, ↓reduceIte, hsub]
+        have hloop := dialect_is_safe_ident_loop_exact s hsz (s[0]'hpos) (s.size - 1) 1 (by omega)
+        have h1c : (1 : Int) = ((1 : Nat) : Int) := rfl
+        rw [h1c, hloop, result_bind_ok]
+        cases isSafeIdentAux s 1 (s.size - 1) <;> simp [result_pure]
+      · have hs1 : s.size - 1 = 0 := by omega
+        simp only [h1lt, ↓reduceIte, result_bind_ok, hs1, isSafeIdentAux, result_pure]
+
+private theorem dialect_quote_ident_always_loop_exact (s : OdinString) (d : dialect_Dialect)
+    (hsz : (s.size : Int) ≤ i64MaxInt) :
+    ∀ (rem i : Nat) (hbound : i + rem = s.size) (acc : OdinString),
+      @rangeLoopNat (OdinString × OdinString) OdinString (i : Int) rem (acc, quoteCharSpec d)
+        (fun (idx : I64) (__bst_12 : OdinString × OdinString) => do
+          let mut b : OdinString := __bst_12.1
+          let mut ch : OdinString := __bst_12.2
+          let __init_13 : U8 := (← sliceGet s idx)
+          let mut c : U8 := __init_13
+          if (c == (← sliceGet ch (0 : I64))) then do
+            b := b ++ ch
+          b := b.push c
+          return LoopStep.cont (b, ch)) =
+      Result.ok (LoopOut.done
+        (quoteIdentAlwaysAux s (quoteCharSpec d) (if d == .MYSQL then (96 : U8) else (34 : U8)) i acc rem,
+         quoteCharSpec d)) := by
+  have hget_ch : sliceGet (quoteCharSpec d) (0 : I64) =
+      Result.ok (if d == .MYSQL then (96 : U8) else (34 : U8)) := by
+    cases d <;> decide
+  intro rem
+  induction rem with
+  | zero =>
+    intro i _ acc
+    simp [rangeLoopNat, quoteIdentAlwaysAux]
+  | succ rem ih =>
+    intro i hbound acc
+    have hilt : i < s.size := by omega
+    have hidx_toInt : (Int64.ofInt (i : Int)).toInt = (i : Int) := int64_toInt_ofInt_nat (by omega)
+    have hget : sliceGet s (Int64.ofInt (i : Int)) = Result.ok (s[i]'hilt) := by
+      unfold sliceGet
+      rw [hidx_toInt]
+      have hneg : ¬ ((i : Int) < 0) := by omega
+      have htoNat : (i : Int).toNat = i := Int.toNat_natCast i
+      simp only [hneg, htoNat, hilt, ↓reduceDIte]
+    unfold rangeLoopNat
+    dsimp only
+    rw [hget, result_bind_ok, hget_ch, result_bind_ok]
+    unfold quoteIdentAlwaysAux
+    simp only [hilt, ↓reduceDIte]
+    have hcast : ((i : Int) + 1) = ((i + 1 : Nat) : Int) := by omega
+    by_cases hq : s[i]'hilt == (if d == .MYSQL then (96 : U8) else (34 : U8))
+    · simp only [hq, ↓reduceIte, result_pure, result_bind_ok]
+      rw [hcast]
+      exact ih (i + 1) (by omega) ((acc ++ quoteCharSpec d).push (s[i]'hilt))
+    · simp only [hq, Bool.false_eq_true, ↓reduceIte, result_pure, result_bind_ok]
+      rw [hcast]
+      exact ih (i + 1) (by omega) (acc.push (s[i]'hilt))
+
+private theorem dialect_quote_ident_always_exact (s : OdinString) (d : dialect_Dialect)
+    (hsz : (s.size : Int) ≤ i64MaxInt) :
+    dialect_quote_ident_always s d = Result.ok (quoteIdentAlwaysSpec s d) := by
+  unfold dialect_quote_ident_always quoteIdentAlwaysSpec
+  have hch : dialect_quote_char d = Result.ok (quoteCharSpec d) := by
+    unfold dialect_quote_char quoteCharSpec; rfl
+  have hlen : sliceLen s = Result.ok (Int64.ofInt (s.size : Int)) := by
+    unfold sliceLen
+    have hgt : ¬ ((s.size : Int) > i64MaxInt) := by omega
+    simp only [hgt, ↓reduceIte]
+  have hlen_toInt : (Int64.ofInt (s.size : Int)).toInt = (s.size : Int) := int64_toInt_ofInt_nat (by omega)
+  simp only [hch, result_bind_ok, Array.empty_append, hlen]
+  unfold rangeLoop
+  have hz : (0 : I64).toInt = 0 := rfl
+  rw [hz, hlen_toInt]
+  by_cases h0lt : (0 : Int) < (s.size : Int)
+  · have hsub : ((s.size : Int) - 0).toNat = s.size := by omega
+    simp only [h0lt, ↓reduceIte, hsub]
+    have hloop := dialect_quote_ident_always_loop_exact s d hsz s.size 0 (by omega) (quoteCharSpec d)
+    have h0c : (0 : Int) = ((0 : Nat) : Int) := rfl
+    rw [h0c, hloop, result_bind_ok]
+    rfl
+  · have hs0 : s.size = 0 := by omega
+    simp only [h0lt, ↓reduceIte, result_bind_ok]
+    simp only [hs0, quoteIdentAlwaysAux]
+    rfl
+
 private theorem dialect_quote_ident_exact (s : OdinString) (d : dialect_Dialect)
     (hs : isAsciiStr s) (hmax : ((s.size + 2 : Nat) : Int) ≤ i64MaxInt) :
     quote_ident s d = Result.ok (quoteIdentSpec s d) := by
-  unfold quote_ident dialect_quote_ident quoteIdentSpec dialect_quote_char quoteCharSpec
-  rw [dialect_is_reserved_exact s hs]
-  simp only [result_bind_ok, result_pure]
-  cases hres : isReservedSpec s
-  · simp [result_pure]
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, result_bind_ok, result_pure]
-    have hch_sz : (if d == dialect_Dialect.MYSQL then (#[(96 : U8)] : OdinString) else (#[(34 : U8)] : OdinString)).size = 1 := by
-      cases d <;> rfl
-    exact odinStringConcatenate_three _ s _ (by rw [hch_sz]; omega)
+  unfold quote_ident dialect_quote_ident quoteIdentSpec
+  have hsz : (s.size : Int) ≤ i64MaxInt := by omega
+  rw [dialect_is_safe_ident_exact s hsz]
+  simp only [result_bind_ok]
+  cases hsafe : isSafeIdentSpec s
+  · simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and, result_pure, result_bind_ok]
+    exact dialect_quote_ident_always_exact s d hsz
+  · simp only [↓reduceIte, Bool.true_and]
+    rw [dialect_is_reserved_exact s hs]
+    simp only [result_bind_ok, result_pure]
+    cases hres : isReservedSpec s
+    · simp [result_pure]
+    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      exact dialect_quote_ident_always_exact s d hsz
 
 private theorem write_ident_list_loop_exact
     (cols : OdinSlice OdinString) (dial : dialect_Dialect)
@@ -1020,14 +1198,16 @@ theorem cols_only_star_aggs_exact :
 /-! ## 6. Machine-Checked Real Bugs in Unmodified `renderer/sql.odin` -/
 
 theorem sql_emit_real_bugs :
-    -- Bug 1a: `write_ident_list` emits raw SQL injection payload completely unquoted
-    (write_ident_list (some #[]) #[wBugSqlInj] .SQLITE = Result.ok (some wBugSqlInj)) ∧
-    -- Bug 1b: `write_ident_list` emits space & hyphen identifiers unquoted (invalid SQL)
-    (write_ident_list (some #[]) #[wBugSpaceId, wBugHyphenId] .POSTGRES = Result.ok (some wBugSpaceHyphenOut)) ∧
+    -- Fix 1a (fixed in TinyQuery): `write_ident_list` now quotes SQL injection payload
+    (write_ident_list (some #[]) #[wBugSqlInj] .SQLITE = Result.ok (some (quoteIdentAlwaysSpec wBugSqlInj .SQLITE))) ∧
+    -- Fix 1b (fixed in TinyQuery): `write_ident_list` now quotes space & hyphen identifiers
+    (write_ident_list (some #[]) #[wBugSpaceId, wBugHyphenId] .POSTGRES =
+      Result.ok (some (quoteIdentAlwaysSpec wBugSpaceId .POSTGRES ++ sCommaSpace ++ quoteIdentAlwaysSpec wBugHyphenId .POSTGRES))) ∧
     -- Bug 1c: `write_ident_list` leaves SQL set-op keywords `intersect`/`except` unquoted
     (write_ident_list (some #[]) #[wBugIntersect, wBugExcept] .SQLITE = Result.ok (some wBugSetKwOut)) ∧
-    -- Bug 1d: `write_ident_list` emits `", "` for two empty identifiers
-    (write_ident_list (some #[]) #[#[], #[]] .SQLITE = Result.ok (some sCommaSpace)) ∧
+    -- Fix 1d (fixed in TinyQuery): `write_ident_list` now quotes empty identifiers as `"", ""`
+    (write_ident_list (some #[]) #[#[], #[]] .SQLITE =
+      Result.ok (some (#[(34 : U8), (34 : U8)] ++ sCommaSpace ++ #[(34 : U8), (34 : U8)]))) ∧
     -- Bug 2a: `strip_sort_qualifier` corrupts `LOWER(t.a) DESC` to unbalanced `"a) DESC"`
     (strip_sort_qualifier wBugFuncOrder = Result.ok wBugFuncOut) ∧
     -- Bug 2b: `strip_sort_qualifier` corrupts decimal literal `"3.14 DESC"` to `"14 DESC"`

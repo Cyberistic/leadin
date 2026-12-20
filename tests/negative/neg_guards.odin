@@ -1,5 +1,6 @@
 package neg_guards
 
+import "base:intrinsics"
 import "core:encoding/endian"
 import "core:fmt"
 import "core:slice"
@@ -375,7 +376,7 @@ good_for_post_continue :: proc(n: i64) -> i64 {
 
 // 15. Stage 28 guards: make([]T, n), delete(local_slice), Proc_Group, fixed-array arr[:] mut writeback
 bad_make_dyn :: proc() -> int {
-	v := make([dynamic]u8, 4)
+	v := make(map[i64]i64, 4)
 	return len(v)
 }
 
@@ -601,4 +602,675 @@ bad_rec_ptr_mut_alias :: proc(s: ^RecNode, p: ^i64) -> i64 {
 	if s == nil || p == nil { return 0 }
 	if s.next != nil { p^ = 99 }
 	return s.val
+}
+
+// 19. Stage 30 Track 1 fail-closed guards: acyclic read-only ^OtherStruct fields & local x := &e
+InnerRo :: struct {
+	v: i64,
+}
+
+OuterRo :: struct {
+	tag:   i64,
+	inner: ^InnerRo,
+	items: []InnerRo,
+}
+
+CycA :: struct {
+	b: ^CycB,
+	x: i64,
+}
+
+CycB :: struct {
+	a: ^CycA,
+	y: i64,
+}
+
+HasRecPtrField :: struct {
+	rec: ^RecNode,
+	x:   i64,
+}
+
+bad_ro_ptr_cycle :: proc(a: ^CycA) -> i64 {
+	if a == nil || a.b == nil || a.b.a == nil { return 0 }
+	return a.b.a.x
+}
+
+bad_ro_ptr_to_rec :: proc(h: ^HasRecPtrField) -> i64 {
+	if h == nil || h.rec == nil || h.rec.next == nil { return 0 }
+	return h.rec.next.val
+}
+
+bad_ro_ptr_mut_alias :: proc(a: ^OuterRo, out: ^i64) -> i64 {
+	if a == nil || a.inner == nil || out == nil { return 0 }
+	out^ = a.inner.v
+	return out^
+}
+
+bad_ro_ptr_mut_field :: proc(a: ^OuterRo) -> i64 {
+	if a == nil || a.inner == nil { return 0 }
+	x := a^
+	x.tag = 9
+	return x.inner.v
+}
+
+bad_ro_ptr_ptr_eq :: proc(a, b: ^OuterRo) -> bool {
+	if a == nil || b == nil { return false }
+	return a.inner == b.inner
+}
+
+bad_ro_ptr_struct_eq :: proc(a, b: ^OuterRo) -> bool {
+	if a == nil || b == nil || a.inner == nil { return false }
+	return a^ == b^
+}
+
+bad_ro_ptr_construct :: proc(a: ^OuterRo) -> i64 {
+	if a == nil || a.inner == nil { return 0 }
+	x := OuterRo{tag = 1}
+	return x.tag + a.inner.v
+}
+
+bad_ro_ptr_sizeof :: proc(a: ^OuterRo) -> int {
+	if a == nil || a.inner == nil { return 0 }
+	if a.inner.v < 0 { return 0 }
+	return size_of(OuterRo)
+}
+
+bad_ro_ptr_return :: proc(a: ^OuterRo) -> OuterRo {
+	if a == nil || a.inner == nil { return {} }
+	if a.inner.v < 0 { return {} }
+	return a^
+}
+
+bad_ro_addr_non_decl :: proc(items: []InnerRo) -> i64 {
+	if len(items) == 0 { return 0 }
+	return (&items[0]).v
+}
+
+bad_ro_addr_mut_container :: proc() -> i64 {
+	arr := [2]InnerRo{{1}, {2}}
+	p := &arr[0]
+	arr[0].v = 9
+	return p.v
+}
+
+bad_ro_addr_slice_alias_mut :: proc(w: RoWrap) -> i64 {
+	if len(w.elems[0].xs) == 0 { return 0 }
+	s2 := w.elems[0].xs
+	p := &w.elems[0]
+	s2[0] = 99
+	return p.xs[0]
+}
+
+bad_ro_addr_mut_elem :: proc(items: []InnerRo) -> i64 {
+	if len(items) == 0 { return 0 }
+	p := &items[0]
+	p.v = 9
+	return p.v
+}
+
+bad_ro_addr_escape_copy :: proc(items: []InnerRo) -> i64 {
+	if len(items) == 0 { return 0 }
+	p := &items[0]
+	q := p
+	return q.v
+}
+
+read_inner_ptr_helper :: proc(p: ^InnerRo) -> i64 {
+	if p == nil { return 0 }
+	return p.v
+}
+
+bad_ro_addr_escape_call :: proc(items: []InnerRo) -> i64 {
+	if len(items) == 0 { return 0 }
+	p := &items[0]
+	return read_inner_ptr_helper(p)
+}
+
+bad_ro_addr_escape_ret :: proc(items: []InnerRo) -> ^InnerRo {
+	if len(items) == 0 { return nil }
+	p := &items[0]
+	return p
+}
+
+bad_ro_addr_ptr_eq :: proc(items: []InnerRo) -> bool {
+	if len(items) < 2 { return false }
+	p := &items[0]
+	q := &items[1]
+	return p == q
+}
+
+bad_ro_addr_in_mut_proc :: proc(items: []InnerRo, out: ^i64) -> i64 {
+	if len(items) == 0 || out == nil { return 0 }
+	p := &items[0]
+	out^ = p.v
+	return out^
+}
+
+RoElemWithSlice :: struct {
+	xs: []i64,
+}
+
+RoWrap :: struct {
+	elems: [2]RoElemWithSlice,
+}
+
+RoSliceBox :: struct {
+	s: []i64,
+}
+
+RoSketch :: struct {
+	vals: []i64,
+}
+
+RoCol :: struct {
+	sk: ^RoSketch,
+}
+
+mut_i64_slice_helper :: proc(s: []i64) {
+	if len(s) > 0 { s[0] = 99 }
+}
+
+bad_ro_addr_ternary_alias_mut :: proc(w: RoWrap, c: bool) -> i64 {
+	if len(w.elems[0].xs) == 0 { return 0 }
+	p := &w.elems[0]
+	s := c ? w.elems[0].xs : w.elems[0].xs
+	s[0] = 99
+	return p.xs[0]
+}
+
+bad_ro_addr_assign_alias_mut :: proc(w: RoWrap) -> i64 {
+	if len(w.elems[0].xs) == 0 { return 0 }
+	p := &w.elems[0]
+	s: []i64
+	s = w.elems[0].xs
+	s[0] = 99
+	return p.xs[0]
+}
+
+bad_ro_addr_complit_alias_mut :: proc(w: RoWrap) -> i64 {
+	if len(w.elems[0].xs) == 0 { return 0 }
+	p := &w.elems[0]
+	b := RoSliceBox{s = w.elems[0].xs}
+	b.s[0] = 99
+	return p.xs[0]
+}
+
+bad_ro_addr_range_alias_mut :: proc(w: RoWrap) -> i64 {
+	if len(w.elems[0].xs) == 0 { return 0 }
+	p := &w.elems[0]
+	for elem in w.elems {
+		if len(elem.xs) > 0 { elem.xs[0] = 99 }
+	}
+	return p.xs[0]
+}
+
+bad_ro_ptr_single_slice_alias_mut :: proc(c: ^RoCol) -> i64 {
+	if c == nil || c.sk == nil || len(c.sk.vals) == 0 { return 0 }
+	s := c.sk.vals
+	s[0] = 99
+	return c.sk.vals[0]
+}
+
+bad_ro_ptr_dual_slice_alias_mut :: proc(c1, c2: ^RoCol) -> i64 {
+	if c1 == nil || c1.sk == nil || len(c1.sk.vals) == 0 { return 0 }
+	if c2 == nil || c2.sk == nil || len(c2.sk.vals) == 0 { return 0 }
+	s := c1.sk.vals
+	s[0] = 99
+	return c2.sk.vals[0]
+}
+
+bad_ro_ptr_call_mut_slice :: proc(c: ^RoCol) -> i64 {
+	if c == nil || c.sk == nil || len(c.sk.vals) == 0 { return 0 }
+	s := c.sk.vals
+	mut_i64_slice_helper(s)
+	return c.sk.vals[0]
+}
+
+// 20. Stage 30 Track 2 guards: make([dynamic]T), clear(&dyn), [dynamic]T return, ^[dynamic]T[:], ro multi-ptr
+bad_make_dyn_opaque :: proc() -> int {
+	v := make([dynamic]OpaqueBox, 0, 4)
+	return len(v)
+}
+
+bad_make_dyn_bad_alloc :: proc(x: int) -> [dynamic]u8 {
+	return make([dynamic]u8, 0, 4, x)
+}
+
+bad_make_dyn_5args :: proc() -> [dynamic]u8 {
+	return make([dynamic]u8, 0, 4, context.allocator, 1)
+}
+
+bad_make_dyn_u64_len :: proc(n: u64) -> [dynamic]u8 {
+	return make([dynamic]u8, n)
+}
+
+bad_make_dyn_u64_cap :: proc(c: u64) -> int {
+	v := make([dynamic]i64, 0, c)
+	return len(v)
+}
+
+bad_make_dyn_bool_len :: proc() -> int {
+	v := make([dynamic]u8, true)
+	return len(v)
+}
+
+bad_make_dyn_cap_obs :: proc() -> int {
+	v := make([dynamic]u8, 0, 4)
+	return cap(v)
+}
+
+bad_dyn_alias_copy :: proc() -> [dynamic]u8 {
+	a := make([dynamic]u8, 0, 4)
+	b := a
+	append(&a, 1)
+	return b
+}
+
+bad_dyn_return_slice :: proc(s: []u8) -> [dynamic]u8 {
+	return s
+}
+
+bad_dyn_return_field :: proc(x: ^RoDynBox) -> [dynamic]i64 {
+	return x.vals
+}
+
+RoDynBox :: struct {
+	vals:   [dynamic]i64,
+	nested: [dynamic][]i64,
+}
+
+bad_clear_non_addr :: proc() -> int {
+	v := make([dynamic]u8, 0, 4)
+	clear(v)
+	return len(v)
+}
+
+bad_clear_slice :: proc(s: []u8) -> int {
+	clear(&s)
+	return len(s)
+}
+
+bad_clear_param_ptr :: proc(dst: ^[dynamic]u8) {
+	clear(dst)
+}
+
+bad_ptr_dyn_slice_store :: proc(dst: ^[dynamic]i64) -> i64 {
+	s := dst[:]
+	append(dst, 1)
+	return len(s)
+}
+
+bad_multi_ptr_write :: proc(a, b: ^RoDynBox) -> bool {
+	a.vals = make([dynamic]i64, 0, 2)
+	return len(b.vals) == 0
+}
+
+bad_multi_ptr_slice_alias :: proc(a, b: ^RoDynBox) -> bool {
+	s := a.vals
+	s[0] = 1
+	return len(b.vals) > 0
+}
+
+bad_multi_ptr_nested_mut :: proc(a, b: ^RoDynBox) -> bool {
+	for sub in a.nested {
+		sub[0] = 1
+	}
+	return len(b.vals) > 0
+}
+
+bad_multi_ptr_eq :: proc(a, b: ^RoDynBox) -> bool {
+	return a == b
+}
+
+bad_multi_ptr_addr :: proc(a, b: ^RoDynBox) -> bool {
+	p := &a.vals
+	return p != nil && len(b.vals) == 0
+}
+
+bad_multi_ptr_call_escape :: proc(a, b: ^RoDynBox) -> bool {
+	return len(a.vals) == 0 && touches_box(b)
+}
+
+touches_box :: proc(x: ^RoDynBox) -> bool {
+	return x != nil
+}
+
+SliceBox :: struct {
+	xs: []i64,
+}
+
+bad_ptr_dyn_nested_slice :: proc(dst: ^[dynamic]i64) -> i64 {
+	s := dst[:][0:1]
+	dst[0] = 99
+	return s[0]
+}
+
+bad_ptr_dyn_ternary_slice :: proc(c: bool, dst: ^[dynamic]i64) -> i64 {
+	s := c ? dst[:] : dst[:]
+	dst[0] = 99
+	return s[0]
+}
+
+bad_ptr_dyn_deref_slice :: proc(dst: ^[dynamic]i64) -> i64 {
+	s := (dst^)[:]
+	dst[0] = 99
+	return s[0]
+}
+
+bad_ptr_dyn_return_nested_slice :: proc(dst: ^[dynamic]i64) -> []i64 {
+	return dst[:][0:1]
+}
+
+bad_local_dyn_slice_view :: proc() -> i64 {
+	cur := make([dynamic]i64, 2, 8)
+	cur[0] = 42
+	view := cur[:]
+	cur[0] = 99
+	return view[0]
+}
+
+bad_local_dyn_slice_struct_lit :: proc() -> i64 {
+	cur := make([dynamic]i64, 2, 8)
+	cur[0] = 42
+	b := SliceBox{xs = cur[:]}
+	cur[0] = 99
+	return b.xs[0]
+}
+
+bad_multi_ret_dyn_alias :: proc() -> ([dynamic]i64, [dynamic]i64) {
+	d := make([dynamic]i64, 2, 4)
+	return d, d
+}
+
+bad_range_mut_dyn_clear :: proc() -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 10
+	d[1] = 20
+	sum: i64 = 0
+	for x in d {
+		clear(&d)
+		sum += x
+	}
+	return sum
+}
+
+bad_range_mut_dyn_index :: proc() -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 10
+	d[1] = 20
+	sum: i64 = 0
+	for x in d {
+		d[1] = 99
+		sum += x
+	}
+	return sum
+}
+
+bad_local_proc_shadow_clear :: proc() -> i64 {
+	clear :: proc(x: ^[dynamic]i64) {}
+	d := make([dynamic]i64, 2, 4)
+	clear(&d)
+	return i64(len(d))
+}
+
+bad_local_proc_shadow_make :: proc() -> i64 {
+	make :: proc(x: i64) -> i64 { return x + 1 }
+	return make(5)
+}
+
+// 21. Stage 30 Track 3 distinct guards: fmt.sbprintf, slice.sort, local dyn aliasing/range
+bad_sbprintf_alias :: proc() -> string {
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "{0}", strings.to_string(b))
+	return strings.to_string(b)
+}
+
+bad_sbprintf_named :: proc(s: string) -> string {
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "{0}", s, flush_newlines = true)
+	return strings.to_string(b)
+}
+
+bad_sbprintf_value :: proc(s: string) -> string {
+	b := strings.builder_make()
+	return fmt.sbprintf(&b, "{0}", s)
+}
+
+bad_sbprintf_percent :: proc(s: string) -> string {
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "%s", s)
+	return strings.to_string(b)
+}
+
+bad_sbprintf_repeated_call :: proc(x: i64) -> string {
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "{0}-{0}", pure_str(x))
+	return strings.to_string(b)
+}
+
+bad_sbprintf_shadow_pkg :: proc(s: string) -> string {
+	fmt := 1
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "{0}", s)
+	_ = fmt
+	return strings.to_string(b)
+}
+
+bad_sort_f64 :: proc() -> int {
+	v := make([dynamic]f64, 2)
+	slice.sort(v[:])
+	return len(v)
+}
+
+bad_sort_subslice :: proc() -> int {
+	v := make([dynamic]u64, 4)
+	slice.sort(v[1:])
+	return len(v)
+}
+
+bad_sort_param :: proc(s: []u64) -> int {
+	slice.sort(s)
+	return len(s)
+}
+
+bad_sort_struct :: proc() -> int {
+	v := make([dynamic]PlainPair, 2)
+	slice.sort(v[:])
+	return len(v)
+}
+
+bad_sort_alias_param :: proc(s: []i64) -> i64 {
+	v := s
+	slice.sort(v)
+	return s[0]
+}
+
+bad_sort_fixed_arr_slice :: proc() -> i64 {
+	a := [2]i64{2, 1}
+	v := a[:]
+	slice.sort(v)
+	return a[0]
+}
+
+bad_sort_shadow_pkg :: proc() -> i64 {
+	slice := 1
+	v := make([dynamic]i64, 2)
+	slice.sort(v[:])
+	return i64(slice) + v[0]
+}
+
+bad_dyn_alias_nested_slice :: proc() -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 42
+	w := d[:][0:1]
+	d[0] = 99
+	return w[0]
+}
+
+bad_dyn_alias_ternary_slice :: proc(c: bool) -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 42
+	w := c ? d[:] : d[:]
+	d[0] = 99
+	return w[0]
+}
+
+bad_dyn_alias_return :: proc() -> []i64 {
+	d := make([dynamic]i64, 2, 4)
+	defer delete(d)
+	return d[:]
+}
+
+bad_dyn_return_subslice :: proc() -> []i64 {
+	d := make([dynamic]i64, 2, 4)
+	return d[0:1]
+}
+
+bad_dyn_range_mut_sort :: proc() -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 20
+	d[1] = 10
+	sum: i64 = 0
+	for x in d {
+		slice.sort(d[:])
+		sum += x
+	}
+	return sum
+}
+
+bad_dyn_range_mut_append :: proc() -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 10
+	d[1] = 20
+	sum: i64 = 0
+	for x in d {
+		append(&d, x)
+		sum += x
+	}
+	return sum
+}
+
+bad_dyn_range_mut_ternary :: proc(c: bool) -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 10
+	d[1] = 20
+	sum: i64 = 0
+	for x in (c ? d : d) {
+		d[1] = 99
+		sum += x
+	}
+	return sum
+}
+
+ret_two_dyn_helper :: proc(s: []i64) -> ([]i64, i64) {
+	return s, i64(len(s))
+}
+
+bad_dyn_alias_multi_decl :: proc() -> i64 {
+	d := make([dynamic]i64, 2, 4)
+	d[0] = 42
+	v, _ := ret_two_dyn_helper(d[:])
+	d[0] = 99
+	return v[0]
+}
+
+// 22. Stage 30 Track 4 fail-closed guards: overflow_add, raw_data, slice.equal, 2D/i64 heap arrays
+bad_raw_data_eq_scalar :: proc(a, b: []i64) -> bool {
+	return raw_data(a) == raw_data(b)
+}
+
+bad_raw_data_lt_sep :: proc(a, b: []i64) -> bool {
+	return raw_data(a) < raw_data(b)
+}
+
+bad_raw_data_u8_sep :: proc(a, b: []u8) -> bool {
+	return raw_data(a) == raw_data(b)
+}
+
+bad_slice_equal_scalar :: proc(a, b: []i64) -> bool {
+	return slice.equal(a, b)
+}
+
+bad_slice_equal_u8_sep :: proc(a, b: []u8, dummy: ^i64) -> bool {
+	dummy^ = 0
+	return slice.equal(a, b)
+}
+
+bad_overflow_add_i32 :: proc(a, b: i32) -> (i32, bool) {
+	return intrinsics.overflow_add(a, b)
+}
+
+bad_heap_3d_arr_sep :: proc(a: ^[2][2][2]i8, b: ^[2][2][2]i8) -> i8 {
+	a[0][0][0] = 1
+	return b[0][0][0]
+}
+
+bad_heap_2d_i64_sep :: proc(a: ^[2][2]i64, b: ^[2][2]i64) -> i64 {
+	a[0][0] = 1
+	return b[0][0]
+}
+
+bad_multi_arr_ptr_scalar :: proc(ed: ^[8][8]i8, deg: ^[8]int) -> int {
+	ed[0][1] = 1
+	deg[0] += 1
+	return deg[0]
+}
+
+bad_mut_nullable_i64_slice_sep :: proc(a, b: []i64) -> bool {
+	if raw_data(a) == raw_data(b) { return true }
+	a[0] = 1
+	return slice.equal(a, b)
+}
+
+bad_heap_2d_arr_row_escape_sep :: proc(m: ^[8][8]i8) -> i8 {
+	row := m[0]
+	m[0][0] = 99
+	return row[0]
+}
+
+bad_raw_data_shadowed_sep :: proc(a, b: []i64) -> bool {
+	raw_data :: proc(x: []i64) -> rawptr {
+		return nil
+	}
+	return raw_data(a) == raw_data(b)
+}
+
+bad_strings_split_bad_alloc :: proc(s: string, x: int) -> int {
+	parts := strings.split(s, ".", x)
+	return len(parts)
+}
+
+bad_local_const_bad_shift :: proc() -> i64 {
+	A :: 64
+	B :: 1 << A
+	return B
+}
+
+bad_strings_split_empty_sep :: proc(s: string) -> []string {
+	return strings.split(s, "")
+}
+
+bad_strings_split_runtime_sep :: proc(s, sep: string) -> []string {
+	return strings.split(s, sep)
+}
+
+bad_strings_split_shadow_pkg :: proc(strings: i64, s: string) -> []string {
+	return strings.split(s, ".")
+}
+
+WrapDyn :: struct {
+	buf: [dynamic]u8,
+}
+
+bad_dyn_return_wrap_copy :: proc(x: WrapDyn) -> []u8 {
+	w := x
+	return w.buf[:]
+}
+
+bad_dyn_return_wrap_if_assign :: proc(x: WrapDyn, cond: bool) -> []u8 {
+	w: WrapDyn
+	if cond {
+		w = x
+	}
+	return w.buf[:]
 }

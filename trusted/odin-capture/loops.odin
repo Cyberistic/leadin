@@ -501,6 +501,11 @@ translate_range_stmt :: proc(
 	}
 
 	// Slice / string iteration: `for elem in s` or `for elem, idx in s`
+	for lname, li in range_locals {
+		if is_dyn_backing_type(li.type) && node_refs_ident(rexpr, lname) && stmt_mutates_dyn_var(rs.body, lname) {
+			return pos_err(rs.pos, "mutating dynamic array '%s' while iterating over it is unsupported (fail-closed)", lname)
+		}
+	}
 	inferred, iok := infer_expr_type(ctx, pinfo, &range_locals, rexpr)
 	if !iok {
 		return pos_err(rexpr.pos, "cannot infer range expression type")

@@ -15,8 +15,13 @@ is_heap_struct_scalar_field :: proc(t: Odin_Type) -> bool {
 }
 
 @(private)
+is_heap_struct_arr_type :: proc(t: Odin_Type) -> bool {
+	return t.kind == .ARRAY && t.elem != nil && (t.elem.kind == .U64 || t.elem.kind == .U32 || t.elem.kind == .U8)
+}
+
+@(private)
 heap_struct_field_byte_size :: proc(t: Odin_Type) -> (int, bool) {
-	if is_heap_arr_type(t) {
+	if is_heap_struct_arr_type(t) {
 		eb := 1
 		if t.elem.kind == .U64 { eb = 8 } else if t.elem.kind == .U32 { eb = 4 }
 		return t.arr_len * eb, true
@@ -36,7 +41,7 @@ is_heap_struct_type :: proc(ctx: ^Capture_Ctx, t: Odin_Type) -> (^Struct_Info, b
 	if !ok || len(sinfo.fields) == 0 { return nil, false }
 	has_arr := false
 	for fld in sinfo.fields {
-		if is_heap_arr_type(fld.type) {
+		if is_heap_struct_arr_type(fld.type) {
 			has_arr = true
 		} else if !is_heap_struct_scalar_field(fld.type) {
 			return nil, false
@@ -206,14 +211,21 @@ stmt_has_stack_alloc :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, stmt: ^ast.St
 
 @(private)
 is_heap_arr_type :: proc(t: Odin_Type) -> bool {
-	return t.kind == .ARRAY && t.elem != nil && (t.elem.kind == .U64 || t.elem.kind == .U32 || t.elem.kind == .U8)
+	if t.kind != .ARRAY || t.elem == nil { return false }
+	#partial switch t.elem.kind {
+	case .U64, .U32, .U8, .I64, .I8:
+		return true
+	case .ARRAY:
+		return t.elem.elem != nil && t.elem.elem.kind == .I8
+	}
+	return false
 }
 
 @(private)
 // Keep zero-initialized `[8]u8` locals as value vectors for the `load64(&seed[0])`
 // idiom in `load64_stack_array_name`.
 is_stack_arr_decl :: proc(t: Odin_Type, values: []^ast.Expr) -> bool {
-	if !is_heap_arr_type(t) { return false }
+	if !is_heap_struct_arr_type(t) { return false }
 	if t.elem.kind == .U8 && t.arr_len == 8 && len(values) == 0 { return false }
 	return true
 }
@@ -468,6 +480,12 @@ scan_heap_stmt :: proc(ctx: ^Capture_Ctx, pinfo: ^Proc_Info, stmt: ^ast.Stmt, us
 					for prm in pinfo.params {
 						if prm.type.kind == .HEAP_STRUCT_PTR { uses^ = true; muts^ = true; break }
 					}
+				} else if inner_idx, is_inner := base_u.derived.(^ast.Index_Expr); is_inner {
+					if iid, is_iid := ast.unparen_expr(inner_idx.expr).derived.(^ast.Ident); is_iid {
+						if _, is_hap := find_heap_arr_param(pinfo, iid.name); is_hap {
+							uses^ = true; muts^ = true
+						}
+					}
 				} else if sel, is_sel := base_u.derived.(^ast.Selector_Expr); is_sel {
 					if sid, is_sid := ast.unparen_expr(sel.expr).derived.(^ast.Ident); is_sid {
 						for prm in pinfo.params {
@@ -589,9 +607,10 @@ extract_heap_struct_addr_ptr :: proc(locals: ^map[string]Local_Info, expr: ^ast.
 @(private)
 heap_arr_byte_size :: proc(t: Odin_Type) -> (int, bool) {
 	if t.kind != .HEAP_ARR_PTR || t.elem == nil { return 0, false }
-	if t.elem.kind == .U8 { return t.arr_len, true }
+	if t.elem.kind == .U8 || t.elem.kind == .I8 { return t.arr_len, true }
 	if t.elem.kind == .U32 { return t.arr_len * 4, true }
-	if t.elem.kind == .U64 { return t.arr_len * 8, true }
+	if t.elem.kind == .U64 || t.elem.kind == .I64 { return t.arr_len * 8, true }
+	if t.elem.kind == .ARRAY && t.elem.elem != nil && t.elem.elem.kind == .I8 { return t.arr_len * t.elem.arr_len, true }
 	return 0, false
 }
 

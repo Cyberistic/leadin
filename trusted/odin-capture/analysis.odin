@@ -30,6 +30,38 @@ stmt_uses_raw_data_cast_on :: proc(stmt: ^ast.Stmt, name: string) -> bool {
 }
 
 @(private)
+stmt_uses_raw_data_on :: proc(stmt: ^ast.Stmt, name: string) -> bool {
+	if stmt == nil { return false }
+	State :: struct { target: string, found: bool, shadowed: bool }
+	st := State{target = name}
+	visit :: proc(visitor: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
+		if n == nil { return nil }
+		s := cast(^State)visitor.data
+		if s.shadowed { return nil }
+		if vd, is_vd := n.derived.(^ast.Value_Decl); is_vd {
+			for nm in vd.names {
+				if id, ok := ast.unparen_expr(nm).derived.(^ast.Ident); ok && id.name == "raw_data" {
+					s.shadowed = true
+					return nil
+				}
+			}
+		}
+		if _, is_pl := n.derived.(^ast.Proc_Lit); is_pl { return nil }
+		if call, ok := n.derived.(^ast.Call_Expr); ok {
+			if se, sok := raw_data_slice_arg(call); sok {
+				if sid, id_ok := ast.unparen_expr(se).derived.(^ast.Ident); id_ok && sid.name == s.target {
+					s.found = true
+				}
+			}
+		}
+		return visitor
+	}
+	v := ast.Visitor{visit = visit, data = &st}
+	ast.walk(&v, stmt)
+	return st.found && !st.shadowed
+}
+
+@(private)
 expr_checks_slice_nil :: proc(expr: ^ast.Expr, name: string) -> bool {
 	if expr == nil { return false }
 	e := ast.unparen_expr(expr)
@@ -881,4 +913,578 @@ stmt_ok_for_byref_range :: proc(stmt: ^ast.Stmt, base_name, elem_name, idx_name:
 		return true
 	}
 	return false
+}
+
+@(private)
+expr_place_root_ident :: proc(expr: ^ast.Expr) -> (string, bool) {
+	if expr == nil { return "", false }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Ident:
+		return n.name, true
+	case ^ast.Selector_Expr:
+		return expr_place_root_ident(n.expr)
+	case ^ast.Index_Expr:
+		return expr_place_root_ident(n.expr)
+	case ^ast.Deref_Expr:
+		return expr_place_root_ident(n.expr)
+	}
+	return "", false
+}
+
+@(private)
+is_ro_addr_expr :: proc(locals: ^map[string]Local_Info, expr: ^ast.Expr) -> bool {
+	if locals == nil || expr == nil { return false }
+	if id, ok := ast.unparen_expr(expr).derived.(^ast.Ident); ok {
+		if li, lok := locals[id.name]; lok && li.ro_addr {
+			return true
+		}
+	}
+	return false
+}
+
+// Returns true if evaluating `expr` can produce a pointer, slice, or aggregate value aliasing
+// backing storage of `name`. Pure scalar operations (arithmetic, comparisons, len/cap/size_of,
+// scalar builtin casts) cannot produce aliases; all other expressions default to fail-closed
+// `node_refs_ident`.
+@(private)
+expr_may_alias_ident :: proc(expr: ^ast.Expr, name: string) -> bool {
+	if expr == nil { return false }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Basic_Lit:
+		return false
+	case ^ast.Ident:
+		return n.name == name
+	case ^ast.Binary_Expr:
+		return false
+	case ^ast.Unary_Expr:
+		if n.op.kind == .And {
+			return expr_may_alias_ident(n.expr, name)
+		}
+		return false
+	case ^ast.Selector_Expr:
+		return expr_may_alias_ident(n.expr, name)
+	case ^ast.Deref_Expr:
+		return expr_may_alias_ident(n.expr, name)
+	case ^ast.Index_Expr:
+		return expr_may_alias_ident(n.expr, name)
+	case ^ast.Slice_Expr:
+		return expr_may_alias_ident(n.expr, name)
+	case ^ast.Ternary_If_Expr:
+		return expr_may_alias_ident(n.x, name) || expr_may_alias_ident(n.y, name)
+	case ^ast.Ternary_When_Expr:
+		return expr_may_alias_ident(n.x, name) || expr_may_alias_ident(n.y, name)
+	case ^ast.Comp_Lit:
+		for elem in n.elems {
+			if fv, is_fv := elem.derived.(^ast.Field_Value); is_fv {
+				if expr_may_alias_ident(fv.value, name) { return true }
+			} else if expr_may_alias_ident(elem, name) {
+				return true
+			}
+		}
+		return false
+	case ^ast.Type_Cast:
+		if tid, tok := ast.unparen_expr(n.type).derived.(^ast.Ident); tok {
+			if _, is_bt := builtin_type_by_name(tid.name); is_bt { return false }
+		}
+		return expr_may_alias_ident(n.expr, name)
+	case ^ast.Call_Expr:
+		if cid, cok := ast.unparen_expr(n.expr).derived.(^ast.Ident); cok {
+			_, is_bt := builtin_type_by_name(cid.name)
+			if is_bt || cid.name == "len" || cid.name == "cap" || cid.name == "min" || cid.name == "max" || cid.name == "abs" || cid.name == "clamp" || cid.name == "size_of" {
+				return false
+			}
+		}
+		for arg in n.args {
+			if fv, is_fv := arg.derived.(^ast.Field_Value); is_fv {
+				if expr_may_alias_ident(fv.value, name) { return true }
+			} else if expr_may_alias_ident(arg, name) {
+				return true
+			}
+		}
+		return false
+	}
+	return node_refs_ident(e, name)
+}
+
+@(private)
+stmt_mutates_ident :: proc(ctx: ^Capture_Ctx, stmt: ^ast.Stmt, name: string) -> bool {
+	if stmt == nil { return false }
+	State :: struct {
+		ctx:    ^Capture_Ctx,
+		target: string,
+		found:  bool,
+	}
+	st := State{ctx = ctx, target = name}
+	visit :: proc(visitor: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
+		if n == nil { return nil }
+		s := cast(^State)visitor.data
+		if s.found { return nil }
+		if _, is_pl := n.derived.(^ast.Proc_Lit); is_pl { return nil }
+		#partial switch e in n.derived {
+		case ^ast.Assign_Stmt:
+			for lhs in e.lhs {
+				if root, rok := expr_place_root_ident(lhs); rok && root == s.target {
+					s.found = true
+					return nil
+				}
+			}
+		case ^ast.Range_Stmt:
+			if len(e.vals) >= 1 {
+				if un, is_un := ast.unparen_expr(e.vals[0]).derived.(^ast.Unary_Expr); is_un && un.op.kind == .And {
+					if expr_may_alias_ident(e.expr, s.target) {
+						s.found = true
+						return nil
+					}
+				}
+			}
+		case ^ast.Call_Expr:
+			is_pure_call := false
+			ce := ast.unparen_expr(e.expr)
+			if cid, cok := ce.derived.(^ast.Ident); cok {
+				_, is_bt := builtin_type_by_name(cid.name)
+				if is_bt || cid.name == "len" || cid.name == "cap" || cid.name == "min" || cid.name == "max" || cid.name == "abs" || cid.name == "clamp" || cid.name == "size_of" {
+					is_pure_call = true
+				} else if s.ctx != nil {
+					ckey := canonical_key(s.ctx, Sym_Key{pkg = "", name = cid.name})
+					if _, has_c := s.ctx.procs[ckey]; has_c && !s.ctx.visiting_procs[ckey] {
+						if resolve_proc(s.ctx, ckey) == "" {
+							target_p := s.ctx.procs[ckey]
+							if target_p.mut_param_name == "" && !target_p.mutates_heap {
+								is_pure_call = true
+							}
+						}
+					}
+				}
+			} else if csel, csok := ce.derived.(^ast.Selector_Expr); csok && s.ctx != nil {
+				if cpid, cpok := ast.unparen_expr(csel.expr).derived.(^ast.Ident); cpok {
+					tpkg := (cpid.name == s.ctx.primary_pkg_name) ? "" : cpid.name
+					ckey := canonical_key(s.ctx, Sym_Key{pkg = tpkg, name = csel.field.name})
+					if _, has_c := s.ctx.procs[ckey]; has_c && !s.ctx.visiting_procs[ckey] {
+						if resolve_proc(s.ctx, ckey) == "" {
+							target_p := s.ctx.procs[ckey]
+							if target_p.mut_param_name == "" && !target_p.mutates_heap {
+								is_pure_call = true
+							}
+						}
+					}
+				}
+			}
+			if !is_pure_call {
+				for arg in e.args {
+					if expr_may_alias_ident(arg, s.target) {
+						s.found = true
+						return nil
+					}
+				}
+			}
+		}
+		return visitor
+	}
+	v := ast.Visitor{visit = visit, data = &st}
+	ast.walk(&v, stmt)
+	return st.found
+}
+
+@(private)
+stmt_mutates_ident_or_alias :: proc(ctx: ^Capture_Ctx, stmt: ^ast.Stmt, root_name: string) -> bool {
+	if stmt == nil { return false }
+	tracked := make(map[string]bool)
+	tracked[root_name] = true
+	State :: struct {
+		tracked: ^map[string]bool,
+		changed: bool,
+	}
+	rhs_aliases_tracked :: proc(tracked: ^map[string]bool, expr: ^ast.Expr) -> bool {
+		for tname in tracked {
+			if expr_may_alias_ident(expr, tname) { return true }
+		}
+		return false
+	}
+	visit :: proc(visitor: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
+		if n == nil { return nil }
+		if _, is_pl := n.derived.(^ast.Proc_Lit); is_pl { return nil }
+		s := cast(^State)visitor.data
+		#partial switch e in n.derived {
+		case ^ast.Value_Decl:
+			if len(e.names) == len(e.values) {
+				for nm, i in e.names {
+					if id, iok := nm.derived.(^ast.Ident); iok && id.name != "_" && !s.tracked[id.name] {
+						if rhs_aliases_tracked(s.tracked, e.values[i]) {
+							s.tracked[id.name] = true
+							s.changed = true
+						}
+					}
+				}
+			} else if len(e.values) > 0 {
+				any_alias := false
+				for rv in e.values {
+					if rhs_aliases_tracked(s.tracked, rv) {
+						any_alias = true
+						break
+					}
+				}
+				if any_alias {
+					for nm in e.names {
+						if id, iok := nm.derived.(^ast.Ident); iok && id.name != "_" && !s.tracked[id.name] {
+							s.tracked[id.name] = true
+							s.changed = true
+						}
+					}
+				}
+			}
+		case ^ast.Assign_Stmt:
+			if e.op.kind == .Eq {
+				if len(e.lhs) == len(e.rhs) {
+					for lhs, i in e.lhs {
+						if root, rok := expr_place_root_ident(lhs); rok && root != "_" && !s.tracked[root] {
+							if rhs_aliases_tracked(s.tracked, e.rhs[i]) {
+								s.tracked[root] = true
+								s.changed = true
+							}
+						}
+					}
+				} else if len(e.rhs) > 0 {
+					any_alias := false
+					for rv in e.rhs {
+						if rhs_aliases_tracked(s.tracked, rv) {
+							any_alias = true
+							break
+						}
+					}
+					if any_alias {
+						for lhs in e.lhs {
+							if root, rok := expr_place_root_ident(lhs); rok && root != "_" && !s.tracked[root] {
+								s.tracked[root] = true
+								s.changed = true
+							}
+						}
+					}
+				}
+			}
+		case ^ast.Range_Stmt:
+			if len(e.vals) >= 1 && rhs_aliases_tracked(s.tracked, e.expr) {
+				val0 := ast.unparen_expr(e.vals[0])
+				if un, is_un := val0.derived.(^ast.Unary_Expr); is_un && un.op.kind == .And {
+					val0 = ast.unparen_expr(un.expr)
+				}
+				if id, iok := val0.derived.(^ast.Ident); iok && id.name != "_" && !s.tracked[id.name] {
+					s.tracked[id.name] = true
+					s.changed = true
+				}
+			}
+		}
+		return visitor
+	}
+	for {
+		st := State{tracked = &tracked, changed = false}
+		v := ast.Visitor{visit = visit, data = &st}
+		ast.walk(&v, stmt)
+		if !st.changed { break }
+	}
+	for tname in tracked {
+		if stmt_mutates_ident(ctx, stmt, tname) { return true }
+	}
+	return false
+}
+
+@(private)
+expr_ptr_param_strictly_readonly :: proc(expr: ^ast.Expr, name: string) -> bool {
+	if expr == nil || !node_refs_ident(expr, name) { return true }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Ident:
+		return n.name != name
+	case ^ast.Selector_Expr:
+		if bid, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok && bid.name == name {
+			return true
+		}
+		return expr_ptr_param_strictly_readonly(n.expr, name)
+	case ^ast.Deref_Expr:
+		if bid, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok && bid.name == name {
+			return true
+		}
+		return expr_ptr_param_strictly_readonly(n.expr, name)
+	case ^ast.Index_Expr:
+		if !expr_ptr_param_strictly_readonly(n.index, name) { return false }
+		if bid, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok && bid.name == name {
+			return true
+		}
+		return expr_ptr_param_strictly_readonly(n.expr, name)
+	case ^ast.Slice_Expr:
+		return expr_ptr_param_strictly_readonly(n.expr, name) &&
+			expr_ptr_param_strictly_readonly(n.low, name) &&
+			expr_ptr_param_strictly_readonly(n.high, name)
+	case ^ast.Unary_Expr:
+		if n.op.kind == .And { return false }
+		return expr_ptr_param_strictly_readonly(n.expr, name)
+	case ^ast.Binary_Expr:
+		if n.op.kind == .Cmp_Eq || n.op.kind == .Not_Eq {
+			lid, lok := ast.unparen_expr(n.left).derived.(^ast.Ident)
+			rid, rok := ast.unparen_expr(n.right).derived.(^ast.Ident)
+			if lok && lid.name == name { return rok && rid.name == "nil" }
+			if rok && rid.name == name { return lok && lid.name == "nil" }
+		}
+		return expr_ptr_param_strictly_readonly(n.left, name) &&
+			expr_ptr_param_strictly_readonly(n.right, name)
+	case ^ast.Ternary_If_Expr:
+		return expr_ptr_param_strictly_readonly(n.cond, name) &&
+			expr_ptr_param_strictly_readonly(n.x, name) &&
+			expr_ptr_param_strictly_readonly(n.y, name)
+	case ^ast.Type_Cast:
+		return expr_ptr_param_strictly_readonly(n.expr, name)
+	case ^ast.Call_Expr:
+		if cid, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok && cid.name == "len" && len(n.args) == 1 {
+			return expr_ptr_param_strictly_readonly(n.args[0], name)
+		}
+		return false
+	}
+	return false
+}
+
+@(private)
+stmt_ptr_param_strictly_readonly :: proc(stmt: ^ast.Stmt, name: string) -> bool {
+	if stmt == nil { return true }
+	#partial switch s in stmt.derived {
+	case ^ast.Empty_Stmt, ^ast.Branch_Stmt:
+		return true
+	case ^ast.Block_Stmt:
+		for st in s.stmts {
+			if !stmt_ptr_param_strictly_readonly(st, name) { return false }
+		}
+		return true
+	case ^ast.Assign_Stmt:
+		for lhs in s.lhs {
+			if node_refs_ident(lhs, name) { return false }
+		}
+		for rhs in s.rhs {
+			if node_refs_ident(rhs, name) { return false }
+		}
+		return true
+	case ^ast.Value_Decl:
+		for nm in s.names {
+			if id, ok := nm.derived.(^ast.Ident); ok && id.name == name { return false }
+		}
+		for v in s.values {
+			if node_refs_ident(v, name) { return false }
+		}
+		return true
+	case ^ast.If_Stmt:
+		return stmt_ptr_param_strictly_readonly(s.init, name) &&
+			expr_ptr_param_strictly_readonly(s.cond, name) &&
+			stmt_ptr_param_strictly_readonly(s.body, name) &&
+			stmt_ptr_param_strictly_readonly(s.else_stmt, name)
+	case ^ast.For_Stmt:
+		return stmt_ptr_param_strictly_readonly(s.init, name) &&
+			expr_ptr_param_strictly_readonly(s.cond, name) &&
+			stmt_ptr_param_strictly_readonly(s.post, name) &&
+			stmt_ptr_param_strictly_readonly(s.body, name)
+	case ^ast.Range_Stmt:
+		elem_bound := ""
+		for v, vi in s.vals {
+			if un, is_un := ast.unparen_expr(v).derived.(^ast.Unary_Expr); is_un && un.op.kind == .And {
+				if node_refs_ident(s.expr, name) { return false }
+				if id, ok := ast.unparen_expr(un.expr).derived.(^ast.Ident); ok && id.name == name { return false }
+			} else if id, ok := ast.unparen_expr(v).derived.(^ast.Ident); ok {
+				if id.name == name { return false }
+				if vi == 0 && id.name != "_" { elem_bound = id.name }
+			}
+		}
+		if node_refs_ident(s.expr, name) && elem_bound != "" && !stmt_val_strictly_readonly(s.body, elem_bound) {
+			return false
+		}
+		return stmt_ptr_param_strictly_readonly(s.init, name) &&
+			expr_ptr_param_strictly_readonly(s.expr, name) &&
+			stmt_ptr_param_strictly_readonly(s.body, name)
+	case ^ast.Switch_Stmt:
+		return stmt_ptr_param_strictly_readonly(s.init, name) &&
+			expr_ptr_param_strictly_readonly(s.cond, name) &&
+			stmt_ptr_param_strictly_readonly(s.body, name)
+	case ^ast.Case_Clause:
+		for c in s.list {
+			if !expr_ptr_param_strictly_readonly(c, name) { return false }
+		}
+		for st in s.body {
+			if !stmt_ptr_param_strictly_readonly(st, name) { return false }
+		}
+		return true
+	case ^ast.Return_Stmt:
+		for r in s.results {
+			if !expr_ptr_param_strictly_readonly(r, name) { return false }
+		}
+		return true
+	case ^ast.Expr_Stmt:
+		return expr_ptr_param_strictly_readonly(s.expr, name)
+	case ^ast.Defer_Stmt:
+		return stmt_ptr_param_strictly_readonly(s.stmt, name)
+	}
+	return !node_refs_ident(stmt, name)
+}
+
+// Conservative check that a range-bound element value derived from a read-only
+// pointer param cannot be mutated, address-taken, aliased into a local, or
+// passed to a non-len call (prevents transitive slice mutation via `[][]T`).
+@(private)
+stmt_val_strictly_readonly :: proc(stmt: ^ast.Stmt, name: string) -> bool {
+	if stmt == nil || !node_refs_ident(stmt, name) { return true }
+	#partial switch s in stmt.derived {
+	case ^ast.Empty_Stmt, ^ast.Branch_Stmt:
+		return true
+	case ^ast.Block_Stmt:
+		for st in s.stmts {
+			if !stmt_val_strictly_readonly(st, name) { return false }
+		}
+		return true
+	case ^ast.Assign_Stmt:
+		return false
+	case ^ast.Value_Decl:
+		return false
+	case ^ast.If_Stmt:
+		return stmt_val_strictly_readonly(s.init, name) &&
+			expr_val_strictly_readonly(s.cond, name) &&
+			stmt_val_strictly_readonly(s.body, name) &&
+			stmt_val_strictly_readonly(s.else_stmt, name)
+	case ^ast.For_Stmt:
+		return stmt_val_strictly_readonly(s.init, name) &&
+			expr_val_strictly_readonly(s.cond, name) &&
+			stmt_val_strictly_readonly(s.post, name) &&
+			stmt_val_strictly_readonly(s.body, name)
+	case ^ast.Range_Stmt:
+		for v in s.vals {
+			if un, is_un := ast.unparen_expr(v).derived.(^ast.Unary_Expr); is_un && un.op.kind == .And {
+				if node_refs_ident(s.expr, name) { return false }
+			}
+		}
+		return stmt_val_strictly_readonly(s.init, name) &&
+			expr_val_strictly_readonly(s.expr, name) &&
+			stmt_val_strictly_readonly(s.body, name)
+	case ^ast.Switch_Stmt:
+		return stmt_val_strictly_readonly(s.init, name) &&
+			expr_val_strictly_readonly(s.cond, name) &&
+			stmt_val_strictly_readonly(s.body, name)
+	case ^ast.Case_Clause:
+		for c in s.list {
+			if !expr_val_strictly_readonly(c, name) { return false }
+		}
+		for st in s.body {
+			if !stmt_val_strictly_readonly(st, name) { return false }
+		}
+		return true
+	case ^ast.Return_Stmt:
+		for r in s.results {
+			if !expr_val_strictly_readonly(r, name) { return false }
+		}
+		return true
+	}
+	return false
+}
+
+@(private)
+expr_val_strictly_readonly :: proc(expr: ^ast.Expr, name: string) -> bool {
+	if expr == nil || !node_refs_ident(expr, name) { return true }
+	e := ast.unparen_expr(expr)
+	#partial switch n in e.derived {
+	case ^ast.Ident:
+		return true
+	case ^ast.Binary_Expr:
+		return expr_val_strictly_readonly(n.left, name) && expr_val_strictly_readonly(n.right, name)
+	case ^ast.Unary_Expr:
+		if n.op.kind == .And { return false }
+		return expr_val_strictly_readonly(n.expr, name)
+	case ^ast.Selector_Expr:
+		return expr_val_strictly_readonly(n.expr, name)
+	case ^ast.Index_Expr:
+		return expr_val_strictly_readonly(n.expr, name) && expr_val_strictly_readonly(n.index, name)
+	case ^ast.Ternary_If_Expr:
+		return expr_val_strictly_readonly(n.cond, name) && expr_val_strictly_readonly(n.x, name) && expr_val_strictly_readonly(n.y, name)
+	case ^ast.Type_Cast:
+		return expr_val_strictly_readonly(n.expr, name)
+	case ^ast.Call_Expr:
+		if cid, ok := ast.unparen_expr(n.expr).derived.(^ast.Ident); ok && cid.name == "len" && len(n.args) == 1 {
+			return expr_val_strictly_readonly(n.args[0], name)
+		}
+		return false
+	}
+	return false
+}
+
+// Conservative check that a statement does not mutate a dynamic-array variable `name`
+// (local `[dynamic]T` or `^[dynamic]T`) during `for x in ...` iteration: rejects any
+// assignment LHS referencing `name`, address-of `&name...`, mutating by-ref loop over
+// `name`, or non-`len` call referencing `name`.
+@(private)
+stmt_mutates_dyn_var :: proc(stmt: ^ast.Stmt, name: string) -> bool {
+	if stmt == nil || !node_refs_ident(stmt, name) { return false }
+	State :: struct { target: string, mutated: bool }
+	st := State{target = name}
+	visit :: proc(visitor: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
+		if n == nil { return nil }
+		s := cast(^State)visitor.data
+		if s.mutated { return nil }
+		if _, is_pl := n.derived.(^ast.Proc_Lit); is_pl { return nil }
+		#partial switch x in n.derived {
+		case ^ast.Assign_Stmt:
+			for lhs in x.lhs {
+				if node_refs_ident(lhs, s.target) {
+					s.mutated = true
+					return nil
+				}
+			}
+		case ^ast.Unary_Expr:
+			if x.op.kind == .And && node_refs_ident(x.expr, s.target) {
+				s.mutated = true
+				return nil
+			}
+		case ^ast.Range_Stmt:
+			if len(x.vals) >= 1 {
+				if un, is_un := ast.unparen_expr(x.vals[0]).derived.(^ast.Unary_Expr); is_un && un.op.kind == .And {
+					if node_refs_ident(x.expr, s.target) {
+						s.mutated = true
+						return nil
+					}
+				}
+			}
+		case ^ast.Call_Expr:
+			is_len := false
+			if cid, ok := ast.unparen_expr(x.expr).derived.(^ast.Ident); ok && cid.name == "len" {
+				is_len = true
+			}
+			if !is_len {
+				for a in x.args {
+					if node_refs_ident(a, s.target) {
+						s.mutated = true
+						return nil
+					}
+				}
+			}
+		}
+		return visitor
+	}
+	v := ast.Visitor{visit = visit, data = &st}
+	ast.walk(&v, stmt)
+	return st.mutated
+}
+
+@(private)
+stmt_has_defer_referencing :: proc(stmt: ^ast.Stmt, name: string) -> bool {
+	if stmt == nil { return false }
+	State :: struct { target: string, found: bool }
+	st := State{target = name}
+	visit :: proc(visitor: ^ast.Visitor, n: ^ast.Node) -> ^ast.Visitor {
+		if n == nil { return nil }
+		s := cast(^State)visitor.data
+		if s.found { return nil }
+		if _, is_pl := n.derived.(^ast.Proc_Lit); is_pl { return nil }
+		if df, is_df := n.derived.(^ast.Defer_Stmt); is_df {
+			if node_refs_ident(df.stmt, s.target) {
+				s.found = true
+				return nil
+			}
+		}
+		return visitor
+	}
+	v := ast.Visitor{visit = visit, data = &st}
+	ast.walk(&v, stmt)
+	return st.found
 }

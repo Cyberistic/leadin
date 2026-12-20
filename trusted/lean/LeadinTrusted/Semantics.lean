@@ -130,6 +130,11 @@ def i64SaturatingAdd (a b : Int64) : Result Int64 :=
   else if s < i64MinInt then .ok (Int64.ofInt i64MinInt)
   else .ok (Int64.ofInt s)
 
+def i64OverflowAdd (a b : Int64) : Result (Int64 × Bool) :=
+  let s := a.toInt + b.toInt
+  let over := s > i64MaxInt || s < i64MinInt
+  .ok (Int64.ofInt s, over)
+
 def i64OverflowMul (a b : Int64) : Result (Int64 × Bool) :=
   let p := a.toInt * b.toInt
   let over := p > i64MaxInt || p < i64MinInt
@@ -286,6 +291,21 @@ def fixedSetI64 {n : Nat} (a : Vector α n) (idx : Int64) (val : α) : Result (V
 def odinMakeSlice (n : Int64) (defaultVal : α) : Result (OdinSlice α) :=
   if n < (0 : Int64) then .ub "make: negative length"
   else .ok (Array.replicate n.toInt.toNat defaultVal)
+
+def odinMakeDynSlice (n c : Int64) (defaultVal : α) : Result (OdinSlice α) :=
+  if n < (0 : Int64) || c < n then .ub "make: invalid dynamic array length/capacity"
+  else .ok (Array.replicate n.toInt.toNat defaultVal)
+
+def odinInsertSorted {α : Type} (lt : α → α → Bool) (x : α) : List α → List α
+  | [] => [x]
+  | y :: ys => if lt x y then x :: y :: ys else y :: odinInsertSorted lt x ys
+
+def odinSortList {α : Type} (lt : α → α → Bool) : List α → List α
+  | [] => []
+  | x :: xs => odinInsertSorted lt x (odinSortList lt xs)
+
+def odinSliceSort {α : Type} (lt : α → α → Bool) (s : OdinSlice α) : OdinSlice α :=
+  (odinSortList lt s.toList).toArray
 
 def arrayToFixed {α : Type} (n : Nat) (a : Array α) : Result (Vector α n) :=
   if h : a.size = n then .ok ⟨a, h⟩
@@ -1055,6 +1075,20 @@ def odinStringJoin (a : OdinSlice OdinString) (sep : OdinString) : Result OdinSt
 
 def odinStringConcatenate (a : OdinSlice OdinString) : Result OdinString :=
   odinStringJoin a #[]
+
+def odinStringSplitLoop (s sep : OdinString) (start cur : Nat) (acc : OdinSlice OdinString) : Nat → OdinSlice OdinString
+  | 0 => acc.push (s.extract start s.size)
+  | fuel + 1 =>
+    if cur + sep.size > s.size then
+      acc.push (s.extract start s.size)
+    else if odinStringMatchAt s sep cur sep.size then
+      odinStringSplitLoop s sep (cur + sep.size) (cur + sep.size) (acc.push (s.extract start cur)) fuel
+    else
+      odinStringSplitLoop s sep start (cur + 1) acc fuel
+
+def odinStringSplit (s sep : OdinString) : Result (OdinSlice OdinString) :=
+  if sep.size == 0 then .ub "strings.split: empty separator unsupported (fail-closed)"
+  else .ok (odinStringSplitLoop s sep 0 0 #[] (s.size + 1))
 
 -- Stage 21: unsigned 128-bit integer primitive (`u128`), mirroring `I128`.
 

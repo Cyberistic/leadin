@@ -83,20 +83,29 @@ def encodeListTailBytes (count : I64) (elem : CType) : Array U8 :=
   else
     #[(240 : U8) ||| ctypeCode elem] ++ encodeVarintSpec (i64ToU64 count)
 
-/-- Exact Snappy literal-chunk body encoding (60-byte literal chunks starting at offset `i`). -/
-def snappyChunksAux (data : OdinSlice U8) : Nat → Nat → Array U8
-  | 0, _ => #[]
-  | k + 1, i =>
-    if i < data.size then
-      let chunk := min 60 (data.size - i)
-      let tag : U8 := UInt8.ofNat ((chunk - 1) * 4)
-      (#[tag] ++ data.extract i (i + chunk)) ++ snappyChunksAux data k (i + chunk)
-    else
-      #[]
+/-- Exact Snappy literal-tag + payload bytes emitted by `snappy_emit_literal`. -/
+def snappyEmitLiteralSpec (lit : OdinSlice U8) : Array U8 :=
+  if lit.size == 0 then
+    #[]
+  else
+    let n1 : I64 := Int64.ofInt (lit.size : Int) - (1 : I64)
+    let hdr : Array U8 :=
+      if n1 < (60 : I64) then
+        #[i64ToU8 (n1 <<< (2 : I64))]
+      else if n1 < (256 : I64) then
+        #[i64ToU8 ((60 : I64) <<< (2 : I64)), i64ToU8 n1]
+      else if n1 < (65536 : I64) then
+        #[i64ToU8 ((61 : I64) <<< (2 : I64)), i64ToU8 n1, i64ToU8 (n1 >>> (8 : I64))]
+      else if n1 < (16777216 : I64) then
+        #[i64ToU8 ((62 : I64) <<< (2 : I64)), i64ToU8 n1, i64ToU8 (n1 >>> (8 : I64)), i64ToU8 (n1 >>> (16 : I64))]
+      else
+        #[i64ToU8 ((63 : I64) <<< (2 : I64)), i64ToU8 n1, i64ToU8 (n1 >>> (8 : I64)),
+          i64ToU8 (n1 >>> (16 : I64)), i64ToU8 (n1 >>> (24 : I64))]
+    hdr ++ lit
 
-/-- Exact Snappy wire output produced by `snappy_encode` on `data`. -/
+/-- Exact Snappy wire output produced by `snappy_encode` on short inputs (`data.size < 16`). -/
 def snappyEncodeSpec (data : OdinSlice U8) : Array U8 :=
-  encodeVarintSpec (UInt64.ofNat data.size) ++ snappyChunksAux data (data.size / 60 + 1) 0
+  encodeVarintSpec (UInt64.ofNat data.size) ++ snappyEmitLiteralSpec data
 
 /-- Exact Thrift Compact bytes emitted by `encode_dictionary_header`. -/
 def encodeDictHeaderSpec (values page_len uncompressed_len : I64) : Array U8 :=

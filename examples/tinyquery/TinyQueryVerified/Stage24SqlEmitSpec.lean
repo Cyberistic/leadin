@@ -74,13 +74,47 @@ def isReservedSpec (s : OdinString) : Bool :=
   (odinBinarySearchStringLoop dialect_RESERVED_WORDS (asciiToUpperStr s) 0
     dialect_RESERVED_WORDS.size dialect_RESERVED_WORDS.size).2
 
+/-- Pure ASCII identifier start byte check (`a-z`, `A-Z`, `_`). -/
+def isIdentStartByte (c : U8) : Bool :=
+  ((c >= (97 : U8)) && (c <= (122 : U8))) || ((c >= (65 : U8)) && (c <= (90 : U8))) || (c == (95 : U8))
+
+/-- Pure ASCII identifier continuation byte check (`a-z`, `A-Z`, `0-9`, `_`). -/
+def isIdentContByte (c : U8) : Bool :=
+  (((c >= (97 : U8)) && (c <= (122 : U8))) || ((c >= (65 : U8)) && (c <= (90 : U8))) ||
+   ((c >= (48 : U8)) && (c <= (57 : U8)))) || (c == (95 : U8))
+
+def isSafeIdentAux (s : OdinString) (i : Nat) : Nat → Bool
+  | 0 => true
+  | rem + 1 =>
+    if h : i < s.size then
+      if isIdentContByte (s[i]'h) then isSafeIdentAux s (i + 1) rem else false
+    else true
+
+/-- Pure reference `dialect.is_safe_ident`. -/
+def isSafeIdentSpec (s : OdinString) : Bool :=
+  if h : 0 < s.size then
+    if isIdentStartByte (s[0]'h) then isSafeIdentAux s 1 (s.size - 1) else false
+  else false
+
+def quoteIdentAlwaysAux (s ch : OdinString) (q : U8) (i : Nat) (acc : OdinString) : Nat → OdinString
+  | 0 => acc
+  | rem + 1 =>
+    if h : i < s.size then
+      let c := s[i]'h
+      let acc' := (if c == q then acc ++ ch else acc).push c
+      quoteIdentAlwaysAux s ch q (i + 1) acc' rem
+    else acc
+
+/-- Pure reference `dialect.quote_ident_always` (wraps in dialect quote char and doubles embedded quotes). -/
+def quoteIdentAlwaysSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
+  let ch := quoteCharSpec d
+  let q : U8 := if d == .MYSQL then (96 : U8) else (34 : U8)
+  quoteIdentAlwaysAux s ch q 0 ch s.size ++ ch
+
 /-- Pure `quote_ident` on ASCII strings. -/
 def quoteIdentSpec (s : OdinString) (d : dialect_Dialect) : OdinString :=
-  if isReservedSpec s then
-    let ch := quoteCharSpec d
-    ch ++ s ++ ch
-  else
-    s
+  if isSafeIdentSpec s && !isReservedSpec s then s
+  else quoteIdentAlwaysSpec s d
 
 /-- Pure `write_ident_list` payload for a list of column identifiers. -/
 def identListSpec (cols : List OdinString) (d : dialect_Dialect) : OdinString :=

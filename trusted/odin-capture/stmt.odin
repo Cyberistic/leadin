@@ -191,6 +191,11 @@ translate_stmt :: proc(
 		return translate_block_stmts(ctx, pinfo, locals, s.stmts, indent, loop_depth, loop_mut_vars, sb)
 
 	case ^ast.Return_Stmt:
+		for rv in s.results {
+			if is_ro_addr_expr(locals, rv) {
+				return pos_err(rv.pos, "cannot return local read-only address-of binding (fail-closed)")
+			}
+		}
 		ret_val := ""
 		if pinfo.local_inline_ret_expr != "" {
 			if len(s.results) != 0 {
@@ -225,6 +230,15 @@ translate_stmt :: proc(
 		} else if len(s.results) == 1 {
 			expr_lean, expr_t, err := hoist_mut_expr(ctx, pinfo, locals, s.results[0], pinfo.orig_ret_type, indent, sb)
 			if err != "" { return err }
+			if pinfo.orig_ret_type.is_dyn && (!expr_t.is_dyn || expr_t.readonly_dyn) {
+				return pos_err(s.results[0].pos, "dynamic array return requires an owned [dynamic]T value (fail-closed)")
+			}
+			if !pinfo.orig_ret_type.is_dyn && expr_t.is_dyn {
+				return pos_err(s.results[0].pos, "returning a dynamic array as a non-dynamic type is unsupported (aliasing fail-closed)")
+			}
+			if expr_contains_dyn_slice_view(ctx, pinfo, locals, s.results[0]) && !is_safe_owned_local_dyn_return(ctx, pinfo, locals, s.results[0]) {
+				return pos_err(s.results[0].pos, "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)")
+			}
 			expr_lean, expr_t, err = maybe_wrap_union(ctx, pinfo.orig_ret_type, expr_lean, expr_t, s.results[0].pos)
 			if err != "" { return err }
 			_ = expr_t
@@ -249,6 +263,15 @@ translate_stmt :: proc(
 			for r, i in s.results {
 				el, et, err := hoist_mut_expr(ctx, pinfo, locals, r, pinfo.orig_ret_type.elems[i], indent, sb)
 				if err != "" { return err }
+				if pinfo.orig_ret_type.elems[i].is_dyn && (!et.is_dyn || et.readonly_dyn) {
+					return pos_err(r.pos, "dynamic array return requires an owned [dynamic]T value (fail-closed)")
+				}
+				if !pinfo.orig_ret_type.elems[i].is_dyn && et.is_dyn {
+					return pos_err(r.pos, "returning a dynamic array as a non-dynamic type is unsupported (aliasing fail-closed)")
+				}
+				if expr_contains_dyn_slice_view(ctx, pinfo, locals, r) {
+					return pos_err(r.pos, "returning a sub-slice of a dynamic array is unsupported (aliasing fail-closed)")
+				}
 				el, et, err = maybe_wrap_union(ctx, pinfo.orig_ret_type.elems[i], el, et, r.pos)
 				if err != "" { return err }
 				_ = et
@@ -382,17 +405,27 @@ translate_stmt :: proc(
 		write_indent(sb, indent)
 		fmt.sbprintf(sb, "if %s then do\n", cond_lean)
 		then_locals := clone_locals(&if_locals)
+		then_start := len(sb.buf)
 		if berr := translate_stmt(ctx, pinfo, &then_locals, s.body, indent + 2, loop_depth, loop_mut_vars, sb); berr != "" {
 			pinfo.cur_guard = saved_guard
 			return berr
+		}
+		if len(sb.buf) == then_start {
+			write_indent(sb, indent + 2)
+			strings.write_string(sb, "pure ()\n")
 		}
 		pinfo.cur_guard = saved_guard
 		if s.else_stmt != nil {
 			write_indent(sb, indent)
 			strings.write_string(sb, "else do\n")
 			else_locals := clone_locals(&if_locals)
+			else_start := len(sb.buf)
 			if eerr := translate_stmt(ctx, pinfo, &else_locals, s.else_stmt, indent + 2, loop_depth, loop_mut_vars, sb); eerr != "" {
 				return eerr
+			}
+			if len(sb.buf) == else_start {
+				write_indent(sb, indent + 2)
+				strings.write_string(sb, "pure ()\n")
 			}
 		}
 		return ""
@@ -472,20 +505,60 @@ translate_expr_stmt :: proc(
 	if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "copy" {
 		return translate_copy_call(ctx, pinfo, locals, call, indent, sb)
 	}
-	// Stage 24/25: pure value-mode `append(target, ...)` on local/[dynamic]T ptr/struct-field dynamic arrays
+	// Stage 24/25: pure value-mode `append(target, ...)` and Stage 30 `clear(&dyn)` on local dynamic arrays
 	if !ctx.sep_heap {
 		if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "append" {
+			if is_shadowed_builtin_ident(ctx, pinfo, pinfo.pkg, locals, "append") {
+				return pos_err(call.pos, "shadowed append identifier is unsupported (fail-closed)")
+			}
 			return translate_append_stmt(ctx, pinfo, locals, call, indent, sb)
 		}
-	}
-	// strings.write_* / endian.unchecked_put_*
-	if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok && len(call.args) == 2 {
-		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok {
-			if pid.name == "strings" && (sel.field.name == "write_byte" || sel.field.name == "write_string" || sel.field.name == "write_bytes" || sel.field.name == "write_i64") {
-				return translate_strings_write_stmt(ctx, pinfo, locals, call, sel.field.name, indent, sb)
+		if id, id_ok := ce.derived.(^ast.Ident); id_ok && id.name == "clear" {
+			if is_shadowed_builtin_ident(ctx, pinfo, pinfo.pkg, locals, "clear") {
+				return pos_err(call.pos, "shadowed clear identifier is unsupported (fail-closed)")
 			}
-			if pid.name == "endian" && (sel.field.name == "unchecked_put_u64le" || sel.field.name == "unchecked_put_u32le" || sel.field.name == "unchecked_put_u32be") {
-				return translate_endian_put_stmt(ctx, pinfo, locals, call, sel.field.name, es.pos, indent, sb)
+			if len(call.args) != 1 {
+				return pos_err(call.pos, "clear() expects exactly 1 argument (fail-closed)")
+			}
+			un, is_un := ast.unparen_expr(call.args[0]).derived.(^ast.Unary_Expr)
+			if !is_un || un.op.kind != .And {
+				return pos_err(call.args[0].pos, "clear() only supports address of a local mutable dynamic array &v (fail-closed)")
+			}
+			vid, is_vid := ast.unparen_expr(un.expr).derived.(^ast.Ident)
+			if !is_vid {
+				return pos_err(call.args[0].pos, "clear() only supports address of a local mutable dynamic array &v (fail-closed)")
+			}
+			li, lok := locals[vid.name]
+			if !lok || !li.is_mut || is_proc_param(pinfo, vid.name) || li.type.kind != .SLICE || !li.type.is_dyn || li.type.nullable || li.type.elem == nil {
+				return pos_err(call.args[0].pos, "clear() only supports address of a local mutable dynamic array &v (fail-closed)")
+			}
+			write_indent(sb, indent)
+			fmt.sbprintf(sb, "%s := (#[] : %s)\n", local_lean_name(locals, vid.name), lean_type_name(li.type))
+			return ""
+		}
+	}
+	// strings.write_* / endian.unchecked_put_* / fmt.sbprintf / slice.sort
+	if sel, sel_ok := ce.derived.(^ast.Selector_Expr); sel_ok {
+		if pid, pok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); pok {
+			if pid.name == "fmt" && sel.field.name == "sbprintf" {
+				if is_shadowed_builtin_ident(ctx, pinfo, pinfo.pkg, locals, "fmt") {
+					return pos_err(call.pos, "shadowed fmt package identifier in fmt.sbprintf is unsupported (fail-closed)")
+				}
+				return translate_fmt_sbprintf_stmt(ctx, pinfo, locals, call, indent, sb)
+			}
+			if pid.name == "slice" && sel.field.name == "sort" {
+				if is_shadowed_builtin_ident(ctx, pinfo, pinfo.pkg, locals, "slice") {
+					return pos_err(call.pos, "shadowed slice package identifier in slice.sort is unsupported (fail-closed)")
+				}
+				return translate_slice_sort_stmt(ctx, pinfo, locals, call, indent, sb)
+			}
+			if len(call.args) == 2 {
+				if pid.name == "strings" && (sel.field.name == "write_byte" || sel.field.name == "write_string" || sel.field.name == "write_bytes" || sel.field.name == "write_i64") {
+					return translate_strings_write_stmt(ctx, pinfo, locals, call, sel.field.name, indent, sb)
+				}
+				if pid.name == "endian" && (sel.field.name == "unchecked_put_u64le" || sel.field.name == "unchecked_put_u32le" || sel.field.name == "unchecked_put_u32be") {
+					return translate_endian_put_stmt(ctx, pinfo, locals, call, sel.field.name, es.pos, indent, sb)
+				}
 			}
 		}
 	}
@@ -579,7 +652,7 @@ translate_local_decl :: proc(
 					ctx.consts[Sym_Key{pkg = pinfo.pkg, name = id.name}] = cinfo
 					return ""
 				}
-				ct, uv, iv, hu, hi, cok := parse_const_int_expr(vd.values[0])
+				ct, uv, iv, hu, hi, cok := parse_const_int_expr(vd.values[0], ctx, pinfo.pkg)
 				if cok {
 					if vd.type != nil {
 						vt, verr := resolve_type_expr(ctx, pinfo.pkg, vd.type)
@@ -686,13 +759,19 @@ translate_local_decl :: proc(
 			ln := alloc_mut_local_lean_name(ctx, pinfo, locals, id.name)
 			write_indent(sb, indent)
 			fmt.sbprintf(sb, "let mut %s : %s := %s\n", ln, lean_type_name(explicit_t), zero_value_lean(explicit_t))
-			locals[id.name] = Local_Info{type = explicit_t, is_mut = true, lean_name = ln}
+			locals[id.name] = Local_Info{type = explicit_t, is_mut = true, lean_name = ln, fresh_local_struct = (explicit_t.kind == .STRUCT)}
 		}
 		return ""
 	}
 
 	// Multi-return destructuring: `res, over := intrinsics.overflow_mul(a, b)`
 	if len(vd.names) > 1 && len(vd.values) == 1 {
+		if is_ro_addr_expr(locals, vd.values[0]) {
+			return pos_err(vd.values[0].pos, "cannot copy local read-only address-of binding (fail-closed)")
+		}
+		if expr_contains_dyn_slice_view(ctx, pinfo, locals, vd.values[0]) {
+			return pos_err(vd.values[0].pos, "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)")
+		}
 		rhs_lean := ""
 		rhs_t := Odin_Type{}
 		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[0])
@@ -750,10 +829,19 @@ translate_local_decl :: proc(
 	if handled, lerr := try_translate_local_enum_table_decl(ctx, pinfo, locals, vd, indent, sb); handled {
 		return lerr
 	}
+	if handled, rerr := try_translate_local_ro_addr_decl(ctx, pinfo, locals, vd, indent, sb); handled {
+		return rerr
+	}
 
 	tmps := make([]string, len(vd.names))
 	types := make([]Odin_Type, len(vd.names))
 	for i in 0 ..< len(vd.names) {
+		if is_ro_addr_expr(locals, vd.values[i]) {
+			return pos_err(vd.values[i].pos, "cannot copy local read-only address-of binding (fail-closed)")
+		}
+		if expr_contains_dyn_slice_view(ctx, pinfo, locals, vd.values[i]) {
+			return pos_err(vd.values[i].pos, "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)")
+		}
 		rhs_lean := ""
 		rhs_t := Odin_Type{}
 		mcallee, mcall, mis_mut, merr := try_resolve_mut_user_call(ctx, pinfo, vd.values[i])
@@ -782,6 +870,11 @@ translate_local_decl :: proc(
 		if explicit_t.kind != .INVALID && !types_equal(explicit_t, rhs_t) {
 			return pos_err(vd.values[i].pos, "type mismatch in local variable initialization")
 		}
+		if rhs_t.is_dyn && !is_make_dyn_call(vd.values[i]) {
+			if _, is_call := ast.unparen_expr(vd.values[i]).derived.(^ast.Call_Expr); !is_call {
+				return pos_err(vd.values[i].pos, "aliasing copy of dynamic array into a new local is unsupported (fail-closed)")
+			}
+		}
 		if type_contains_f64(ctx, rhs_t) { pinfo.uses_f64 = true }
 		tmps[i] = next_tmp(ctx, "init")
 		types[i] = rhs_t
@@ -801,7 +894,7 @@ translate_local_decl :: proc(
 			ln := alloc_mut_local_lean_name(ctx, pinfo, locals, id.name)
 			write_indent(sb, indent)
 			fmt.sbprintf(sb, "let mut %s : %s := %s\n", ln, lean_type_name(types[i]), tmps[i])
-			locals[id.name] = Local_Info{type = types[i], is_mut = true, lean_name = ln, owned_slice = is_make_slice_call(vd.values[i])}
+			locals[id.name] = Local_Info{type = types[i], is_mut = true, lean_name = ln, owned_slice = is_make_slice_call(vd.values[i]), fresh_local_struct = (types[i].kind == .STRUCT && is_fresh_struct_init(vd.values[i]))}
 		}
 	}
 	return ""
@@ -876,6 +969,9 @@ update_place_frames :: proc(
 ) -> (string, string) {
 	if cur_t.readonly_dyn {
 		return "", pos_err(pos, "cannot mutate read-only [dynamic] field")
+	}
+	if type_contains_ro_ptr(ctx, cur_t) {
+		return "", pos_err(pos, "mutation of read-only pointer struct is unsupported (fail-closed)")
 	}
 	if len(frames) == 0 {
 		if cur_t.kind == .OPAQUE {
@@ -1055,6 +1151,12 @@ translate_assign_stmt :: proc(
 			}
 		}
 		if !handled_fi {
+			if is_ro_addr_expr(locals, asgn.rhs[0]) {
+				return pos_err(asgn.rhs[0].pos, "cannot assign local read-only address-of binding (fail-closed)")
+			}
+			if expr_contains_dyn_slice_view(ctx, pinfo, locals, asgn.rhs[0]) {
+				return pos_err(asgn.rhs[0].pos, "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)")
+			}
 			hrl, hrt, rerr := hoist_mut_expr(ctx, pinfo, locals, asgn.rhs[0], Odin_Type{}, indent, sb)
 			if rerr != "" { return rerr }
 			rl = hrl
@@ -1167,6 +1269,12 @@ translate_assign_stmt :: proc(
 
 	rhs_tmps := make([]string, len(asgn.lhs))
 	for i in 0 ..< len(asgn.lhs) {
+		if is_ro_addr_expr(locals, asgn.rhs[i]) {
+			return pos_err(asgn.rhs[i].pos, "cannot assign local read-only address-of binding (fail-closed)")
+		}
+		if expr_contains_dyn_slice_view(ctx, pinfo, locals, asgn.rhs[i]) {
+			return pos_err(asgn.rhs[i].pos, "storing a sub-slice of a dynamic array into a local is unsupported (aliasing fail-closed)")
+		}
 		lhs_e := ast.unparen_expr(asgn.lhs[i])
 		lhs_t, lok := infer_expr_type(ctx, pinfo, locals, lhs_e)
 		if !lok {
@@ -1276,6 +1384,29 @@ translate_assign_stmt :: proc(
 				}
 			}
 			if idx, is_idx := lhs_e.derived.(^ast.Index_Expr); is_idx {
+				if inner, is_inner := ast.unparen_expr(idx.expr).derived.(^ast.Index_Expr); is_inner {
+					ibs, ibt, iberr := translate_expr(ctx, pinfo, locals, inner.expr, Odin_Type{})
+					if iberr == "" && ibt.kind == .HEAP_ARR_PTR && ibt.elem != nil && ibt.elem.kind == .ARRAY && ibt.elem.elem != nil && ibt.elem.elem.kind == .I8 {
+						if herr := require_mut_heap_local(locals, lhs_e.pos, "heap array assignment requires a mutable SepHeap local 'h'"); herr != "" {
+							return herr
+						}
+						ridx_s, rierr := eval_i64_index(ctx, pinfo, locals, inner.index)
+						if rierr != "" { return rierr }
+						cidx_s, cierr := eval_i64_index(ctx, pinfo, locals, idx.index)
+						if cierr != "" { return cierr }
+						row_expr := fmt.tprintf("(← indexHeapArr2DI8 (%s) %d %d (%s))", ibs, ibt.arr_len, ibt.elem.arr_len, ridx_s)
+						if asgn.op.kind != .Eq {
+							row_tmp := next_tmp(ctx, "hrow")
+							write_indent(sb, indent)
+							fmt.sbprintf(sb, "let %s : Ptr := %s\n", row_tmp, row_expr)
+							row_expr = row_tmp
+						}
+						val_s, cerr := apply_compound_heap_val(ctx, sb, indent, asgn, Odin_Type{kind = .I8}, fmt.tprintf("readArrI8 h (%s) %d (%s)", row_expr, ibt.elem.arr_len, cidx_s), rhs_tmps[i])
+						if cerr != "" { return cerr }
+						emit_heap_step(ctx, sb, indent, "hst", fmt.tprintf("writeArrI8 h (%s) %d (%s) (%s)", row_expr, ibt.elem.arr_len, cidx_s, val_s))
+						continue
+					}
+				}
 				bs, bt, berr := translate_expr(ctx, pinfo, locals, idx.expr, Odin_Type{})
 				if berr == "" && bt.kind == .HEAP_ARR_PTR && bt.elem != nil {
 					if herr := require_mut_heap_local(locals, lhs_e.pos, "heap array assignment requires a mutable SepHeap local 'h'"); herr != "" {
@@ -1285,8 +1416,10 @@ translate_assign_stmt :: proc(
 					read_fn, write_fn := "", ""
 					#partial switch elem_t.kind {
 					case .U64: read_fn, write_fn = "readArrU64LE", "writeArrU64LE"
+					case .I64: read_fn, write_fn = "readArrI64LE", "writeArrI64LE"
 					case .U32: read_fn, write_fn = "readArrU32LE", "writeArrU32LE"
 					case .U8:  read_fn, write_fn = "readArrByte",  "writeArrByte"
+					case .I8:  read_fn, write_fn = "readArrI8",    "writeArrI8"
 					case:
 						return pos_err(lhs_e.pos, "unsupported heap array store element type %v", elem_t.kind)
 					}
@@ -1298,6 +1431,9 @@ translate_assign_stmt :: proc(
 					continue
 				}
 				if berr == "" && bt.kind == .HEAP_I64_SLICE {
+					if bt.nullable {
+						return pos_err(lhs_e.pos, "mutation of nullable heap i64 slice is unsupported (fail-closed)")
+					}
 					if herr := require_mut_heap_local(locals, lhs_e.pos, "heap i64 slice assignment requires a mutable SepHeap local 'h'"); herr != "" {
 						return herr
 					}
@@ -1335,6 +1471,11 @@ translate_assign_stmt :: proc(
 			li, ok := locals[root_name]
 			if !ok || !li.is_mut {
 				return pos_err(lhs_e.pos, "cannot assign to immutable parameter or unknown variable '%s'", root_name)
+			}
+			if len(frames) == 0 && li.type.is_dyn && !is_make_dyn_call(asgn.rhs[i]) {
+				if _, is_call := ast.unparen_expr(asgn.rhs[i]).derived.(^ast.Call_Expr); !is_call {
+					return pos_err(asgn.rhs[i].pos, "aliasing copy of dynamic array in assignment is unsupported (fail-closed)")
+				}
 			}
 			rl_name := local_lean_name(locals, root_name)
 			new_root, uerr := update_place_frames(ctx, pinfo, locals, rl_name, li.type, frames, asgn.op.kind, rhs_tmps[i], indent, lhs_e.pos, sb)
@@ -1719,6 +1860,186 @@ try_translate_local_enum_table_decl :: proc(
 	}
 	locals[id.name] = Local_Info{type = et_type, is_mut = false}
 	return true, ""
+}
+
+// Stage 30: local read-only address-of bindings (`x := &container[idx]`) in pure scalar procs.
+@(private)
+try_translate_local_ro_addr_decl :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	vd: ^ast.Value_Decl,
+	indent: int,
+	sb: ^strings.Builder,
+) -> (bool, string) {
+	if ctx.sep_heap || len(vd.names) != 1 || len(vd.values) != 1 {
+		return false, ""
+	}
+	un, is_un := ast.unparen_expr(vd.values[0]).derived.(^ast.Unary_Expr)
+	if !is_un || un.op.kind != .And {
+		return false, ""
+	}
+	if vd.type != nil {
+		return true, pos_err(vd.pos, "explicit type on read-only local address-of binding is unsupported (fail-closed)")
+	}
+	if pinfo.mut_param_name != "" || pinfo.mutates_heap {
+		return true, pos_err(vd.pos, "read-only local address-of binding is unsupported in mutating procedure (aliasing fail-closed)")
+	}
+	id, id_ok := vd.names[0].derived.(^ast.Ident)
+	if !id_ok || id.name == "_" {
+		return true, pos_err(vd.names[0].pos, "unsupported variable name for read-only local address-of binding")
+	}
+	idx, is_idx := ast.unparen_expr(un.expr).derived.(^ast.Index_Expr)
+	if !is_idx {
+		return true, pos_err(un.pos, "read-only local address-of binding only supports struct array/slice indexing '&arr[i]' (fail-closed)")
+	}
+	root_name, has_root := expr_place_root_ident(idx.expr)
+	if !has_root {
+		return true, pos_err(idx.expr.pos, "read-only local address-of binding requires a named read-only container (fail-closed)")
+	}
+	base_li, in_locals := locals[root_name]
+	if !in_locals {
+		return true, pos_err(idx.expr.pos, "read-only local address-of binding container '%s' not found (fail-closed)", root_name)
+	}
+	if base_li.is_mut || stmt_mutates_ident_or_alias(ctx, pinfo.lit.body, root_name) {
+		return true, pos_err(un.pos, "cannot take read-only address of mutated container '%s' (aliasing fail-closed)", root_name)
+	}
+	val_lean, val_t, verr := translate_expr(ctx, pinfo, locals, idx, Odin_Type{})
+	if verr != "" { return true, verr }
+	if val_t.kind != .STRUCT || val_t.is_recursive {
+		return true, pos_err(un.pos, "read-only local address-of binding only supports non-recursive struct elements (fail-closed)")
+	}
+	if type_contains_f64(ctx, val_t) { pinfo.uses_f64 = true }
+	ep := new(Odin_Type)
+	ep^ = val_t
+	ptr_t := Odin_Type{kind = .PTR, elem = ep}
+	tmp := next_tmp(ctx, "roaddr")
+	ln := alloc_mut_local_lean_name(ctx, pinfo, locals, id.name)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s : %s := %s\n", tmp, lean_type_name(val_t), val_lean)
+	write_indent(sb, indent)
+	fmt.sbprintf(sb, "let %s : %s := (some %s)\n", ln, lean_type_name(ptr_t), tmp)
+	locals[id.name] = Local_Info{type = ptr_t, is_mut = false, lean_name = ln, ro_addr = true}
+	return true, ""
+}
+
+@(private)
+is_fresh_struct_init :: proc(expr: ^ast.Expr) -> bool {
+	if expr == nil { return false }
+	e := ast.unparen_expr(expr)
+	if cl, is_cl := e.derived.(^ast.Comp_Lit); is_cl {
+		return len(cl.elems) == 0
+	}
+	if ce, is_ce := e.derived.(^ast.Call_Expr); is_ce {
+		return len(ce.args) == 0
+	}
+	return false
+}
+
+@(private)
+type_contains_dyn :: proc(ctx: ^Capture_Ctx, t: Odin_Type, depth := 0) -> bool {
+	if depth > 16 { return true }
+	if t.kind == .SLICE { return t.is_dyn || t.readonly_dyn }
+	if (t.kind == .ARRAY || t.kind == .PTR) && t.elem != nil {
+		return type_contains_dyn(ctx, t.elem^, depth + 1)
+	}
+	if t.kind == .STRUCT {
+		sinfo, ok := find_struct_info(ctx, t)
+		if !ok { return true }
+		for f in sinfo.fields {
+			if type_contains_dyn(ctx, f.type, depth + 1) { return true }
+		}
+		return false
+	}
+	if t.kind == .UNION {
+		for u in ctx.ordered_unions {
+			if u.lean_name == t.name {
+				for v in u.variants {
+					if type_contains_dyn(ctx, v.type, depth + 1) { return true }
+				}
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+@(private)
+stmt_reassigns_ident_or_field :: proc(s: ^ast.Stmt, name: string, field: string) -> bool {
+	if s == nil { return false }
+	#partial switch n in s.derived {
+	case ^ast.Block_Stmt:
+		for st in n.stmts {
+			if stmt_reassigns_ident_or_field(st, name, field) { return true }
+		}
+	case ^ast.Assign_Stmt:
+		for l in n.lhs {
+			le := ast.unparen_expr(l)
+			if id, ok := le.derived.(^ast.Ident); ok && id.name == name { return true }
+			if sel, ok := le.derived.(^ast.Selector_Expr); ok {
+				if sid, sok := ast.unparen_expr(sel.expr).derived.(^ast.Ident); sok && sid.name == name && sel.field.name == field {
+					return true
+				}
+			}
+		}
+	case ^ast.If_Stmt:
+		return stmt_reassigns_ident_or_field(n.init, name, field) ||
+			stmt_reassigns_ident_or_field(n.body, name, field) ||
+			stmt_reassigns_ident_or_field(n.else_stmt, name, field)
+	case ^ast.For_Stmt:
+		return stmt_reassigns_ident_or_field(n.init, name, field) ||
+			stmt_reassigns_ident_or_field(n.post, name, field) ||
+			stmt_reassigns_ident_or_field(n.body, name, field)
+	case ^ast.Range_Stmt:
+		return stmt_reassigns_ident_or_field(n.body, name, field)
+	case ^ast.Switch_Stmt:
+		return stmt_reassigns_ident_or_field(n.init, name, field) ||
+			stmt_reassigns_ident_or_field(n.body, name, field)
+	case ^ast.Type_Switch_Stmt:
+		return stmt_reassigns_ident_or_field(n.body, name, field)
+	case ^ast.Case_Clause:
+		for st in n.body {
+			if stmt_reassigns_ident_or_field(st, name, field) { return true }
+		}
+	case ^ast.Defer_Stmt:
+		return true
+	}
+	return false
+}
+
+// Returns true iff `expr` is a direct full-slice `v[:]` or `w.f[:]` of an owned mutable local
+// `[dynamic]T` (not a parameter, not `^[dynamic]T`, not a sub-slice, not aliased from a struct
+// parameter/copy/reassignment, and not referenced by any `defer`) in a single-return non-mutating proc.
+@(private)
+is_safe_owned_local_dyn_return :: proc(
+	ctx: ^Capture_Ctx,
+	pinfo: ^Proc_Info,
+	locals: ^map[string]Local_Info,
+	expr: ^ast.Expr,
+) -> bool {
+	if ctx.sep_heap || pinfo.mut_param_name != "" || pinfo.mutates_heap { return false }
+	sl, is_sl := ast.unparen_expr(expr).derived.(^ast.Slice_Expr)
+	if !is_sl || sl.interval.kind != .Colon || sl.low != nil || sl.high != nil { return false }
+	base := ast.unparen_expr(sl.expr)
+	if id, is_id := base.derived.(^ast.Ident); is_id {
+		li, ok := locals[id.name]
+		if !ok || !li.is_mut || is_proc_param(pinfo, id.name) { return false }
+		if li.type.kind != .SLICE || !li.type.is_dyn || li.type.readonly_dyn || li.type.nullable { return false }
+		return !stmt_has_defer_referencing(pinfo.lit.body, id.name)
+	} else if sel, is_sel := base.derived.(^ast.Selector_Expr); is_sel {
+		sid, is_sid := ast.unparen_expr(sel.expr).derived.(^ast.Ident)
+		if !is_sid { return false }
+		li, ok := locals[sid.name]
+		if !ok || !li.is_mut || !li.fresh_local_struct || is_proc_param(pinfo, sid.name) || li.type.kind != .STRUCT { return false }
+		for p in pinfo.params {
+			if type_contains_dyn(ctx, p.type) { return false }
+		}
+		bt, bok := infer_expr_type(ctx, pinfo, locals, base)
+		if !bok || bt.kind != .SLICE || (!bt.is_dyn && !bt.readonly_dyn) || bt.nullable { return false }
+		return !stmt_reassigns_ident_or_field(pinfo.lit.body, sid.name, sel.field.name)
+	}
+	return false
 }
 
 // Stage 23: distinct-scope `let mut` local alpha-renaming helpers.

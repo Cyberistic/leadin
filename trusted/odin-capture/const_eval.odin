@@ -18,14 +18,22 @@ sizeof_scalar_name :: proc(name: string) -> (u64, bool) {
 }
 
 @(private)
-parse_const_int_expr :: proc(expr: ^ast.Expr) -> (Odin_Type, u64, i64, bool, bool, bool) {
+parse_const_int_expr :: proc(expr: ^ast.Expr, ctx: ^Capture_Ctx = nil, pkg: string = "") -> (Odin_Type, u64, i64, bool, bool, bool) {
 	e := ast.unparen_expr(expr)
 	explicit_t := Odin_Type{kind = .I64}
 	inner := e
 	#partial switch n in e.derived {
+	case ^ast.Ident:
+		if ctx != nil {
+			key := canonical_key(ctx, Sym_Key{pkg = pkg, name = n.name})
+			if ci, ok := ctx.consts[key]; ok && (ci.has_u64 || ci.has_i64) {
+				return ci.type, ci.val_u64, ci.val_i64, ci.has_u64, ci.has_i64, true
+			}
+		}
+		return {}, 0, 0, false, false, false
 	case ^ast.Binary_Expr:
-		_, lu, li, lhu, lhi, lok := parse_const_int_expr(n.left)
-		_, ru, ri, rhu, rhi, rok := parse_const_int_expr(n.right)
+		_, lu, li, lhu, lhi, lok := parse_const_int_expr(n.left, ctx, pkg)
+		_, ru, ri, rhu, rhi, rok := parse_const_int_expr(n.right, ctx, pkg)
 		if !lok || !rok { return {}, 0, 0, false, false, false }
 		lv := lhi ? li : i64(lu)
 		rv := rhi ? ri : i64(ru)
@@ -35,7 +43,9 @@ parse_const_int_expr :: proc(expr: ^ast.Expr) -> (Odin_Type, u64, i64, bool, boo
 		case .Add: return explicit_t, luv + ruv, lv + rv, true, true, true
 		case .Sub: return explicit_t, luv - ruv, lv - rv, true, true, true
 		case .Mul: return explicit_t, luv * ruv, lv * rv, true, true, true
-		case .Shl: return explicit_t, luv << u64(rv), lv << u64(rv), true, true, true
+		case .Shl:
+			if rv < 0 || rv >= 64 { return {}, 0, 0, false, false, false }
+			return explicit_t, luv << u64(rv), lv << u64(rv), true, true, true
 		}
 		return {}, 0, 0, false, false, false
 	case ^ast.Call_Expr:

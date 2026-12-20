@@ -651,3 +651,40 @@ Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pr
 
 - **Takeaway:** Upgrading all 9 Stage 28 TinyQuery targets to post-fix universal safety proofs (`1,083 -> 1,086` audited theorems, `35,376 -> 35,709` union decls, `0` TCB changes) runs end-to-end Seatbelt `verify-all --jobs=12` in **`27.17 s` median** (`3,112.8 MiB` peak RSS, well under the `8,192 MiB` cap) and cryptographic CI `./build/leadin audit` in **`64 ms` internal** (`76.9 ms` wall median, within the `1.8 ms` A/B noise floor).
 
+---
+
+## Stage 30: TinyBound V5, Plan-083 Multi-Query, Miss-Fuse & Degenerate WCOJ + Full Live TinyQuery Sync (106 Receipts, 1,158 Theorems, 38,854 Decls)
+
+Stage 30 expands the dual-kernel verified corpus to **106 receipts** and **1,158 audited theorems** (`+6` new TinyQuery receipts, `+37` captured procs, `+72` theorems, `0 sorry`, `0 custom axioms`, `0 native_decide`, `0` forbidden tokens across all `18` `Stage30*.lean` files + `7` adapted Stage 20–25 files, standard Lean axioms `{propext, Classical.choice, Quot.sound}` only, `36/36` `odin-kernel --self-test`, **`223/223`** adversarial negative tests, and `545/545` `tc39/test262` differential assertions), while re-syncing and re-verifying all **62** live-drifted TinyQuery receipts under one unified `tcb_sha256=522ceda2bc4d`:
+
+- **Unified Stage 30 TCB Extensions (`trusted/odin-capture/` `13,984` LOC + `Semantics.lean` `1,671` LOC + `SepHeap.lean` `1,250` LOC; `+97` distinct negative guard tests -> `223/223`):**
+  - Acyclic read-only `^OtherStruct` fields (`has_ro_ptr_param`) and local `x := &e` read-only address-of bindings (`stmt_mutates_ident_or_alias` aliasing & escape fail-closed guards).
+  - Deduplicated `make([dynamic]T, ...)` (`odinMakeDynSlice`, lossless `i64` length/cap check + single `let __mklen`), `clear(&dyn)`, owned `[dynamic]T` returns + safe owned-local `return local_dyn[:]` / `return fresh_struct.f[:]` (only for fresh local structs without `defer`/reassignment/dyn-params), read-only multi-pointer parameter analysis (`expr_ptr_param_strictly_readonly` / `stmt_ptr_param_strictly_readonly`), and full `expr_contains_dyn_slice_view` (incl. `readonly_dyn`) + `stmt_mutates_dyn_var` range-mutation guards across both `^[dynamic]T` and local `[dynamic]T`.
+  - `fmt.sbprintf` (builder alias/named/percent/shadow guards), `slice.sort` (`odinSliceSort` over strictly-ordered ints/strings on mutable local `[dynamic]T`), `strings.split` (`odinStringSplit` requiring non-empty compile-time constant separator + allocator/shadow guards), local constant lookup + shift `< 64` guard in `parse_const_int_expr`, and unified `is_shadowed_builtin_ident` covering `local_procs` & `local_pure_procs`.
+  - `--profile=sep-heap` nullable `HEAP_I64_SLICE` + `raw_data` pointer equality + `slice.equal`, `[N]i64` & `[N][M]i8` `HEAP_ARR_PTR` heap array ops, and checked `intrinsics.overflow_add` (`i64OverflowAdd`).
+- **6 New Verified TinyQuery Targets (`+72` theorems, `+37` procs):**
+  - **Track 1 — TinyBound V5 (`+24` theorems):** `stage30_ambi_receipt.json` (`Stage30AmbiProof`, 10 procs, **14 theorems**, `3,965` decls / `2,170` theorems) and `stage30_filter_band_receipt.json` (`Stage30FilterBandProof`, 4 procs, **10 theorems**, `3,923` decls / `2,138` theorems).
+  - **Track 2 — Plan-083 Multi-Query UOp (`+15` theorems):** `stage30_batch_receipt.json` (`Stage30BatchProof`, 7 procs under `--mono=T=i64`, **11 theorems**, `3,727` decls / `1,971` theorems) and `stage30_cut_beam_receipt.json` (`Stage30CutBeamProof`, 1 proc, **4 theorems**, `2,812` decls / `1,329` theorems).
+  - **Track 3 — Engine Miss-Fuse (`+12` theorems):** `stage30_miss_fuse_receipt.json` (`Stage30MissFuseProof`, 11 procs, **12 theorems**, `3,892` decls / `2,056` theorems).
+  - **Track 4 — Degenerate WCOJ (`+21` theorems):** `stage30_wcoj_degen_receipt.json` (`Stage30WcojDegenProof`, 4 procs under `--profile=sep-heap`, **21 theorems**, `3,625` decls / `2,041` theorems).
+- **Live Source Drift Sync (`62` existing TinyQuery receipts refreshed cleanly, `0` theorems dropped):** Re-captured all 62 live-drifted TinyQuery receipts; 58 compiled with zero proof changes, and 4 (`stage20_thrift_core`, `stage23_sqlite_pull`, `stage24_sql_emit`, `stage25_parquet_writer` — incl. live TinyQuery's upgraded LZ77 hash-table `snappy_encode` proved parametrically without unfolding `[4096]i32`) were adapted cleanly with 100% theorem preservation under unified `tcb_sha256=522ceda2bc4d`.
+
+Measured per [`AGENTS.md`](../AGENTS.md) §5 (fresh OS process per timed run, pre-run `vm_stat` + `load1` gate, per-run process-group RSS cap + wall-clock watchdog, 3 interleaved A/B noise-floor rounds on two identical copies of `./build/leadin` first):
+
+| Gate | Observed Value |
+| :--- | :--- |
+| Date (UTC) | `2026-12-20T02:55:45Z–2026-12-20T02:57:28Z` |
+| OS / CPU | macOS 26.3 (25D125) / Apple M2 Pro (12 cores) |
+| Available RAM at gate | `4,393–6,890 MB` (gate refuses `< 2,048 MB`) |
+| Load average (1 min) at gate | `6.81–9.83` (gate refuses `> 24.0`) |
+| Watchdog caps | Process-group RSS cap `8,192 MiB`; wall timeout `180 s` (`audit`), `240 s` (`verify-all`) |
+| Rounds per benchmark | 3 fresh processes each |
+| A/B noise floor (identical `./build/leadin audit` copies) | med A `125.0 ms` (`848.1, 116.4, 125.0`, round 1 cold codesign cache) vs. med B `127.1 ms` (`457.7, 120.8, 127.1`, round 1 cold codesign cache), `\|Δ\| = 2.1 ms` (`1.65%`), peak RSS `49.2 MiB` |
+
+| Suite Command | min (ms) | median (ms) | max (ms) | Peak RSS (MiB) | samples (ms) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `./build/leadin audit` (328 files preflighted + 106 receipts SHA-256; internal audit `80–82 ms`, median `82 ms`, unified `tcb_sha256=522ceda2bc4d`) | 117.5 | **125.8** | 128.3 | 49.2 | `128.3, 117.5, 125.8` |
+| `./build/leadin verify-all --jobs=12` (106 receipts, 1,158 theorems, 38,854 union decls; median round: `build=433 ms`, `audit_export=18,281 ms`, `odin_kernel=14,933 ms`, internal `total=33,463 ms`) | 31,400.0 | **33,510.0** | 35,510.0 | 3,304.5 | `35510, 31400, 33510` |
+
+- **Takeaway:** Scaling the dual-kernel corpus to **106 receipts / 1,158 theorems / 38,854 union decls** with **223/223** adversarial negative tests keeps end-to-end Seatbelt `verify-all --jobs=12` at **`33.51 s` median** (`3,304.5 MiB` peak RSS, well under the `8,192 MiB` cap) and cryptographic CI `./build/leadin audit` at **`82 ms` internal** (`125.8 ms` wall median, within the `2.1 ms` / `1.65%` A/B noise floor).
+
