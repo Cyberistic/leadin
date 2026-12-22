@@ -229,15 +229,20 @@ private theorem read_byte_some_lt {r : Reader} (hv : validReader r)
         some { r with pos := r.pos + (1 : I64) }) := by
   have ⟨hsize, hpos0, _⟩ := hv
   unfold read_byte
+  have h0 : (0 : I64).toInt = 0 := by decide
+  have hnotneg : ¬ (r.pos < (0 : I64)) := by
+    intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
   have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
     i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-  have hnotge : ¬ (r.pos ≥ Int64.ofInt (r.data.size : Int)) := by
+  have hnotge : decide (r.pos ≥ Int64.ofInt (r.data.size : Int)) = false := by
+    apply decide_eq_false
     intro hc
     have := Int64.le_iff_toInt_le.mp hc
     rw [hlenInt] at this
     omega
   have hsg := sliceGet_eq (s := r.data) (idx := r.pos) hpos0 (by omega)
-  simp only [derefMut_some, result_bind_ok, sliceLen_eq hsize, hnotge, ↓reduceIte, hsg, result_pure]
+  simp only [derefMut_some, result_bind_ok, hnotneg, ↓reduceIte, sliceLen_eq hsize, hnotge,
+    Bool.false_eq_true, hsg, result_pure]
 
 private theorem read_byte_at {d : OdinSlice U8} {n : Nat} {p : I64} {b : U8}
     (hsz : d.size = n) (hmax : (n : Int) ≤ i64MaxInt) (hp0 : 0 ≤ p.toInt) (hlt : p.toInt < (n : Int))
@@ -256,13 +261,16 @@ private theorem read_byte_at {d : OdinSlice U8} {n : Nat} {p : I64} {b : U8}
 private theorem read_byte_some_eof {r : Reader} (hv : validReader r)
     (heof : r.pos.toInt = (r.data.size : Int)) :
     read_byte (some r) = Result.ok (((0 : U8), Error.Unexpected_EOF), some r) := by
-  have ⟨hsize, _, _⟩ := hv
+  have ⟨hsize, hpos0, _⟩ := hv
   unfold read_byte
+  have h0 : (0 : I64).toInt = 0 := by decide
+  have hnotneg : ¬ (r.pos < (0 : I64)) := by
+    intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
   have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
     i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-  have hge : r.pos ≥ Int64.ofInt (r.data.size : Int) :=
-    Int64.le_iff_toInt_le.mpr (by rw [hlenInt]; omega)
-  simp only [derefMut_some, result_bind_ok, sliceLen_eq hsize, hge, ↓reduceIte, result_pure]
+  have hge : decide (r.pos ≥ Int64.ofInt (r.data.size : Int)) = true :=
+    decide_eq_true (Int64.le_iff_toInt_le.mpr (by rw [hlenInt]; omega))
+  simp only [derefMut_some, result_bind_ok, hnotneg, ↓reduceIte, sliceLen_eq hsize, hge, result_pure]
 
 /-- Theorem 3: `read_byte` is UB-free on all valid readers, preserves `validReader`,
     reads exact bytes with cursor advance, and fails closed with `Unexpected_EOF` at EOF. -/
@@ -290,8 +298,8 @@ theorem read_byte_exact_and_eof (r : Reader) (hv : validReader r) :
     rfl, hadd, by simp [show r.pos.toInt.toNat < r.data.size by omega]⟩
 
 /-- Theorem 4: `read_bytes` returns the exact sub-slice and advances `pos` by `n` when
-    `0 ≤ n` and `pos + n ≤ data.size`; fails closed with `Unexpected_EOF` when `n < 0`
-    or `pos + n > data.size` (within signed no-overflow bounds). -/
+    `0 ≤ n` and `pos + n ≤ data.size`; fails closed with `Unexpected_EOF` unconditionally
+    whenever `n < 0` or `pos + n > data.size` (with zero signed-overflow wraparound). -/
 theorem read_bytes_exact_and_bounds (r : Reader) (hv : validReader r) (n : I64) :
     read_bytes none (0 : I64) = Result.ub "nil pointer dereference" ∧
     (n.toInt < 0 →
@@ -304,30 +312,35 @@ theorem read_bytes_exact_and_bounds (r : Reader) (hv : validReader r) (n : I64) 
         r'.pos.toInt = r.pos.toInt + n.toInt ∧
         s = r.data.extract r.pos.toInt.toNat (r.pos.toInt + n.toInt).toNat) ∧
     (0 ≤ n.toInt → (r.data.size : Int) < r.pos.toInt + n.toInt →
-      r.pos.toInt + n.toInt ≤ i64MaxInt →
       read_bytes (some r) n = Result.ok ((#[], Error.Unexpected_EOF), some r)) := by
   have ⟨hsize, hpos0, hposle⟩ := hv
+  have h0 : (0 : I64).toInt = 0 := by decide
+  have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
+    i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
+  have hpos_notneg : decide (r.pos < (0 : I64)) = false := by
+    apply decide_eq_false; intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
+  have hpos_notgt : decide (r.pos > Int64.ofInt (r.data.size : Int)) = false := by
+    apply decide_eq_false; intro hc
+    have : (Int64.ofInt (r.data.size : Int)).toInt < r.pos.toInt := Int64.lt_iff_toInt_lt.mp hc
+    omega
+  have hremInt : (Int64.ofInt (r.data.size : Int) - r.pos).toInt = (r.data.size : Int) - r.pos.toInt := by
+    rw [i64_sub_toInt_of_range (by rw [hlenInt]; omega)
+      (by rw [hlenInt]; unfold i64MaxInt at hsize; omega), hlenInt]
   refine ⟨by unfold read_bytes; rfl, ?_, ?_, ?_⟩
   · intro hneg
     unfold read_bytes
-    have hlt : n < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by
-      have h0 : (0 : I64).toInt = 0 := by decide
-      omega)
-    simp only [hlt, ↓reduceIte, result_pure, result_bind_ok]
+    have hlt : decide (n < (0 : I64)) = true :=
+      decide_eq_true (Int64.lt_iff_toInt_lt.mpr (by omega))
+    simp only [derefMut_some, result_bind_ok, hpos_notneg, hlt, Bool.false_or, ↓reduceIte, result_pure]
   · intro hn0 hle
     unfold read_bytes
-    have h0 : (0 : I64).toInt = 0 := by decide
-    have hnotlt : ¬ (n < (0 : I64)) := by
-      intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
+    have hnotlt : decide (n < (0 : I64)) = false := by
+      apply decide_eq_false; intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
     have hadd : (r.pos + n).toInt = r.pos.toInt + n.toInt :=
       i64_add_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-    have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
-      i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-    have hnotgt : decide (r.pos + n > Int64.ofInt (r.data.size : Int)) = false := by
-      apply decide_eq_false
-      intro hc
-      have : (Int64.ofInt (r.data.size : Int)).toInt < (r.pos + n).toInt :=
-        Int64.lt_iff_toInt_lt.mp hc
+    have hnotgt : decide (n > Int64.ofInt (r.data.size : Int) - r.pos) = false := by
+      apply decide_eq_false; intro hc
+      have : (Int64.ofInt (r.data.size : Int) - r.pos).toInt < n.toInt := Int64.lt_iff_toInt_lt.mp hc
       omega
     have hsub := sliceSub_eq (s := r.data) (lo := r.pos) (hi := r.pos + n)
       hpos0 (by omega) (by omega)
@@ -336,37 +349,113 @@ theorem read_bytes_exact_and_bounds (r : Reader) (hv : validReader r) (n : I64) 
       ⟨hsize, by show 0 ≤ (r.pos + n).toInt; omega,
               by show (r.pos + n).toInt ≤ (r.data.size : Int); omega⟩,
       rfl, hadd, by rw [hadd]⟩
-    simp only [hnotlt, ↓reduceIte, derefMut_some, result_bind_ok, sliceLen_eq hsize,
-      hnotgt, Bool.false_eq_true, result_pure, hsub]
-  · intro hn0 hgt hnoov
+    simp only [derefMut_some, result_bind_ok, hpos_notneg, hnotlt, Bool.false_or,
+      Bool.false_eq_true, ↓reduceIte, sliceLen_eq hsize, hpos_notgt, hnotgt, result_pure, hsub]
+  · intro hn0 hgt
     unfold read_bytes
-    have h0 : (0 : I64).toInt = 0 := by decide
-    have hnotlt : ¬ (n < (0 : I64)) := by
-      intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
-    have hadd : (r.pos + n).toInt = r.pos.toInt + n.toInt :=
-      i64_add_toInt_of_range (by omega) (by unfold i64MaxInt at hnoov; omega)
-    have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
-      i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
-    have hgt' : decide (r.pos + n > Int64.ofInt (r.data.size : Int)) = true :=
+    have hnotlt : decide (n < (0 : I64)) = false := by
+      apply decide_eq_false; intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
+    have hgt' : decide (n > Int64.ofInt (r.data.size : Int) - r.pos) = true :=
       decide_eq_true (Int64.lt_iff_toInt_lt.mpr (by omega))
-    simp only [hnotlt, ↓reduceIte, derefMut_some, result_bind_ok, sliceLen_eq hsize,
-      hgt', result_pure]
+    simp only [derefMut_some, result_bind_ok, hpos_notneg, hnotlt, Bool.false_or,
+      Bool.false_eq_true, ↓reduceIte, sliceLen_eq hsize, hpos_notgt, hgt', result_pure]
 
-/-- Theorem 5 (REAL BUGS in `wasmshake/src/wasm/leb.odin:46-61`):
-    1. `read_byte` omits a `r.pos < 0` guard, triggering negative-index slice UB on `pos = -1`.
-    2. `read_bytes` computes `r.pos + n > len(r.data)` in wrapping signed 64-bit `int`:
-       for `pos = 1, n = i64MaxInt`, `r.pos + n` wraps to `i64MinInt ≤ len(r.data)`,
-       bypassing the bounds check and triggering slice sub-range UB!
-    3. `read_bytes` omits a `r.pos < 0` guard, so `pos = -1, n = 1` passes `r.pos + n = 0 ≤ len(data)`
-       and triggers negative slice low-index UB! -/
-theorem leb_negative_pos_and_overflow_bugs :
-    read_byte (some { data := #[(42 : U8)], pos := (-((1 : I64))) }) =
-      Result.ub "slice index negative" ∧
-    read_bytes (some { data := #[(42 : U8)], pos := (1 : I64) }) (Int64.ofInt i64MaxInt) =
-      Result.ub "slice low > high" ∧
-    read_bytes (some { data := #[(42 : U8)], pos := (-((1 : I64))) }) (1 : I64) =
-      Result.ub "slice low index negative" := by
-  refine ⟨by decide, by decide, by decide⟩
+/-- Theorem 5 (FIXED in patched `wasmshake/src/wasm/leb.odin:46-61`):
+    Universal UB-freedom and fail-closed `.Unexpected_EOF` for both `read_byte` and
+    `read_bytes` over ALL `r : Reader` (arbitrary `r.pos : I64`, including negative `pos`
+    and `pos > len`) and ALL `n : I64` (including negative `n` and wrapping `r.pos + n`
+    overflow), plus concrete confirmation on the 3 formerly-UB inputs. -/
+theorem leb_read_byte_and_read_bytes_universal_safety_fixed :
+    (∀ r : Reader, (r.data.size : Int) ≤ i64MaxInt →
+      (r.pos.toInt < 0 ∨ (r.data.size : Int) ≤ r.pos.toInt) →
+      read_byte (some r) = Result.ok (((0 : U8), Error.Unexpected_EOF), some r)) ∧
+    (∀ r : Reader, (r.data.size : Int) ≤ i64MaxInt →
+      ∃ b : U8, ∃ err : Error, ∃ r' : Reader,
+        read_byte (some r) = Result.ok ((b, err), some r')) ∧
+    (∀ (r : Reader) (n : I64), (r.data.size : Int) ≤ i64MaxInt →
+      (r.pos.toInt < 0 ∨ n.toInt < 0 ∨ (r.data.size : Int) < r.pos.toInt ∨
+       (r.data.size : Int) < r.pos.toInt + n.toInt) →
+      read_bytes (some r) n = Result.ok ((#[], Error.Unexpected_EOF), some r)) ∧
+    (∀ (r : Reader) (n : I64), (r.data.size : Int) ≤ i64MaxInt →
+      ∃ s : OdinSlice U8, ∃ err : Error, ∃ r' : Reader,
+        read_bytes (some r) n = Result.ok ((s, err), some r')) ∧
+    (read_byte (some { data := #[(42 : U8)], pos := (-((1 : I64))) }) =
+      Result.ok (((0 : U8), Error.Unexpected_EOF), some { data := #[(42 : U8)], pos := (-((1 : I64))) }) ∧
+     read_bytes (some { data := #[(42 : U8)], pos := (1 : I64) }) (Int64.ofInt i64MaxInt) =
+      Result.ok ((#[], Error.Unexpected_EOF), some { data := #[(42 : U8)], pos := (1 : I64) }) ∧
+     read_bytes (some { data := #[(42 : U8)], pos := (-((1 : I64))) }) (1 : I64) =
+      Result.ok ((#[], Error.Unexpected_EOF), some { data := #[(42 : U8)], pos := (-((1 : I64))) })) := by
+  have h0 : (0 : I64).toInt = 0 := by decide
+  have hrb_eof : ∀ r : Reader, (r.data.size : Int) ≤ i64MaxInt →
+      (r.pos.toInt < 0 ∨ (r.data.size : Int) ≤ r.pos.toInt) →
+      read_byte (some r) = Result.ok (((0 : U8), Error.Unexpected_EOF), some r) := by
+    intro r hsize hbad
+    unfold read_byte
+    by_cases hneg : r.pos.toInt < 0
+    · have hlt : r.pos < (0 : I64) := Int64.lt_iff_toInt_lt.mpr (by omega)
+      simp only [derefMut_some, result_bind_ok, hlt, ↓reduceIte, result_pure]
+    · have hge_int : (r.data.size : Int) ≤ r.pos.toInt := by rcases hbad with h | h <;> omega
+      have hnotlt : ¬ (r.pos < (0 : I64)) := by
+        intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
+      have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
+        i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
+      have hge : decide (r.pos ≥ Int64.ofInt (r.data.size : Int)) = true :=
+        decide_eq_true (Int64.le_iff_toInt_le.mpr (by rw [hlenInt]; omega))
+      simp only [derefMut_some, result_bind_ok, hnotlt, ↓reduceIte, sliceLen_eq hsize, hge, result_pure]
+  have hrbs_eof : ∀ (r : Reader) (n : I64), (r.data.size : Int) ≤ i64MaxInt →
+      (r.pos.toInt < 0 ∨ n.toInt < 0 ∨ (r.data.size : Int) < r.pos.toInt ∨
+       (r.data.size : Int) < r.pos.toInt + n.toInt) →
+      read_bytes (some r) n = Result.ok ((#[], Error.Unexpected_EOF), some r) := by
+    intro r n hsize hbad
+    unfold read_bytes
+    by_cases hneg : r.pos.toInt < 0 ∨ n.toInt < 0
+    · have hcond : (decide (r.pos < (0 : I64)) || decide (n < (0 : I64))) = true := by
+        rcases hneg with hp | hn
+        · simp [Int64.lt_iff_toInt_lt.mpr (by omega : r.pos.toInt < (0 : I64).toInt)]
+        · simp [Int64.lt_iff_toInt_lt.mpr (by omega : n.toInt < (0 : I64).toInt)]
+      simp only [derefMut_some, result_bind_ok, hcond, ↓reduceIte, result_pure]
+    · have hp0 : 0 ≤ r.pos.toInt := by omega
+      have hn0 : 0 ≤ n.toInt := by omega
+      have hcond : (decide (r.pos < (0 : I64)) || decide (n < (0 : I64))) = false := by
+        have h1 : decide (r.pos < (0 : I64)) = false := by
+          apply decide_eq_false; intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
+        have h2 : decide (n < (0 : I64)) = false := by
+          apply decide_eq_false; intro hc; have := Int64.lt_iff_toInt_lt.mp hc; omega
+        simp [h1, h2]
+      have hlenInt : (Int64.ofInt (r.data.size : Int)).toInt = (r.data.size : Int) :=
+        i64_ofInt_toInt_of_range (by omega) (by unfold i64MaxInt at hsize; omega)
+      by_cases hpgt : (r.data.size : Int) < r.pos.toInt
+      · have hgt : decide (r.pos > Int64.ofInt (r.data.size : Int)) = true :=
+          decide_eq_true (Int64.lt_iff_toInt_lt.mpr (by rw [hlenInt]; omega))
+        simp only [derefMut_some, result_bind_ok, hcond, Bool.false_eq_true, ↓reduceIte,
+          sliceLen_eq hsize, hgt, result_pure]
+      · have hple : r.pos.toInt ≤ (r.data.size : Int) := by omega
+        have hsumgt : (r.data.size : Int) < r.pos.toInt + n.toInt := by
+          rcases hbad with h | h | h | h <;> omega
+        have hnotpgt : decide (r.pos > Int64.ofInt (r.data.size : Int)) = false := by
+          apply decide_eq_false; intro hc
+          have : (Int64.ofInt (r.data.size : Int)).toInt < r.pos.toInt := Int64.lt_iff_toInt_lt.mp hc
+          omega
+        have hremInt : (Int64.ofInt (r.data.size : Int) - r.pos).toInt =
+            (r.data.size : Int) - r.pos.toInt := by
+          rw [i64_sub_toInt_of_range (by rw [hlenInt]; omega)
+            (by rw [hlenInt]; unfold i64MaxInt at hsize; omega), hlenInt]
+        have hngt : decide (n > Int64.ofInt (r.data.size : Int) - r.pos) = true :=
+          decide_eq_true (Int64.lt_iff_toInt_lt.mpr (by omega))
+        simp only [derefMut_some, result_bind_ok, hcond, Bool.false_eq_true, ↓reduceIte,
+          sliceLen_eq hsize, hnotpgt, hngt, result_pure]
+  refine ⟨hrb_eof, ?_, hrbs_eof, ?_, ⟨by decide, by decide, by decide⟩⟩
+  · intro r hsize
+    by_cases hok : 0 ≤ r.pos.toInt ∧ r.pos.toInt < (r.data.size : Int)
+    · have hv : validReader r := ⟨hsize, hok.1, by omega⟩
+      exact ⟨_, Error.None, { r with pos := r.pos + (1 : I64) }, read_byte_some_lt hv hok.2⟩
+    · exact ⟨0, Error.Unexpected_EOF, r, hrb_eof r hsize (by omega)⟩
+  · intro r n hsize
+    by_cases hok : 0 ≤ r.pos.toInt ∧ 0 ≤ n.toInt ∧ r.pos.toInt + n.toInt ≤ (r.data.size : Int)
+    · have hv : validReader r := ⟨hsize, hok.1, by omega⟩
+      obtain ⟨s, r', h, _⟩ := (read_bytes_exact_and_bounds r hv n).2.2.1 hok.2.1 hok.2.2
+      exact ⟨s, Error.None, r', h⟩
+    · exact ⟨#[], Error.Unexpected_EOF, r, hrbs_eof r n hsize (by omega)⟩
 
 /-- Theorem 6: `write_byte` and `write_bytes` append exact bytes and trap on `none`. -/
 theorem write_byte_and_bytes_exact (buf data : OdinSlice U8) (b : U8) :
